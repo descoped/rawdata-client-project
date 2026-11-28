@@ -121,14 +121,35 @@ abstract class GcsCredentials {
         switch (type) {
             case "service_account":
                 return new ServiceAccount(text(json, "client_email", file), privateKey(text(json, "private_key", file), file),
-                        json.path("private_key_id").asText(null), json.path("token_uri").asText(GOOGLE_TOKEN_URI), http, clock);
+                        json.path("private_key_id").asText(null), tokenUri(json, file), http, clock);
             case "authorized_user":
                 return new AuthorizedUser(text(json, "client_id", file), text(json, "client_secret", file),
-                        text(json, REFRESH_TOKEN, file), json.path("token_uri").asText(GOOGLE_TOKEN_URI), http, clock);
+                        text(json, REFRESH_TOKEN, file), tokenUri(json, file), http, clock);
             default:
                 throw new IllegalArgumentException("Credentials file " + file + " has type '" + type
                         + "'; the gcs provider supports service_account and authorized_user files, and the metadata server");
         }
+    }
+
+    /**
+     * The file's {@code token_uri}, Google's by default. A token request carries a signed assertion or a client secret
+     * and a refresh token, so it goes only over https, or to this machine's loopback address (a test's local server).
+     */
+    static String tokenUri(JsonNode json, Path file) {
+        String uri = json.path("token_uri").asText(GOOGLE_TOKEN_URI);
+        URI parsed;
+        try {
+            parsed = URI.create(uri);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Credentials file " + file + " has a token_uri that is not a URI: " + uri, e);
+        }
+        boolean loopback = "http".equalsIgnoreCase(parsed.getScheme()) && parsed.getHost() != null
+                && (parsed.getHost().equals("localhost") || parsed.getHost().equals("127.0.0.1") || parsed.getHost().equals("[::1]"));
+        if (!"https".equalsIgnoreCase(parsed.getScheme()) && !loopback) {
+            throw new IllegalArgumentException("Credentials file " + file + " has a token_uri that is not https: " + uri
+                    + "; its secrets would be sent in clear text");
+        }
+        return uri;
     }
 
     /**
@@ -233,23 +254,40 @@ abstract class GcsCredentials {
 
         @Override
         final Optional<String> authorization() throws IOException {
-            CompletableFuture<String> outcome;
-            boolean fetcher = false;
-            synchronized (this) {
-                Instant now = clock.instant();
-                if (accessToken != null && now.isBefore(refreshAt)) {
-                    return Optional.of("Bearer " + accessToken);
+            while (true) {
+                CompletableFuture<String> outcome;
+                boolean fetcher = false;
+                synchronized (this) {
+                    Instant now = clock.instant();
+                    if (accessToken != null && now.isBefore(refreshAt)) {
+                        return Optional.of("Bearer " + accessToken);
+                    }
+                    if (failed != null && now.isBefore(failedUntil)) {
+                        throw copy(failed);
+                    }
+                    if (fetching == null) {
+                        fetching = new CompletableFuture<>();
+                        fetcher = true;
+                    }
+                    outcome = fetching;
                 }
-                if (failed != null && now.isBefore(failedUntil)) {
-                    throw copy(failed);
+                String token = fetcher ? fetch(outcome) : await(outcome);
+                if (token != null) {
+                    return Optional.of("Bearer " + token);
                 }
-                if (fetching == null) {
-                    fetching = new CompletableFuture<>();
-                    fetcher = true;
-                }
-                outcome = fetching;
+                // the fetcher was interrupted: its interrupt is its own, so this request fetches again
             }
-            return Optional.of("Bearer " + (fetcher ? fetch(outcome) : await(outcome)));
+        }
+
+        /**
+         * The outcome a fetcher that was interrupted hands its waiters: no token and no failure of theirs.
+         */
+        private static final class FetcherInterrupted extends IOException {
+            private static final long serialVersionUID = 1L;
+
+            FetcherInterrupted() {
+                super("the fetching thread was interrupted");
+            }
         }
 
         /**
@@ -272,6 +310,13 @@ abstract class GcsCredentials {
                 outcome.complete(fetched);
                 return fetched;
             } catch (IOException | RuntimeException | Error e) { // NOSONAR: every waiter gets the outcome, then it is rethrown
+                if (e instanceof InterruptedIOException) { // this thread's interrupt, not the token endpoint's failure
+                    synchronized (this) {
+                        fetching = null;
+                    }
+                    outcome.completeExceptionally(new FetcherInterrupted());
+                    throw e;
+                }
                 IOException failure = e instanceof IOException io ? io : new IOException("Getting an access token for "
                         + this + " failed: " + e, e);
                 synchronized (this) {
@@ -293,6 +338,9 @@ abstract class GcsCredentials {
                 interrupted.initCause(e);
                 throw interrupted;
             } catch (ExecutionException e) {
+                if (e.getCause() instanceof FetcherInterrupted) {
+                    return null;
+                }
                 throw copy((IOException) e.getCause());
             }
         }

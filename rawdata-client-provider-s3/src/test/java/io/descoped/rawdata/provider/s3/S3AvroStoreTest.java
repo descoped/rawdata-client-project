@@ -38,6 +38,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -233,6 +235,78 @@ class S3AvroStoreTest {
             stored.set(mine.clone()); // our own put, its response lost
             assertTrue(store.create("t", 0, mine));
             assertEquals(1, gets.get(), "a match is confirmed byte for byte");
+        }
+    }
+
+    /**
+     * A taken segment larger than one range is compared range by range, each pinned to the HEAD's ETag: a match needs
+     * every range, a difference in a later range is another writer's segment, and an object that changes between
+     * ranges (412 on a later range) fails the create instead of being taken for either.
+     *
+     * @throws IOException if the test fails unexpectedly
+     */
+    @Test
+    void aLargeTakenSegmentIsComparedRangeByRange() throws IOException {
+        byte[] mine = new byte[S3AvroStore.COMPARE_RANGE + 100];
+        new java.util.Random(7).nextBytes(mine);
+        AtomicReference<byte[]> stored = new AtomicReference<>();
+        AtomicInteger gets = new AtomicInteger();
+        AtomicInteger changedAtGet = new AtomicInteger(-1);
+        S3Client taken = new S3Client() {
+            @Override
+            public PutObjectResponse putObject(PutObjectRequest request, RequestBody body) {
+                throw (S3Exception) S3Exception.builder().statusCode(412).build();
+            }
+
+            @Override
+            public HeadObjectResponse headObject(HeadObjectRequest request) {
+                // the same size and CRC32C as ours, so only the bytes can tell them apart
+                return HeadObjectResponse.builder().eTag("\"e2\"").contentLength((long) mine.length)
+                        .checksumCRC32C(AvroChecksums.crc32c(mine)).build();
+            }
+
+            @Override
+            public ResponseBytes<GetObjectResponse> getObjectAsBytes(GetObjectRequest request) {
+                int get = gets.getAndIncrement();
+                assertEquals("\"e2\"", request.ifMatch(), "every range pinned to the object the HEAD saw");
+                if (get == changedAtGet.get()) {
+                    throw (S3Exception) S3Exception.builder().statusCode(412).build();
+                }
+                String[] bounds = request.range().substring("bytes=".length()).split("-");
+                int from = Integer.parseInt(bounds[0]);
+                int to = Integer.parseInt(bounds[1]);
+                assertTrue(to - from + 1 <= S3AvroStore.COMPARE_RANGE, "at most one range at a time: " + request.range());
+                return ResponseBytes.fromByteArray(GetObjectResponse.builder().build(),
+                        Arrays.copyOfRange(stored.get(), from, to + 1));
+            }
+
+            @Override
+            public String serviceName() {
+                return "s3";
+            }
+
+            @Override
+            public void close() {
+                // nothing to close
+            }
+        };
+        try (S3AvroStore store = new S3AvroStore(taken, "b", "", null, null)) {
+            stored.set(mine.clone());
+            assertTrue(store.create("t", 0, mine), "every range matches: our own segment");
+            assertEquals(2, gets.get(), "two ranges");
+
+            byte[] other = mine.clone();
+            other[other.length - 1] ^= 1; // differs in the second range only
+            stored.set(other);
+            gets.set(0);
+            assertFalse(store.create("t", 0, mine), "another writer's segment");
+            assertEquals(2, gets.get());
+
+            stored.set(mine.clone());
+            gets.set(0);
+            changedAtGet.set(1); // the object changes after the first range was read
+            IOException changed = assertThrows(IOException.class, () -> store.create("t", 0, mine));
+            assertTrue(changed.getMessage().contains("changed while it was compared"), changed.getMessage());
         }
     }
 

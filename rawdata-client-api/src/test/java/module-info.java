@@ -7,4 +7,7 @@ open module io.descoped.rawdata.api.test {
     requires io.descoped.rawdata.api;
     requires org.junit.jupiter.api;
     requires org.junit.jupiter.params;
+
+    provides io.descoped.rawdata.api.RawdataClientInitializer
+            with io.descoped.rawdata.api.test.FailingRawdataClientInitializer;
 }

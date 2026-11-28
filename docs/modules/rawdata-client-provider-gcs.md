@@ -405,13 +405,18 @@ application-default login`, or run on Google Cloud.
   The private key must be RSA in PKCS#8 PEM, as Google issues it.
 - **gcloud user** (`"type": "authorized_user"`): the refresh token, client id and client secret are exchanged for an
   access token at `token_uri`.
+- A `token_uri` must be https, or this machine's loopback address (`localhost`, `127.0.0.1`, `[::1]`, for a local
+  test server): a file with another `http://` one is refused when the client starts, since the request carries the
+  signed assertion, or the client secret and refresh token.
 - **Metadata server**: `GET /computeMetadata/v1/instance/service-accounts/default/token` with
   `Metadata-Flavor: Google` gives a token for the runtime's service account.
 
 A token is kept until five minutes before it expires, or for half its lifetime if that is shorter, and shared by all
 requests of the client. One fetch runs at a time, outside any lock, and every request that needs a token meanwhile
 takes its outcome: the token, or its failure, which stays the answer for a second, so that while Google's token
-endpoint is down or hangs the waiting requests do not each ask it again, one after another. A failed token request
+endpoint is down or hangs the waiting requests do not each ask it again, one after another. If the thread that fetches
+is interrupted (a client closing), that is not the endpoint's failure: nothing is kept, and a waiting request fetches
+again. A failed token request
 (an I/O error, a 5xx) is retried with the request that needed it. A
 refusal from Google (a 4xx such as `invalid_grant`) fails at once and is not retried: retrying cannot help. No
 credential's `toString` shows a secret.

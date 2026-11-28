@@ -4,6 +4,7 @@ import io.descoped.rawdata.api.RawdataClient;
 import io.descoped.rawdata.api.RawdataClosedException;
 import io.descoped.rawdata.api.RawdataConsumer;
 import io.descoped.rawdata.api.RawdataCopy;
+import io.descoped.rawdata.api.RawdataCursor;
 import io.descoped.rawdata.api.RawdataDuplicateIdException;
 import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataIds;
@@ -312,11 +313,12 @@ public abstract class RawdataClientContractTest {
     @Test
     public void receiveWaitsForAMessage() throws Exception {
         try (RawdataConsumer consumer = client.consumer(topic)) {
-            CompletableFuture.runAsync(() -> {
+            CompletableFuture<Void> published = CompletableFuture.runAsync(() -> {
                 sleep(300);
                 publish("late");
             });
             RawdataMessage message = consumer.receive(30, TimeUnit.SECONDS);
+            published.get(30, TimeUnit.SECONDS); // a failed publish fails here, with its cause
             assertNotNull(message);
             assertEquals("late", message.position());
         }
@@ -798,6 +800,35 @@ public abstract class RawdataClientContractTest {
     }
 
     /**
+     * Positions need not be unique: a start at a position finds the first message with it.
+     *
+     * @throws Exception on failure
+     */
+    @Test
+    public void aStartAtARepeatedPositionFindsTheFirstMessageWithIt() throws Exception {
+        publish("a", "x", "b", "x", "c");
+        long now = System.currentTimeMillis();
+        try (RawdataConsumer consumer = client.consumer(topic, "x", true, now, Duration.ofMinutes(1))) {
+            assertEquals(List.of("x", "b", "x", "c"), readAll(consumer));
+        }
+        try (RawdataConsumer consumer = client.consumer(topic, "x", now, Duration.ofMinutes(1))) {
+            assertEquals(List.of("b", "x", "c"), readAll(consumer));
+        }
+    }
+
+    /**
+     * A cursor at an id needs a UUIDv7, and a consumer refuses a cursor that is not its provider's.
+     */
+    @Test
+    public void aCursorNeedsAUuidV7AndTheProvidersOwnType() {
+        UUID random = UUID.randomUUID(); // version 4
+        assertThrows(IllegalArgumentException.class, () -> client.cursorOf(topic, random, true));
+        RawdataCursor foreign = new RawdataCursor() {
+        };
+        assertThrows(IllegalArgumentException.class, () -> client.consumer(topic, foreign));
+    }
+
+    /**
      * A consumer can start after or at an id.
      *
      * @throws Exception on failure
@@ -931,8 +962,8 @@ public abstract class RawdataClientContractTest {
     }
 
     /**
-     * The metadata of a topic never written is empty: keys are none, get finds nothing, remove does nothing, and none
-     * of them makes the topic exist.
+     * The metadata of a topic never written is empty: keys are none, get finds nothing, remove does nothing, and the
+     * topic still has no messages. (Whether reading creates anything in the store is for each provider's own tests.)
      */
     @Test
     public void metadataOfATopicNeverWrittenIsEmpty() {
@@ -941,6 +972,24 @@ public abstract class RawdataClientContractTest {
         assertEquals(Set.of(), metadata.keys());
         assertNull(metadata.get("missing"));
         assertNull(client.lastMessage(topic));
+    }
+
+    /**
+     * The keys are an unmodifiable snapshot, sorted in String's natural order (not a database's collation): a later
+     * put does not change it.
+     */
+    @Test
+    public void metadataKeysAreASortedSnapshot() {
+        RawdataMetadataClient metadata = client.metadata(topic);
+        for (String key : List.of("b", "c", "_", "a", "B")) {
+            metadata.put(key, new byte[]{1});
+        }
+        Set<String> keys = metadata.keys();
+        assertEquals(List.of("B", "_", "a", "b", "c"), new ArrayList<>(keys), "sorted");
+        assertThrows(UnsupportedOperationException.class, () -> keys.add("d"));
+        metadata.put("d", new byte[]{1});
+        assertEquals(5, keys.size(), "a snapshot");
+        assertEquals(List.of("B", "_", "a", "b", "c", "d"), new ArrayList<>(metadata.keys()));
     }
 
     /**
@@ -1342,6 +1391,23 @@ public abstract class RawdataClientContractTest {
         assertArrayEquals(new byte[]{2}, client.metadata(topic).get("k"));
     }
 
+    /**
+     * A receive on an interrupted thread with nothing to read throws {@link InterruptedException}.
+     *
+     * @throws InterruptedException never: it is expected
+     */
+    @Test
+    public void aReceiveOnAnInterruptedThreadThrowsInterruptedException() throws InterruptedException {
+        try (RawdataConsumer consumer = client.consumer(topic)) {
+            Thread.currentThread().interrupt();
+            try {
+                assertThrows(InterruptedException.class, () -> consumer.receive(30, TimeUnit.SECONDS));
+            } finally {
+                Thread.interrupted();
+            }
+        }
+    }
+
     // ---- a store that does not exist
 
     /**
@@ -1407,7 +1473,7 @@ public abstract class RawdataClientContractTest {
      * @param name an invalid name
      */
     @ParameterizedTest
-    @ValueSource(strings = {"", "..", "../escape", "a/b", "a b", "-leading-dash", ".hidden", "a\"; DROP TABLE x; --", "a$b", "a\\b",
+    @ValueSource(strings = {"", "_leading-underscore", "..", "../escape", "a/b", "a b", "-leading-dash", ".hidden", "a\"; DROP TABLE x; --", "a$b", "a\\b",
             "this-name-is-far-too-long-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789"})
     public void invalidTopicNamesAreRefused(String name) {
         assertThrows(IllegalArgumentException.class, () -> client.producer(name));
@@ -1426,7 +1492,7 @@ public abstract class RawdataClientContractTest {
     @Test
     public void validTopicNamesAtTheEdgesWork() throws Exception {
         String longest = "a".repeat(100);
-        for (String name : List.of("a", "Z9", "a.b_c-d", longest)) {
+        for (String name : List.of("a", "Z9", "9-leading-digit", "a.b_c-d", longest)) {
             try (RawdataProducer producer = client.producer(name)) {
                 producer.publish(message("p-" + name.length(), 1));
             }
@@ -1473,16 +1539,28 @@ public abstract class RawdataClientContractTest {
     }
 
     /**
-     * A closed producer refuses to publish; the client and its other producers go on.
+     * A closed producer refuses to publish, at once or asynchronously; the client and its other producers go on.
+     *
+     * @throws Exception on failure
      */
     @Test
-    public void closedProducerRefusesToPublish() {
+    public void closedProducerRefusesToPublish() throws Exception {
         RawdataProducer producer = client.producer(topic);
         producer.close();
         producer.close();
         assertTrue(producer.isClosed());
         assertFalse(client.isClosed());
         assertThrows(RawdataClosedException.class, () -> producer.publish(message("a", 1)));
+        RawdataMessage message = message("a", 1);
+        CompletableFuture<Void> published = null;
+        try {
+            published = producer.publishAsync(message);
+        } catch (RawdataClosedException e) {
+            // refusing at once is as good as a failed future
+        }
+        if (published != null) {
+            assertClosed(published);
+        }
         publish("b");
         assertEquals("b", client.lastMessage(topic).position());
     }
@@ -1510,23 +1588,18 @@ public abstract class RawdataClientContractTest {
     public void closeWakesAWaitingReceive() throws Exception {
         RawdataConsumer consumer = client.consumer(topic);
         AtomicReference<Throwable> thrown = new AtomicReference<>();
-        CountDownLatch waiting = new CountDownLatch(1);
         Thread receiver = new Thread(() -> {
-            waiting.countDown();
             try {
                 consumer.receive(60, TimeUnit.SECONDS);
             } catch (Throwable t) {
                 thrown.set(t);
             }
-        });
+        }, "tck-receiver");
         receiver.start();
-        waiting.await();
-        sleep(200);
-        long closedAt = System.nanoTime();
+        awaitWaiting(receiver);
         consumer.close();
         receiver.join(TimeUnit.SECONDS.toMillis(30));
         assertFalse(receiver.isAlive(), "receive must return after close");
-        assertTrue(System.nanoTime() - closedAt < TimeUnit.SECONDS.toNanos(30));
         assertTrue(thrown.get() instanceof RawdataClosedException, "receive must throw RawdataClosedException, threw " + thrown.get());
     }
 
@@ -1538,18 +1611,32 @@ public abstract class RawdataClientContractTest {
     @Test
     public void closingTheClientWakesAWaitingReceive() throws Exception {
         RawdataConsumer consumer = client.consumer(topic);
-        CompletableFuture<Throwable> waiting = CompletableFuture.supplyAsync(() -> {
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        Thread receiver = new Thread(() -> {
             try {
                 consumer.receive(60, TimeUnit.SECONDS);
-                return null;
             } catch (Throwable t) {
-                return t;
+                thrown.set(t);
             }
-        });
-        sleep(200);
+        }, "tck-receiver");
+        receiver.start();
+        awaitWaiting(receiver);
         client.close();
-        Throwable thrown = waiting.get(30, TimeUnit.SECONDS);
-        assertTrue(thrown instanceof RawdataClosedException, "receive must throw RawdataClosedException, threw " + thrown);
+        receiver.join(TimeUnit.SECONDS.toMillis(30));
+        assertFalse(receiver.isAlive(), "receive must return after the client closes");
+        assertTrue(thrown.get() instanceof RawdataClosedException, "receive must throw RawdataClosedException, threw " + thrown.get());
+    }
+
+    /**
+     * Waits until a thread waits (in a receive, which polls the store with a timed wait), so that what the test does
+     * next happens while it waits, not before it starts.
+     */
+    private static void awaitWaiting(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (thread.getState() != Thread.State.TIMED_WAITING && thread.getState() != Thread.State.WAITING) {
+            assertTrue(thread.isAlive() && System.nanoTime() < deadline, "the thread never waited: " + thread.getState());
+            Thread.sleep(10);
+        }
     }
 
     /**

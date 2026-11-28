@@ -121,9 +121,9 @@ A consumer is for one thread at a time. A client can be shared.
 
 ## Metadata
 
-`client.metadata(topic)` reads and writes the topic's entries: a key and bytes, for example a checkpoint. Every
-metadata client of a topic sees the same entries. `keys()` is a sorted snapshot, `get` returns a copy or null, `put`
-replaces, `remove` does nothing for a missing key.
+`client.metadata(topic)` reads and writes the topic's entries: a key and bytes, for example a checkpoint. Every metadata
+client of a topic sees the same entries. `keys()` is a snapshot sorted in `String` order (never a database collation),
+`get` returns a copy or null, `put` replaces, `remove` does nothing for a missing key.
 
 A key is any string without NUL, the empty string, `..` and `/` included, and case matters, of at most 127 bytes in
 UTF-8 (`RawdataMetadataClient.MAX_KEY_BYTES`) in every provider. A longer key, or one with NUL, is refused by `put`,

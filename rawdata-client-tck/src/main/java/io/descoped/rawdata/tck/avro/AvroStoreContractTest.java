@@ -7,9 +7,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,6 +33,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 @Timeout(60)
 public abstract class AvroStoreContractTest {
+
+    private static final int RACE_ROUNDS = 10;
 
     /**
      * The store under test, created before each test and closed after it.
@@ -59,6 +68,17 @@ public abstract class AvroStoreContractTest {
      */
     protected AvroStore createMissingStore() throws Exception {
         return null;
+    }
+
+    /**
+     * Whether the backend the tests run against applies a create's precondition atomically. The real backends do
+     * (a hard link, GCS's {@code ifGenerationMatch=0}, S3's {@code If-None-Match: *}); a fake may not, and then only
+     * the race test is skipped, for the fake's sake, never for the store's.
+     *
+     * @return true, unless the test backend checks and then writes
+     */
+    protected boolean backendCreatesAtomically() {
+        return true;
     }
 
     /**
@@ -102,6 +122,51 @@ public abstract class AvroStoreContractTest {
         assertTrue(store.exists(topic, 1));
         assertFalse(store.exists(topic, 2));
         assertTrue(store.read(topic, 2).isEmpty());
+    }
+
+    /**
+     * Writers racing to create one segment, in two stores as two processes would, create it once: exactly one
+     * {@code create} returns true, and the segment holds its bytes. A store that checks and then writes fails this.
+     *
+     * @throws Exception if the store fails
+     */
+    @Test
+    public void writersRacingForASegmentCreateItOnce() throws Exception {
+        assumeTrue(backendCreatesAtomically(), "the test backend checks a create's precondition and then writes");
+        try (AvroStore other = createStore()) {
+            AvroStore[] stores = {store, other};
+            int writers = 8;
+            ExecutorService pool = Executors.newFixedThreadPool(writers);
+            try {
+                for (int round = 0; round < RACE_ROUNDS; round++) {
+                    long segment = round;
+                    CountDownLatch start = new CountDownLatch(1);
+                    List<Future<Boolean>> created = new ArrayList<>();
+                    List<byte[]> contents = new ArrayList<>();
+                    for (int writer = 0; writer < writers; writer++) {
+                        AvroStore writing = stores[writer % stores.length];
+                        byte[] content = {(byte) round, (byte) writer, 42};
+                        contents.add(content);
+                        created.add(pool.submit(() -> {
+                            start.await();
+                            return writing.create(topic, segment, content);
+                        }));
+                    }
+                    start.countDown();
+                    List<Integer> won = new ArrayList<>();
+                    for (int writer = 0; writer < writers; writer++) {
+                        if (created.get(writer).get(30, TimeUnit.SECONDS)) {
+                            won.add(writer);
+                        }
+                    }
+                    assertEquals(1, won.size(), "round " + round + ": one writer creates the segment, not " + won);
+                    assertArrayEquals(contents.get(won.get(0)), store.read(topic, segment).orElseThrow(),
+                            "round " + round + ": the segment holds the winner's bytes");
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+        }
     }
 
     /**

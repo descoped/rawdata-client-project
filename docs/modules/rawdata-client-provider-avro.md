@@ -408,9 +408,13 @@ random sync marker, so equal bytes on a retry mean the write was yours.
   | open | no upload starts for `avro-file.upload.circuit-breaker.open-seconds` (30); windows wait on the local disk |
   | half open | one upload is tried; if it succeeds the breaker closes and every topic's uploads go on, in order; if it fails, it opens again |
 
-  While the breaker is not closed, a `publish` to a topic whose waiting windows are already
-  `avro-file.max.pending-uploads` **fails fast** with `RawdataException` ("The store is unavailable: …"), writing
-  nothing, instead of waiting; publish again once uploads succeed. A `flush`, or closing a producer, while it is
+  A topic also counts its own failures in a row: a topic whose uploads keep failing while other topics of the client
+  upload (a permission on its prefix only) never opens the client's breaker, but after as many failures in a row it
+  is held back the same way. While the breaker is not closed, or the topic's own uploads failed that many times in a
+  row, a `publish` to a topic whose waiting windows are already `avro-file.max.pending-uploads` **fails fast** with
+  `RawdataException` ("The store is unavailable: …"), writing nothing, instead of waiting; publish again once uploads
+  succeed. Failures that arrive while the breaker is open do not prolong the pause, and while it is half open only the
+  trial's outcome counts. A failure to read a window from the local disk is not counted: it fails the writer. A `flush`, or closing a producer, while it is
   open fails fast the same way; the windows stay and are uploaded once the store is back, by the same client.
   `client.close()` then throws, and the windows stay in `local-temp-folder` for the next writer of the topic. An
   outage, however long, loses nothing. A segment that another writer took is not counted: the store answered.

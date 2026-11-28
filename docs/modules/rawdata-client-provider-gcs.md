@@ -299,7 +299,7 @@ Every request, reads, uploads, listings and deletes alike, is retried on an I/O 
 
 | | Value |
 |---|---|
-| attempts | as many as fit the retry budget: the waits between them add up to at most `retry.max-seconds` (60), about 15 retries |
+| attempts | as many as the longest waits between them fit in the retry budget, `retry.max-seconds` (60): 16 attempts, counted as in s3 |
 | backoff | exponential from 200 ms, at most 5 s, with jitter (a random wait between half the ceiling and the ceiling) |
 | connect timeout | 10 s |
 | request timeout | 5 minutes per attempt |

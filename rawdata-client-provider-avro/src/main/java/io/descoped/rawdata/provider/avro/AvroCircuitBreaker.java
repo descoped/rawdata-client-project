@@ -34,7 +34,7 @@ final class AvroCircuitBreaker {
     private State state = State.CLOSED; // guarded by this
     private int failures; // guarded by this: uploads failed in a row
     private long openUntil; // guarded by this
-    private boolean trial; // guarded by this: the half-open trial runs
+    private Thread trial; // guarded by this: the thread running the half-open trial, or null
 
     AvroCircuitBreaker(int threshold, long openSeconds) {
         this(threshold, openSeconds, System::nanoTime);
@@ -59,13 +59,13 @@ final class AvroCircuitBreaker {
     synchronized boolean tryStart() {
         if (state == State.OPEN && nanoTime.getAsLong() - openUntil >= 0) {
             state = State.HALF_OPEN;
-            trial = false;
+            trial = null;
         }
         if (state == State.CLOSED) {
             return true;
         }
-        if (state == State.HALF_OPEN && !trial) {
-            trial = true;
+        if (state == State.HALF_OPEN && trial == null) {
+            trial = Thread.currentThread(); // the trial reports its outcome from the thread that runs it
             return true;
         }
         return false;
@@ -90,7 +90,7 @@ final class AvroCircuitBreaker {
         }
         state = State.CLOSED;
         failures = 0;
-        trial = false;
+        trial = null;
     }
 
     /**
@@ -99,27 +99,39 @@ final class AvroCircuitBreaker {
      * @param cause what failed, for the log
      */
     synchronized void failed(Throwable cause) {
-        trial = false;
-        if (state == State.HALF_OPEN || ++failures >= threshold) {
-            boolean opening = state == State.CLOSED;
-            state = State.OPEN;
-            openUntil = nanoTime.getAsLong() + openNanos;
-            if (opening) {
-                LOG.log(System.Logger.Level.WARNING, "Uploads failed " + failures + " times in a row; the circuit breaker"
-                        + " is open: no upload for " + TimeUnit.NANOSECONDS.toSeconds(openNanos) + " s, then one is tried."
-                        + " Windows stay on the local disk", cause);
-            } else {
-                LOG.log(System.Logger.Level.WARNING, "The trial upload failed; the circuit breaker stays open for "
-                        + TimeUnit.NANOSECONDS.toSeconds(openNanos) + " s: " + cause);
-            }
+        if (state == State.OPEN) {
+            return; // an upload that started before it opened: the pause already runs
         }
+        if (state == State.HALF_OPEN) {
+            if (trial != Thread.currentThread()) {
+                return; // not the trial: it started before the breaker opened, and the trial decides
+            }
+            trial = null;
+            open();
+            LOG.log(System.Logger.Level.WARNING, "The trial upload failed; the circuit breaker stays open for "
+                    + TimeUnit.NANOSECONDS.toSeconds(openNanos) + " s: " + cause);
+            return;
+        }
+        if (++failures >= threshold) {
+            open();
+            LOG.log(System.Logger.Level.WARNING, "Uploads failed " + failures + " times in a row; the circuit breaker is"
+                    + " open: no upload for " + TimeUnit.NANOSECONDS.toSeconds(openNanos) + " s, then one is tried."
+                    + " Windows stay on the local disk", cause);
+        }
+    }
+
+    private void open() {
+        state = State.OPEN;
+        openUntil = nanoTime.getAsLong() + openNanos;
     }
 
     /**
      * A trial that ended without an outcome (the writer failed for another reason): another upload may be the trial.
      */
     synchronized void abandoned() {
-        trial = false;
+        if (trial == Thread.currentThread()) {
+            trial = null;
+        }
     }
 
     /**

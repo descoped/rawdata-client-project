@@ -134,8 +134,12 @@
     uploads the waiting windows, in order. Nothing is lost, however long the outage.
   - While it is open, a publish that would make a topic's waiting windows more than `avro-file.max.pending-uploads`
     fails fast with `RawdataException`, writing nothing; a flush or a producer's close fails fast too.
-  - gcs and s3 retry a request for a budget, `retry.max-seconds` (60), with the same backoff (200 ms doubling to 5 s),
-    instead of six attempts (3 to 6 s in gcs, about 1.6 s in s3).
+  - A topic counts its own failures in a row too, so one whose uploads keep failing while other topics upload fails
+    fast the same way instead of waiting.
+  - `AvroUploadWindow` has two more components, `breakerFailures` and `breakerOpenSeconds`; code that calls its
+    constructor passes them (providers read it with `AvroUploadWindow.of`).
+  - gcs and s3 retry a request for a budget, `retry.max-seconds` (60), with the same backoff (200 ms doubling to 5 s)
+    and the same count of attempts (16 at the default), instead of six attempts (3 to 6 s in gcs, about 1.6 s in s3).
   - s3: the AWS SDK's circuit breaker, which stopped retries for the whole client after about 100 failed attempts, is
     off; an attempt times out after 60 s, a segment put after as long as its bytes need at 1 MiB/s.
 - Metadata `keys()` is sorted in `String` order in every provider, as the contract says: `memory` returned them in

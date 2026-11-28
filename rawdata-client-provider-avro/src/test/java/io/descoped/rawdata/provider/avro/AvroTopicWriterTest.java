@@ -64,6 +64,7 @@ class AvroTopicWriterTest {
         final CountDownLatch uploading = new CountDownLatch(1);
         final CountDownLatch stored = new CountDownLatch(1); // a segment was put
         volatile Outcome outcome = Outcome.CREATE;
+        volatile String failingTopic; // uploads of this topic fail, whatever the outcome
         volatile boolean gated;
         volatile boolean gatedAfterCreate; // the segment is stored, the upload not yet done
         volatile String slowTopic; // looking up this topic's segments waits for slowRelease
@@ -73,6 +74,9 @@ class AvroTopicWriterTest {
         @Override
         public boolean create(String topic, long segment, byte[] content) throws IOException {
             uploading.countDown();
+            if (topic.equals(failingTopic)) {
+                throw new IOException("test: no permission on this topic's prefix");
+            }
             if (gated) {
                 try {
                     release.await();
@@ -199,7 +203,8 @@ class AvroTopicWriterTest {
                 assertTrue(System.nanoTime() < deadline, "the breaker opens after two failed uploads");
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
             }
-            RawdataException refused = assertThrows(RawdataException.class, () -> producer.publish(message("c", 1)));
+            RawdataMessage c = message("c", 1);
+            RawdataException refused = assertThrows(RawdataException.class, () -> producer.publish(c));
             assertTrue(refused.getMessage().contains("unavailable"), refused.getMessage());
             assertThrows(RawdataException.class, () -> client.flush("t"), "a flush fails fast while the breaker is open");
             assertEquals(List.of("0000000000000000000.sealed.avro", "0000000000000000001.sealed.avro"), files(),
@@ -213,10 +218,90 @@ class AvroTopicWriterTest {
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
             }
             assertEquals(AvroCircuitBreaker.State.CLOSED, client.breaker().state());
-            producer.publish(message("c", 1)); // the same writer goes on
+            producer.publish(c); // the same writer goes on
             client.flush("t");
             assertEquals(Set.of("t/0", "t/1", "t/2"), store.segments.keySet());
             assertEquals(List.of("a", "b", "c"), positions(client, "t"));
+        }
+    }
+
+    /**
+     * One topic whose uploads keep failing, while another topic of the client uploads: the other topic's successes
+     * keep the client's breaker closed, so the failing topic counts its own failures in a row and fails fast just the
+     * same: its flush throws and a publish over its waiting windows is refused, writing nothing. The other topic is not
+     * held back.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aTopicWhoseUploadsKeepFailingFailsFastWhileOtherTopicsUpload() throws Exception {
+        GatedStore store = new GatedStore();
+        store.failingTopic = "t";
+        try (AvroRawdataClient client = client(store, 4000, 2, 3, 1)) {
+            RawdataProducer failing = client.producer("t");
+            RawdataProducer working = client.producer("u");
+            failing.publish(message("a", 5000));
+            failing.publish(message("b", 5000));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            RawdataException flushed = null;
+            while (flushed == null) {
+                working.publish(message("u", 5000)); // successes in between keep the client's breaker closed
+                client.flush("u");
+                try {
+                    client.flush("t");
+                } catch (RawdataException e) {
+                    flushed = e;
+                }
+                assertTrue(System.nanoTime() < deadline, "the failing topic's flush fails fast");
+            }
+            assertTrue(flushed.getMessage().contains("failed in a row"), flushed.getMessage());
+            assertEquals(AvroCircuitBreaker.State.CLOSED, client.breaker().state(), "the store works for other topics");
+            RawdataMessage c = message("c", 1);
+            assertThrows(RawdataException.class, () -> failing.publish(c), "over its waiting windows: refused");
+            assertEquals(List.of("0000000000000000000.sealed.avro", "0000000000000000001.sealed.avro"), files());
+
+            store.failingTopic = null; // the permission is back
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (!store.segments.containsKey("t/1")) {
+                assertTrue(System.nanoTime() < deadline, "the waiting windows are uploaded");
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+            failing.publish(c);
+            client.flush("t");
+            assertEquals(List.of("a", "b", "c"), positions(client, "t"));
+        }
+    }
+
+    /**
+     * Closing the client while the breaker is half open, its trial upload still running, throws and keeps the windows
+     * on disk for the next writer, which uploads them.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void closingWhileTheBreakerIsHalfOpenKeepsTheWindowsForTheNextWriter() throws Exception {
+        GatedStore store = new GatedStore();
+        store.outcome = GatedStore.Outcome.FAIL;
+        AvroRawdataClient client = client(store, 4000, 4, 1, 1);
+        client.producer("t").publish(message("a", 5000));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (client.breaker().state() != AvroCircuitBreaker.State.OPEN) {
+            assertTrue(System.nanoTime() < deadline, "the breaker opens");
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        }
+        store.gated = true; // the trial waits in the store
+        store.outcome = GatedStore.Outcome.CREATE;
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (client.breaker().state() != AvroCircuitBreaker.State.HALF_OPEN) {
+            assertTrue(System.nanoTime() < deadline, "the trial starts");
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        }
+        assertThrows(RawdataException.class, client::close, "the window was not uploaded");
+        store.release.countDown();
+        store.gated = false;
+        try (AvroRawdataClient next = client(store, 4000, 4)) {
+            next.producer("t"); // the next writer uploads what was left
+            assertEquals(List.of("a"), positions(next, "t"));
         }
     }
 

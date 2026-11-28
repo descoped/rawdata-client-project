@@ -106,6 +106,7 @@ final class AvroTopicWriter {
     private final Deque<Sealed> pending = new ArrayDeque<>();
     private long uploadedThrough = -1; // the last segment uploaded
     private boolean uploading;
+    private int failedInARow; // guarded by this: this topic's uploads that failed in a row, after the store's retries
     private RuntimeException failure;
     private boolean failureReported;
 
@@ -375,10 +376,10 @@ final class AvroTopicWriter {
     private synchronized boolean awaitUploads(long timeoutNanos) {
         long end = System.nanoTime() + Math.min(timeoutNanos, Long.MAX_VALUE / 2);
         while ((uploading || !pending.isEmpty()) && failure == null) {
-            if (client.breaker().state() == AvroCircuitBreaker.State.OPEN) {
-                throw new RawdataException("The store is unavailable: uploads" + OF_TOPIC + topic + " are held back by"
-                        + " the circuit breaker; " + pending.size() + " windows wait in " + folder
-                        + " and are uploaded once uploads succeed");
+            boolean open = client.breaker().state() == AvroCircuitBreaker.State.OPEN;
+            if (open || failedInARow >= settings.breakerFailures()) {
+                throw new RawdataException("The store is unavailable: " + heldBack(open, failedInARow) + "; "
+                        + pending.size() + " windows wait in " + folder + " and are uploaded once uploads succeed");
             }
             long left = end - System.nanoTime();
             if (left <= 0) {
@@ -556,8 +557,9 @@ final class AvroTopicWriter {
     }
 
     private synchronized void enqueue(Sealed sealed) {
-        // While the circuit breaker is open the window is queued at once: it is on disk, and publishes fail fast instead
-        while (pending.size() >= settings.maxPendingUploads() && failure == null && !client.breaker().isOpen()) {
+        // While uploads fail the window is queued at once: it is on disk, and publishes fail fast instead
+        while (pending.size() >= settings.maxPendingUploads() && failure == null && !client.breaker().isOpen()
+                && failedInARow < settings.breakerFailures()) {
             try {
                 TimeUnit.NANOSECONDS.timedWait(this, AvroCircuitBreaker.TRIAL_POLL_NANOS);
             } catch (InterruptedException e) {
@@ -577,77 +579,121 @@ final class AvroTopicWriter {
     }
 
     /**
-     * Uploads the sealed windows one at a time, in order, until none is left or one fails.
+     * Uploads the sealed windows one at a time, in order, until none is left, the circuit breaker holds them back, or
+     * one fails.
      */
     private void drain() {
-        AvroCircuitBreaker breaker = client.breaker();
-        for (; ; ) {
-            Sealed next;
-            synchronized (this) {
-                if (pending.isEmpty() || failure != null) {
-                    uploading = false;
-                    notifyAll();
-                    return;
-                }
-                next = pending.peekFirst();
-            }
-            if (!breaker.tryStart()) {
-                drainLater(breaker.retryInNanos()); // the breaker is open: the windows wait on disk, in order
-                return;
-            }
-            boolean created;
-            try {
-                created = upload(next);
-            } catch (InterruptedIOException e) {
-                breaker.abandoned();
-                fail(storeFailure("Uploading segment " + next.segment() + OF_TOPIC + topic, e));
-                return;
-            } catch (IOException e) {
-                // the store's retries are spent: the breaker counts it, and the window is uploaded again later
-                breaker.failed(e);
-                LOG.log(System.Logger.Level.WARNING, "Uploading segment " + next.segment() + OF_TOPIC + topic
-                        + FAILED + "; it stays in " + folder + " and is tried again: " + e);
-                synchronized (this) {
-                    notifyAll(); // a flush or close waiting for the uploads sees the breaker
-                }
-                drainLater(breaker.retryInNanos());
-                return;
-            } catch (RuntimeException e) {
-                breaker.abandoned();
-                fail(e);
-                return;
-            } catch (Error e) { // NOSONAR: the task's entry point; the waiters are woken and the Error rethrown
-                breaker.abandoned();
-                throw failed(e);
-            }
-            breaker.succeeded(); // the store answered, also for a segment another writer took
-            try {
-                if (!created) {
-                    fail(new RawdataWriterConflictException(topic));
-                    return;
-                }
-                if (failureOrNull() != null) {
-                    // The upload outlived a close that timed out, and the folder may have a new writer: leave the
-                    // file to its recovery, which finds the segment stored with the same bytes and removes it.
-                    return;
-                }
-                Files.delete(next.file());
-            } catch (IOException e) {
-                fail(storeFailure("Removing the uploaded window of segment " + next.segment() + OF_TOPIC + topic, e));
-                return;
-            } catch (RuntimeException e) {
-                fail(e);
-                return;
-            } catch (Error e) { // NOSONAR: the task's entry point; the waiters are woken and the Error rethrown
-                throw failed(e);
-            }
-            synchronized (this) {
-                pending.pollFirst();
-                uploadedThrough = next.segment();
-                notifyAll();
-            }
-            client.uploaded(topic, new AvroRawdataClient.Tail(next.segment(), next.lastId()));
+        Sealed next;
+        while ((next = nextToUpload()) != null && uploadOne(next)) {
+            // the next window
         }
+    }
+
+    private synchronized Sealed nextToUpload() {
+        if (pending.isEmpty() || failure != null) {
+            uploading = false;
+            notifyAll();
+            return null;
+        }
+        return pending.peekFirst();
+    }
+
+    /**
+     * Uploads one window, if the circuit breaker lets it.
+     *
+     * @return true to go on with the next window
+     */
+    private boolean uploadOne(Sealed next) {
+        AvroCircuitBreaker breaker = client.breaker();
+        if (!breaker.tryStart()) {
+            drainLater(breaker.retryInNanos()); // the breaker is open: the windows wait on disk, in order
+            return false;
+        }
+        byte[] content;
+        try {
+            content = Files.readAllBytes(next.file());
+        } catch (IOException e) { // the local disk, not the store: it fails the writer
+            breaker.abandoned();
+            fail(storeFailure("Reading the window of segment " + next.segment() + OF_TOPIC + topic, e));
+            return false;
+        } catch (Error e) { // NOSONAR: the task's entry point; the waiters are woken and the Error rethrown
+            breaker.abandoned();
+            throw failed(e);
+        }
+        Boolean created = create(next, content, breaker);
+        return created != null && uploaded(next, created);
+    }
+
+    /**
+     * Creates the segment, and tells the breaker how it went.
+     *
+     * @return whether it was created (false: taken), or null if it failed and is tried again later
+     */
+    private Boolean create(Sealed next, byte[] content, AvroCircuitBreaker breaker) {
+        try {
+            boolean created = upload(next, content);
+            breaker.succeeded(); // the store answered, also for a segment another writer took
+            synchronized (this) {
+                failedInARow = 0;
+            }
+            return created;
+        } catch (InterruptedIOException e) {
+            breaker.abandoned();
+            fail(storeFailure("Uploading segment " + next.segment() + OF_TOPIC + topic, e));
+        } catch (IOException e) {
+            // the store's retries are spent: the breaker counts it, and the window is uploaded again later
+            breaker.failed(e);
+            int failures;
+            synchronized (this) {
+                failures = ++failedInARow;
+                notifyAll(); // a flush or close waiting for the uploads sees the failures
+            }
+            LOG.log(System.Logger.Level.WARNING, "Uploading segment " + next.segment() + OF_TOPIC + topic + FAILED
+                    + " (" + failures + " in a row); it stays in " + folder + " and is tried again: " + e);
+            drainLater(breaker.retryInNanos());
+        } catch (RuntimeException e) {
+            breaker.abandoned();
+            fail(e);
+        } catch (Error e) { // NOSONAR: the task's entry point; the waiters are woken and the Error rethrown
+            breaker.abandoned();
+            throw failed(e);
+        }
+        return null;
+    }
+
+    /**
+     * Finishes an upload the store answered: removes the window, or fails the writer if the segment was taken.
+     *
+     * @return true to go on with the next window
+     */
+    private boolean uploaded(Sealed next, boolean created) {
+        try {
+            if (!created) {
+                fail(new RawdataWriterConflictException(topic));
+                return false;
+            }
+            if (failureOrNull() != null) {
+                // The upload outlived a close that timed out, and the folder may have a new writer: leave the
+                // file to its recovery, which finds the segment stored with the same bytes and removes it.
+                return false;
+            }
+            Files.delete(next.file());
+        } catch (IOException e) {
+            fail(storeFailure("Removing the uploaded window of segment " + next.segment() + OF_TOPIC + topic, e));
+            return false;
+        } catch (RuntimeException e) {
+            fail(e);
+            return false;
+        } catch (Error e) { // NOSONAR: the task's entry point; the waiters are woken and the Error rethrown
+            throw failed(e);
+        }
+        synchronized (this) {
+            pending.pollFirst();
+            uploadedThrough = next.segment();
+            notifyAll();
+        }
+        client.uploaded(topic, new AvroRawdataClient.Tail(next.segment(), next.lastId()));
+        return true;
     }
 
     /**
@@ -665,22 +711,28 @@ final class AvroTopicWriter {
         }
     }
 
+    private String heldBack(boolean open, int failures) {
+        return open ? "uploads" + OF_TOPIC + topic + " are held back by the circuit breaker"
+                : failures + " uploads" + OF_TOPIC + topic + " failed in a row";
+    }
+
     /**
      * Fails a publish fast while the circuit breaker is open and the topic's waiting windows are as many as may wait:
      * nothing is written, and the windows already waiting stay on disk.
      */
     private void throwIfUnavailable() {
-        if (client.breaker().isOpen()) {
-            int waiting;
-            synchronized (this) {
-                waiting = pending.size();
-            }
-            if (waiting >= settings.maxPendingUploads()) {
-                throw new RawdataException("The store is unavailable: uploads" + OF_TOPIC + topic + " are held back by"
-                        + " the circuit breaker, and " + waiting + " windows wait in " + folder + " ("
-                        + AvroUploadWindow.MAX_PENDING_UPLOADS + " = " + settings.maxPendingUploads() + "); nothing of"
-                        + " this publish is written. Publish again once uploads succeed");
-            }
+        boolean open = client.breaker().isOpen();
+        int waiting;
+        int failures;
+        synchronized (this) {
+            waiting = pending.size();
+            failures = failedInARow;
+        }
+        if ((open || failures >= settings.breakerFailures()) && waiting >= settings.maxPendingUploads()) {
+            throw new RawdataException("The store is unavailable: " + heldBack(open, failures) + ", and " + waiting
+                    + " windows wait in " + folder + " (" + AvroUploadWindow.MAX_PENDING_UPLOADS + " = "
+                    + settings.maxPendingUploads() + "); nothing of this publish is written. Publish again once uploads"
+                    + " succeed");
         }
     }
 
@@ -689,7 +741,7 @@ final class AvroTopicWriter {
      *
      * @return false if the segment was taken
      */
-    private boolean upload(Sealed sealed) throws IOException {
+    private boolean upload(Sealed sealed, byte[] content) throws IOException {
         AvroUploadLimiter limiter = client.limiter();
         boolean atLimit;
         try {
@@ -700,7 +752,7 @@ final class AvroTopicWriter {
         }
         boolean created = false;
         try {
-            created = store.create(topic, sealed.segment(), Files.readAllBytes(sealed.file()));
+            created = store.create(topic, sealed.segment(), content);
             return created;
         } finally {
             limiter.release(created, atLimit);

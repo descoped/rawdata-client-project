@@ -79,9 +79,9 @@ class GcsIntegrityTest {
         }, budget);
         client.onThrottled(throttled::incrementAndGet);
         assertThrows(HttpTimeoutException.class, () -> client.upload("b", "s", "avro/binary", new byte[]{1}, 0, true));
-        assertEquals(waits.get() + 1, throttled.get(), "every attempt; a back-off between attempts, none after the last");
+        assertEquals(16, throttled.get(), "every attempt: as many as the longest waits fit in 60 s, as in s3");
+        assertEquals(15, waits.get(), "a back-off between attempts, none after the last");
         assertTrue(waited.get() <= budget, "within the budget: " + waited.get());
-        assertTrue(waited.get() > budget - 5_000, "the budget is used, less one back-off at most: " + waited.get());
         int reported = throttled.get();
         assertThrows(HttpTimeoutException.class, () -> client.generation("b", "o"));
         assertEquals(reported, throttled.get(), "not a read");

@@ -28,7 +28,8 @@ import java.util.function.Supplier;
  * generation precondition, a download, an object's generation, a listing and a delete.
  * <p>
  * Every call is retried on an I/O error and on 408, 429 and 5xx, with exponential backoff and jitter (200 ms doubling to
- * 5 s), until its waits between attempts would pass the retry budget ({@code retry.max-seconds}, default 60). That is safe for
+ * 5 s, a wait between half and all of that), with as many attempts as the longest waits fit in the retry budget
+ * ({@code retry.max-seconds}, default 60: 16 attempts), counted as s3 counts them. That is safe for
  * all of them: reads and deletes are idempotent, and every upload carries a generation precondition, so a retry of an
  * upload that succeeded fails its precondition instead of writing twice; the caller handles that.
  */
@@ -300,16 +301,16 @@ final class GcsClient {
 
     private HttpResponse<byte[]> sendWithRetries(Supplier<HttpRequest.Builder> request, boolean reported) throws IOException {
         Runnable throttledAttempt = reported ? () -> throttled.get().run() : () -> { };
-        long waited = 0;
+        long budgeted = 0; // the longest the waits so far could be, as s3 counts its attempts
         for (int attempt = 1; ; attempt++) {
-            long backOff = backOffMillis(attempt);
-            boolean last = waited + backOff > retryMillis; // the budget is spent: this attempt's outcome stands
+            long ceiling = backOffCeilingMillis(attempt);
+            boolean last = budgeted + ceiling > retryMillis; // the budget is spent: this attempt's outcome stands
             HttpResponse<byte[]> response = attempt(request, throttledAttempt, last);
             if (response != null) {
                 return response;
             }
-            sleep(backOff);
-            waited += backOff;
+            sleep(ThreadLocalRandom.current().nextLong(ceiling / 2, ceiling + 1));
+            budgeted += ceiling;
         }
     }
 
@@ -358,9 +359,8 @@ final class GcsClient {
         return status == 408 || status == 429 || status >= 500;
     }
 
-    private static long backOffMillis(int attempt) {
-        long ceiling = Math.min(MAX_BACKOFF_MILLIS, FIRST_BACKOFF_MILLIS << Math.min(attempt - 1, 20));
-        return ThreadLocalRandom.current().nextLong(ceiling / 2, ceiling + 1);
+    private static long backOffCeilingMillis(int attempt) {
+        return Math.min(MAX_BACKOFF_MILLIS, FIRST_BACKOFF_MILLIS << Math.min(attempt - 1, 20));
     }
 
     private void sleep(long millis) throws InterruptedIOException {

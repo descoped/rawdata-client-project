@@ -77,6 +77,28 @@ class AvroCircuitBreakerTest {
     }
 
     @Test
+    void failuresThatArriveWhileItIsOpenDoNotProlongThePause() {
+        open();
+        later(20);
+        breaker.failed(cause); // an upload that started before it opened
+        later(10);
+        assertTrue(breaker.tryStart(), "the pause is 30 s from when it opened");
+    }
+
+    @Test
+    void whileHalfOpenOnlyTheTrialsFailureOpensItAgain() throws Exception {
+        open();
+        later(30);
+        assertTrue(breaker.tryStart(), "this thread runs the trial");
+        Thread other = new Thread(() -> breaker.failed(cause)); // an upload that started before the breaker opened
+        other.start();
+        other.join();
+        assertEquals(AvroCircuitBreaker.State.HALF_OPEN, breaker.state(), "the trial decides");
+        breaker.succeeded();
+        assertEquals(AvroCircuitBreaker.State.CLOSED, breaker.state());
+    }
+
+    @Test
     void itNeedsAFailureAndASecond() {
         assertThrows(IllegalArgumentException.class, () -> new AvroCircuitBreaker(0, 30));
         assertThrows(IllegalArgumentException.class, () -> new AvroCircuitBreaker(3, 0));

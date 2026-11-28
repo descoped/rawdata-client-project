@@ -45,14 +45,20 @@ class S3RetryTest {
     private static int retries(StandardRetryStrategy strategy, int wanted) {
         SdkClientException failure = SdkClientException.create("test: the store is down", new IOException("down"));
         int retries = 0;
-        while (retries < wanted) {
-            RetryToken token = strategy.acquireInitialToken(AcquireInitialTokenRequest.create("s3")).token();
-            for (int attempt = 1; attempt < strategy.maxAttempts() && retries < wanted; attempt++) {
-                token = strategy.refreshRetryToken(RefreshRetryTokenRequest.builder().token(token).failure(failure).build()).token();
+        RetryToken token = null;
+        for (int attempt = 0; retries < wanted; attempt = (attempt + 1) % strategy.maxAttempts()) {
+            if (attempt == 0) { // a new request
+                token = strategy.acquireInitialToken(AcquireInitialTokenRequest.create("s3")).token();
+            } else {
+                token = refresh(strategy, token, failure);
                 retries++;
             }
         }
         return retries;
+    }
+
+    private static RetryToken refresh(StandardRetryStrategy strategy, RetryToken token, Throwable failure) {
+        return strategy.refreshRetryToken(RefreshRetryTokenRequest.builder().token(token).failure(failure).build()).token();
     }
 
     @Test
@@ -65,7 +71,7 @@ class S3RetryTest {
 
     @Test
     void aRetryBudgetBelowOneSecondIsRefused() {
-        assertThrows(IllegalArgumentException.class,
-                () -> AvroConfiguration.retryMaxSeconds(Map.of(AvroConfiguration.RETRY_MAX_SECONDS, "0")));
+        Map<String, String> none = Map.of(AvroConfiguration.RETRY_MAX_SECONDS, "0");
+        assertThrows(IllegalArgumentException.class, () -> AvroConfiguration.retryMaxSeconds(none));
     }
 }

@@ -582,7 +582,8 @@ Internal classes, for contributors:
 
 | Class | Role |
 |---|---|
-| [`AvroTopicWriter`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroTopicWriter.java) | the upload window of one topic: append, seal, upload queue, failures, recovery |
+| [`AvroTopicWriter`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroTopicWriter.java) | the upload window of one topic: append, seal, upload queue, failures |
+| [`AvroRecovery`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroRecovery.java) | crash recovery of a topic's buffer folder when its writer starts: uploads, removes or sets aside the leftover windows, and returns the topic's end for the writer to start after |
 | [`AvroUploadLimiter`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroUploadLimiter.java) | the AIMD limit on a client's concurrent uploads |
 | [`AvroCallerStore`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroCallerStore.java) | the store as the client calls it: a pending interrupt of an application's thread fails neither a store call nor a wait for uploads; the client's own threads keep their flag |
 | [`AvroSegments`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroSegments.java) | the schema, the header and its summary, encoding, decoding the last block, reading leftovers |

@@ -84,7 +84,7 @@ final class AvroTopicWriter {
     private static final String LOCK_FILE = ".lock";
     static final String OF_TOPIC = " of topic ";
     private static final String CLOSING = "Closing the upload window" + OF_TOPIC;
-    static final String FAILED = " failed";
+    private static final String FAILED = " failed";
     /**
      * The digest kept for a generated id: none. A generated id is seen by no one before its segment is uploaded, so
      * a message given that id meanwhile is another message; it compares unequal to every digest.

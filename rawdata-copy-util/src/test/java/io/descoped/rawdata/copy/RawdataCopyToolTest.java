@@ -251,9 +251,11 @@ class RawdataCopyToolTest {
         Path unknown = config(Map.of(RawdataClient.PROVIDER_KEY, "no-such-provider"), filesystem("target"));
         assertEquals(RawdataCopyTool.USAGE, run("--config", unknown.toString(), "a"));
         assertTrue(err().contains("The source configuration is refused"), err());
+        assertFalse(err().contains("Usage: rawdata-copy"), "the arguments were right: " + err());
         Path incomplete = config(filesystem("source"), Map.of(RawdataClient.PROVIDER_KEY, "postgres"));
         assertEquals(RawdataCopyTool.USAGE, run("--config", incomplete.toString(), "a"));
         assertTrue(err().contains("The target configuration is refused") && err().contains("postgres.driver"), err());
+        assertFalse(err().contains("Usage: rawdata-copy"), err());
     }
 
     /**

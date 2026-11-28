@@ -60,8 +60,8 @@ public final class RawdataCopyTool {
     public static final int FAILED = 1;
 
     /**
-     * Exit status: the arguments or the configuration are wrong (a provider that refuses its configuration, keys
-     * outside {@code source.} and {@code target.}, target limits below the source's); nothing was copied.
+     * Exit status: the arguments or the configuration are wrong (a provider that does not exist or refuses its
+     * configuration, keys outside {@code source.} and {@code target.}); nothing was copied.
      */
     public static final int USAGE = 2;
 
@@ -93,6 +93,8 @@ public final class RawdataCopyTool {
             """;
 
     private static final String PREFIX = "rawdata-copy: ";
+    private static final String SOURCE = "source.";
+    private static final String TARGET = "target.";
 
     /** The latest time an id holds: 48 bits of milliseconds, in the year 10889. */
     private static final long MAX_ID_MILLIS = 0xFFFF_FFFF_FFFFL;
@@ -137,13 +139,16 @@ public final class RawdataCopyTool {
         RawdataClient to = null;
         int status = FAILED;
         try {
-            from = client(configuration, "source.");
-            to = client(configuration, "target.");
-            status = copyAll(from, to, RawdataLimits.of(part(configuration, "target.")), options, out, err);
+            from = client(configuration, SOURCE);
+            to = client(configuration, TARGET);
+            status = copyAll(from, to, RawdataLimits.of(part(configuration, TARGET)), options, out, err);
         } catch (UncheckedConfigurationException e) {
-            // the arguments were right; the store could not be opened: it may answer the next time
+            // the arguments were right; the store could not be opened: it may answer the next time (status stays 1)
             err.println(PREFIX + e.getMessage() + "; run again to continue" + causes(e));
-            status = FAILED;
+        } catch (RefusedConfigurationException e) {
+            // the arguments were right, so no usage text; the provider's causes say what to fix
+            err.println(PREFIX + e.getMessage() + causes(e));
+            status = USAGE;
         } catch (IllegalArgumentException e) {
             status = usage(err, e.getMessage());
         } finally {
@@ -252,42 +257,43 @@ public final class RawdataCopyTool {
     }
 
     /**
-     * Creates the client of one part of the configuration. A store that cannot be opened, because the provider
-     * refuses its configuration or the store does not answer, is a usage error, whatever exception it throws.
-     */
-    /**
      * Refuses keys that belong to neither store: a misspelt prefix would leave a key out without a word. Warns when the
      * target's limits are below the source's: what fits is copied (batches are split to fit the publish limit), and a
      * message that does not fit is refused mid-topic, with {@link #REFUSED}.
      */
     static void checkConfiguration(Map<String, String> configuration, PrintStream err) {
         List<String> stray = configuration.keySet().stream()
-                .filter(key -> !key.startsWith("source.") && !key.startsWith("target.")).sorted().toList();
+                .filter(key -> !key.startsWith(SOURCE) && !key.startsWith(TARGET)).sorted().toList();
         if (!stray.isEmpty()) {
             throw new IllegalArgumentException("The configuration has keys that start with neither source. nor target.: "
                     + stray);
         }
-        RawdataLimits source = RawdataLimits.of(part(configuration, "source."));
-        RawdataLimits target = RawdataLimits.of(part(configuration, "target."));
+        RawdataLimits source = RawdataLimits.of(part(configuration, SOURCE));
+        RawdataLimits target = RawdataLimits.of(part(configuration, TARGET));
         if (target.maxPositionBytes() < source.maxPositionBytes()) {
-            err.println(PREFIX + "warning: target." + RawdataLimits.MAX_POSITION_BYTES + " (" + target.maxPositionBytes()
+            err.println(PREFIX + "warning: " + TARGET + RawdataLimits.MAX_POSITION_BYTES + " (" + target.maxPositionBytes()
                     + ") is below the source's (" + source.maxPositionBytes() + "): a message with a longer position is"
                     + " refused, and the copy stops there with exit status 3");
         }
         if (target.maxPublishBytes() < source.maxPublishBytes()) {
-            err.println(PREFIX + "warning: target." + RawdataLimits.MAX_PUBLISH_BYTES + " (" + target.maxPublishBytes()
+            err.println(PREFIX + "warning: " + TARGET + RawdataLimits.MAX_PUBLISH_BYTES + " (" + target.maxPublishBytes()
                     + ") is below the source's (" + source.maxPublishBytes() + "): batches are split to fit, and a single"
                     + " message larger than that is refused, and the copy stops there with exit status 3");
         }
     }
 
+    /**
+     * Creates the client of one part of the configuration. A provider that does not exist or refuses a key is a
+     * usage error ({@link RefusedConfigurationException}, status 2); any other failure is a store that does not answer
+     * ({@link UncheckedConfigurationException}, status 1, run again).
+     */
     private static RawdataClient client(Map<String, String> configuration, String prefix) {
         Map<String, String> part = part(configuration, prefix);
         try {
             return RawdataClient.create(part);
         } catch (IllegalArgumentException | ProviderException e) { // the configuration is wrong: no provider, a bad key
-            throw new IllegalArgumentException("The " + prefix.substring(0, prefix.length() - 1) + " configuration is"
-                    + " refused: " + e.getMessage(), e);
+            throw new RefusedConfigurationException("The " + prefix.substring(0, prefix.length() - 1)
+                    + " configuration is refused: " + e.getMessage(), e);
         } catch (RuntimeException e) {
             throw new UncheckedConfigurationException("Cannot open the " + prefix.substring(0, prefix.length() - 1)
                     + " store: " + e.getMessage(), e);
@@ -382,6 +388,18 @@ public final class RawdataCopyTool {
             throw new IllegalArgumentException("The configuration has no " + prefix + RawdataClient.PROVIDER_KEY);
         }
         return part;
+    }
+
+    /**
+     * A provider does not exist or refuses its part of the configuration.
+     */
+    static final class RefusedConfigurationException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        RefusedConfigurationException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /**

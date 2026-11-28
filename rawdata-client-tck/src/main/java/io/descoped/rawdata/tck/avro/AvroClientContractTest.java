@@ -234,7 +234,7 @@ public abstract class AvroClientContractTest extends RawdataClientContractTest {
         } finally {
             try {
                 lost.close();
-            } catch (RawdataException e) {
+            } catch (RawdataWriterConflictException e) {
                 // A crashed process never closes; closing it now finds its segment taken, and must not hide a failure.
             }
         }

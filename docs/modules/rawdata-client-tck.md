@@ -157,7 +157,7 @@ happens when a second process writes anyway, the TCK creates a second client fro
 every provider that keeps data outside the client. It is false only for `memory`, whose topics live in the client
 and are gone when it closes. Where it is false, the five tests that need a second client on the same store are
 skipped with a JUnit assumption: the crash test, a second writer, a writer that restarts, a consumer in another
-client, and the interrupted-thread test; the test of publishing a message again leaves out its step after a restart.
+client, and `anInterruptedThreadReadsAndWritesAndKeepsTheFlag`; the test of publishing a message again leaves out its step after a restart.
 
 ### One set of limits
 

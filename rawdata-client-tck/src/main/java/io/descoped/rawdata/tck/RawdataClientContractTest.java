@@ -1551,10 +1551,9 @@ public abstract class RawdataClientContractTest {
         assertTrue(producer.isClosed());
         assertFalse(client.isClosed());
         assertThrows(RawdataClosedException.class, () -> producer.publish(message("a", 1)));
-        RawdataMessage message = message("a", 1);
         CompletableFuture<Void> published = null;
         try {
-            published = producer.publishAsync(message);
+            published = producer.publishAsync(message("a", 1));
         } catch (RawdataClosedException e) {
             // refusing at once is as good as a failed future
         }
@@ -1628,14 +1627,15 @@ public abstract class RawdataClientContractTest {
     }
 
     /**
-     * Waits until a thread waits (in a receive, which polls the store with a timed wait), so that what the test does
-     * next happens while it waits, not before it starts.
+     * Waits until a thread waits, so that what the test does next happens while its receive runs, not before it
+     * starts. The wait seen may be the receive's poll or another wait inside it (a provider's connection pool); closing
+     * must wake either.
      */
     private static void awaitWaiting(Thread thread) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (thread.getState() != Thread.State.TIMED_WAITING && thread.getState() != Thread.State.WAITING) {
             assertTrue(thread.isAlive() && System.nanoTime() < deadline, "the thread never waited: " + thread.getState());
-            Thread.sleep(10);
+            thread.join(10); // returns at once if the thread ends
         }
     }
 

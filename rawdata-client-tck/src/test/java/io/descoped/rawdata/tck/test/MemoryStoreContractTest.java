@@ -6,13 +6,14 @@ import org.junit.jupiter.api.Test;
 import org.opentest4j.AssertionFailedError;
 
 import java.io.IOException;
-import java.io.InterruptedIOException;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -95,12 +96,7 @@ class MemoryStoreContractTest extends AvroStoreContractTest {
                 if (found != null) {
                     return Arrays.equals(found, content);
                 }
-                try {
-                    Thread.sleep(20);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new InterruptedIOException();
-                }
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20)); // the gap between the check and the write
                 segments.put(key(topic, segment), content.clone());
                 return true;
             }

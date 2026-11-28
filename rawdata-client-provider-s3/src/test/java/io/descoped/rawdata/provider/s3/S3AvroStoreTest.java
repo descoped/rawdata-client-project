@@ -202,7 +202,7 @@ class S3AvroStoreTest {
             public HeadObjectResponse headObject(
                     HeadObjectRequest request) {
                 assertEquals(ChecksumMode.ENABLED, request.checksumMode());
-                return HeadObjectResponse.builder()
+                return HeadObjectResponse.builder().eTag("\"e1\"")
                         .contentLength((long) stored.get().length).checksumCRC32C(AvroChecksums.crc32c(stored.get())).build();
             }
 
@@ -210,6 +210,8 @@ class S3AvroStoreTest {
             public ResponseBytes<GetObjectResponse> getObjectAsBytes(
                     GetObjectRequest request) {
                 gets.incrementAndGet();
+                assertEquals("bytes=0-3", request.range(), "compared a range at a time");
+                assertEquals("\"e1\"", request.ifMatch(), "pinned to the object the HEAD saw");
                 return ResponseBytes.fromByteArray(
                         GetObjectResponse.builder().build(), stored.get());
             }

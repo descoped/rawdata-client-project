@@ -1,12 +1,12 @@
 package io.descoped.rawdata.provider.gcs.test;
 
 import io.descoped.rawdata.api.RawdataClient;
+import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataProducer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
@@ -71,10 +71,12 @@ class GcsProviderTest {
 
         Map<String, String> computeEngine = FakeGcs.configuration("x/");
         computeEngine.put("gcs.credential-provider", "Compute_Engine"); // as dynamic-configuration reads enums
+        computeEngine.put("gcs.endpoint", "https://storage.example.invalid"); // a token never goes over plain http
         RawdataClient.create(computeEngine).close(); // no token is asked for until a request
 
         Map<String, String> noKey = FakeGcs.configuration("x/");
         noKey.put("gcs.credential-provider", "service-account");
+        noKey.put("gcs.endpoint", "https://storage.example.invalid"); // a token never goes over plain http
         IllegalArgumentException key = assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(noKey));
         assertTrue(key.getMessage().contains("gcs.service-account.key-file"), key.getMessage());
 
@@ -85,7 +87,15 @@ class GcsProviderTest {
         Map<String, String> missingKey = FakeGcs.configuration("x/");
         missingKey.put("gcs.credential-provider", "service-account");
         missingKey.put("gcs.service-account.key-file", "/no/such/key.json");
-        assertThrows(UncheckedIOException.class, () -> RawdataClient.create(missingKey));
+        missingKey.put("gcs.endpoint", "https://storage.example.invalid");
+        RawdataException unloadable = assertThrows(RawdataException.class, () -> RawdataClient.create(missingKey));
+        assertTrue(unloadable.getMessage().contains("gcs.credential-provider"), unloadable.getMessage());
+
+        Map<String, String> clearText = FakeGcs.configuration("x/");
+        clearText.put("gcs.credential-provider", "compute-engine");
+        IllegalArgumentException plain = assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(clearText));
+        assertTrue(plain.getMessage().contains("gcs.endpoint") && plain.getMessage().contains("gcs.credential-provider"),
+                "no token over plain http: " + plain.getMessage());
 
         Map<String, String> absolute = FakeGcs.configuration("/x/");
         IllegalArgumentException prefix = assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(absolute));

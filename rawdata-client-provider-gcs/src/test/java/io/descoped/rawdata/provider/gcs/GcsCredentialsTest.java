@@ -17,11 +17,19 @@ import java.security.Signature;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -96,6 +104,52 @@ class GcsCredentialsTest {
             assertEquals(Optional.of("Bearer sa-token"), credentials.authorization());
             assertEquals(1, google.requests.size(), "the token is kept");
             assertFalse(credentials.toString().contains("PRIVATE"), credentials.toString());
+        }
+    }
+
+    /**
+     * Requests that need a token while the token endpoint hangs wait for one fetch, and all take its failure; the
+     * failure is the answer for a second, then one request fetches again.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void requestsShareOneTokenFetchAndItsFailure() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (LocalHttp google = new LocalHttp(request -> {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return LocalHttp.Response.json(503, "{\"error\":\"backendError\"}");
+        })) {
+            MutableClock clock = new MutableClock();
+            GcsCredentials credentials = new GcsCredentials.MetadataServer(google.root(), HTTP, clock);
+            int threads = 8;
+            ExecutorService pool = Executors.newFixedThreadPool(threads);
+            try {
+                List<Future<Optional<String>>> asked = new ArrayList<>();
+                for (int i = 0; i < threads; i++) {
+                    asked.add(pool.submit(credentials::authorization));
+                }
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                release.countDown();
+                for (Future<Optional<String>> request : asked) {
+                    ExecutionException failed = assertThrows(ExecutionException.class, () -> request.get(30, TimeUnit.SECONDS));
+                    assertInstanceOf(IOException.class, failed.getCause());
+                }
+                assertEquals(1, google.requests.size(), "one fetch for every waiting request");
+                assertThrows(IOException.class, credentials::authorization, "the failure is kept for a moment");
+                assertEquals(1, google.requests.size());
+                clock.now = clock.now.plus(GcsCredentials.Token.FAILURE_KEPT);
+                assertThrows(IOException.class, credentials::authorization);
+                assertEquals(2, google.requests.size(), "then one request fetches again");
+            } finally {
+                pool.shutdownNow();
+            }
         }
     }
 

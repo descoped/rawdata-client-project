@@ -1,6 +1,7 @@
 package io.descoped.rawdata.api;
 
 import io.descoped.service.provider.api.ProviderConfigurator;
+import io.descoped.service.provider.api.ProviderException;
 
 import java.time.Duration;
 import java.util.Map;
@@ -40,8 +41,11 @@ public interface RawdataClient extends AutoCloseable {
      *
      * @param configuration the configuration
      * @return a new client
-     * @throws IllegalArgumentException if the configuration does not name a provider
+     * @throws IllegalArgumentException if the configuration does not name a provider, or the provider refuses it (a
+     *                                  missing or malformed key, named in the message)
      * @throws io.descoped.service.provider.api.ProviderException if no provider by that name is available
+     * @throws RawdataException         if the provider cannot start: its store or its credentials cannot be reached
+     *                                  or loaded; the cause is kept. The same in every provider
      */
     static RawdataClient create(Map<String, String> configuration) {
         Objects.requireNonNull(configuration, "configuration");
@@ -49,7 +53,13 @@ public interface RawdataClient extends AutoCloseable {
         if (provider == null || provider.isBlank()) {
             throw new IllegalArgumentException("Missing configuration '" + PROVIDER_KEY + "'");
         }
-        return ProviderConfigurator.configure(RawdataClientInitializer.class, provider, configuration);
+        try {
+            return ProviderConfigurator.configure(RawdataClientInitializer.class, provider, configuration);
+        } catch (IllegalArgumentException | RawdataException | ProviderException e) {
+            throw e;
+        } catch (RuntimeException e) { // whatever a provider's libraries throw: one type for "cannot start"
+            throw new RawdataException("Starting the rawdata provider '" + provider + "' failed: " + e.getMessage(), e);
+        }
     }
 
     /**

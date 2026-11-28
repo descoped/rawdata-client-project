@@ -1,6 +1,7 @@
 package io.descoped.rawdata.provider.s3;
 
 import io.descoped.rawdata.api.RawdataClient;
+import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataClientInitializer;
 import io.descoped.rawdata.api.spi.RawdataLimits;
 import io.descoped.rawdata.provider.avro.AvroConfiguration;
@@ -25,6 +26,7 @@ import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import software.amazon.awssdk.utils.SdkAutoCloseable;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
@@ -127,7 +129,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         }
         String endpoint = AvroConfiguration.optional(configuration, ENDPOINT, null);
         if (endpoint != null) {
-            builder.endpointOverride(URI.create(endpoint));
+            builder.endpointOverride(endpoint(endpoint));
         }
         SdkAutoCloseable closeable = credentials instanceof SdkAutoCloseable sdkCloseable ? sdkCloseable : null;
         S3Client s3;
@@ -137,9 +139,26 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
             if (closeable != null) {
                 closeable.close(); // the SDK does not close a credentials provider it was given
             }
-            throw e;
+            if (e instanceof IllegalArgumentException) {
+                throw e;
+            }
+            // no region anywhere, a credentials file that cannot be read: the provider cannot start
+            throw new RawdataException("Starting the s3 client failed (set '" + REGION + "' if no region is found): "
+                    + e.getMessage(), e);
         }
         return new AvroRawdataClient(new S3AvroStore(s3, bucket, prefix, encryption, kmsKeyId, closeable, throttling), window, limits, pollInterval);
+    }
+
+    private static URI endpoint(String value) {
+        try {
+            URI uri = new URI(value);
+            if (uri.getScheme() == null || uri.getHost() == null) {
+                throw new URISyntaxException(value, "needs a scheme and a host, such as https://s3.example.com");
+            }
+            return uri;
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("Configuration '" + ENDPOINT + "' is not a URI: " + e.getMessage(), e);
+        }
     }
 
     private static boolean pathStyle(Map<String, String> configuration, String bucket) {

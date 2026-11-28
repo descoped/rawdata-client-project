@@ -25,6 +25,8 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 /**
@@ -200,14 +202,23 @@ abstract class GcsCredentials {
     }
 
     /**
-     * Credentials that fetch an access token and keep it until shortly before it expires.
+     * Credentials that fetch an access token and keep it until shortly before it expires. One fetch runs at a time,
+     * and every request that needs a token meanwhile takes its outcome: the token, or the failure, which is kept for
+     * {@link #FAILURE_KEPT} so that requests failing at once do not each ask the token endpoint again, one after
+     * another, while it is down or hangs.
      */
     abstract static class Token extends GcsCredentials {
+
+        /** How long a failed fetch is the answer for every request, before one fetches again. */
+        static final Duration FAILURE_KEPT = Duration.ofSeconds(1);
 
         private final HttpClient http;
         private final Clock clock;
         private String accessToken; // guarded by this
         private Instant refreshAt = Instant.MIN; // guarded by this
+        private CompletableFuture<String> fetching; // guarded by this: the fetch in flight
+        private IOException failed; // guarded by this: the last fetch's failure
+        private Instant failedUntil = Instant.MIN; // guarded by this
 
         Token(HttpClient http, Clock clock) {
             this.http = http;
@@ -221,18 +232,79 @@ abstract class GcsCredentials {
         abstract HttpRequest tokenRequest() throws IOException;
 
         @Override
-        final synchronized Optional<String> authorization() throws IOException {
-            if (accessToken == null || !clock.instant().isBefore(refreshAt)) {
-                Instant asked = clock.instant();
+        final Optional<String> authorization() throws IOException {
+            CompletableFuture<String> outcome;
+            boolean fetcher = false;
+            synchronized (this) {
+                Instant now = clock.instant();
+                if (accessToken != null && now.isBefore(refreshAt)) {
+                    return Optional.of("Bearer " + accessToken);
+                }
+                if (failed != null && now.isBefore(failedUntil)) {
+                    throw copy(failed);
+                }
+                if (fetching == null) {
+                    fetching = new CompletableFuture<>();
+                    fetcher = true;
+                }
+                outcome = fetching;
+            }
+            return Optional.of("Bearer " + (fetcher ? fetch(outcome) : await(outcome)));
+        }
+
+        /**
+         * Fetches a token, outside the lock, and hands its outcome to every request waiting for it.
+         */
+        private String fetch(CompletableFuture<String> outcome) throws IOException {
+            Instant asked = clock.instant();
+            try {
                 JsonNode response = call(tokenRequest());
                 String fetched = response.path("access_token").asText("");
                 if (fetched.isEmpty()) {
                     throw new IOException("The token response of " + this + " has no access_token");
                 }
-                accessToken = fetched;
-                refreshAt = asked.plus(lifetime(Duration.ofSeconds(Math.max(0, response.path("expires_in").asLong(0)))));
+                synchronized (this) {
+                    accessToken = fetched;
+                    refreshAt = asked.plus(lifetime(Duration.ofSeconds(Math.max(0, response.path("expires_in").asLong(0)))));
+                    failed = null;
+                    fetching = null;
+                }
+                outcome.complete(fetched);
+                return fetched;
+            } catch (IOException | RuntimeException | Error e) { // NOSONAR: every waiter gets the outcome, then it is rethrown
+                IOException failure = e instanceof IOException io ? io : new IOException("Getting an access token for "
+                        + this + " failed: " + e, e);
+                synchronized (this) {
+                    failed = failure;
+                    failedUntil = clock.instant().plus(FAILURE_KEPT);
+                    fetching = null;
+                }
+                outcome.completeExceptionally(failure);
+                throw e;
             }
-            return Optional.of("Bearer " + accessToken);
+        }
+
+        private String await(CompletableFuture<String> outcome) throws IOException {
+            try {
+                return outcome.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                InterruptedIOException interrupted = new InterruptedIOException("Interrupted while waiting for an access token");
+                interrupted.initCause(e);
+                throw interrupted;
+            } catch (ExecutionException e) {
+                throw copy((IOException) e.getCause());
+            }
+        }
+
+        /**
+         * A shared failure for this request's thread, of the same kind (a refusal stays a refusal, not retried).
+         */
+        private static IOException copy(IOException failure) {
+            IOException copy = failure instanceof RefusedException ? new RefusedException(failure.getMessage())
+                    : new IOException(failure.getMessage());
+            copy.initCause(failure);
+            return copy;
         }
 
         /**

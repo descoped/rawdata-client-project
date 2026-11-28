@@ -99,13 +99,46 @@ public abstract class RawdataClientContractTest {
     }
 
     /**
-     * A configuration of the provider whose store does not exist, for example a missing bucket, database or folder;
-     * null if the provider has no such thing.
+     * A configuration of the provider whose store does not exist, for example a missing bucket, database or folder.
+     * Every provider answers: null only if it has no store that can be missing ({@code memory}), and then the
+     * missing-store test is skipped; a provider cannot pass by leaving this out.
      *
      * @return the configuration, or null
      */
-    protected Map<String, String> missingStoreConfiguration() {
-        return null;
+    protected abstract Map<String, String> missingStoreConfiguration();
+
+    /**
+     * Holds the topic's publishes in place, so that a test can close a producer or the client while a publish waits:
+     * a publish of the topic that starts while the hold is open waits until it is closed. Every provider answers:
+     * null only if its publish waits on nothing outside the client that a test can hold (it writes to memory or to a
+     * local file), and then the two tests that need it are skipped.
+     *
+     * @param client the client whose publishes are held; the topic has been created with a metadata entry
+     * @param topic  the topic
+     * @return the hold, or null
+     * @throws Exception if the hold cannot be taken
+     */
+    protected abstract PublishHold holdPublishes(RawdataClient client, String topic) throws Exception;
+
+    /**
+     * A hold on a topic's publishes, from {@link #holdPublishes}.
+     */
+    protected interface PublishHold extends AutoCloseable {
+
+        /**
+         * Waits until a publish waits behind the hold.
+         *
+         * @throws Exception if none does in time
+         */
+        void awaitWaiting() throws Exception;
+
+        /**
+         * Releases the hold: the waiting publish goes on.
+         *
+         * @throws RuntimeException if releasing fails
+         */
+        @Override
+        void close();
     }
 
     /**
@@ -1437,6 +1470,85 @@ public abstract class RawdataClientContractTest {
             try (RawdataConsumer consumer = broken.consumer(topic)) {
                 assertThrows(RawdataException.class, () -> consumer.receive(5, TimeUnit.SECONDS));
             }
+            long now = System.currentTimeMillis();
+            Duration window = Duration.ofMinutes(1);
+            RawdataException search = assertThrows(RawdataException.class,
+                    () -> broken.cursorOf(topic, "p", true, now, window));
+            assertFalse(search instanceof RawdataNoSuchPositionException,
+                    "a missing store is not a missing position: " + search);
+            try (RawdataConsumer consumer = broken.consumer(topic)) {
+                // a seek only moves the consumer, in every provider; the read after it finds the store missing
+                consumer.seek(now);
+                assertThrows(RawdataException.class, () -> consumer.receive(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    // ---- a publish under way
+
+    /**
+     * A publish waiting for its turn behind another producer of the client writes nothing when its producer closes
+     * meanwhile, and throws {@link RawdataClosedException}.
+     *
+     * @throws Exception on failure
+     */
+    @Test
+    public void aPublishThatWaitedForItsTurnWritesNothingOnceItsProducerClosed() throws Exception {
+        client.metadata(topic).put("created", new byte[0]);
+        try (RawdataProducer first = client.producer(topic)) {
+            PublishHold hold = holdPublishes(client, topic);
+            assumeTrue(hold != null, "the provider's publish waits on nothing a test can hold");
+            CompletableFuture<Void> held;
+            Thread waitsForItsTurn;
+            CompletableFuture<Void> secondPublish = new CompletableFuture<>();
+            RawdataProducer second = client.producer(topic); // closed by the test, while its publish waits
+            try (hold) {
+                held = CompletableFuture.runAsync(() -> first.publish(message("first", 1)));
+                hold.awaitWaiting(); // the first publish has the client's turn and waits behind the hold
+                waitsForItsTurn = new Thread(() -> {
+                    try {
+                        second.publish(message("second", 1));
+                        secondPublish.complete(null);
+                    } catch (RuntimeException e) {
+                        secondPublish.completeExceptionally(e);
+                    }
+                }, "tck-second-publisher");
+                waitsForItsTurn.start();
+                awaitWaiting(waitsForItsTurn); // waits for its turn in the client
+                second.close();
+            } finally {
+                second.close(); // also when a wait above failed; closing twice is a no-op
+            }
+            held.get(30, TimeUnit.SECONDS);
+            ExecutionException failed = assertThrows(ExecutionException.class, () -> secondPublish.get(30, TimeUnit.SECONDS));
+            assertInstanceOf(RawdataClosedException.class, failed.getCause());
+            awaitPublished(client, topic);
+            assertEquals("first", client.lastMessage(topic).position(), "the closed producer wrote nothing");
+        }
+    }
+
+    /**
+     * Closing the client while a publish waits behind the hold: the publish throws {@link RawdataClosedException} and
+     * writes nothing.
+     *
+     * @throws Exception on failure
+     */
+    @Test
+    public void closingTheClientDuringAPublishReportsItClosedAndWritesNothing() throws Exception {
+        assumeTrue(clientsShareTheStore(), "the provider keeps a store per client");
+        client.metadata(topic).put("created", new byte[0]);
+        PublishHold hold = holdPublishes(client, topic);
+        assumeTrue(hold != null, "the provider's publish waits on nothing a test can hold");
+        try (hold) {
+            RawdataProducer producer = client.producer(topic);
+            CompletableFuture<Void> publish = CompletableFuture.runAsync(() -> producer.publish(message("aborted", 1)));
+            hold.awaitWaiting();
+            client.close();
+            ExecutionException failed = assertThrows(ExecutionException.class, () -> publish.get(30, TimeUnit.SECONDS));
+            assertInstanceOf(RawdataClosedException.class, failed.getCause());
+        }
+        try (RawdataClient reader = RawdataClient.create(configuration())) {
+            assertNull(reader.lastMessage(topic), "nothing was written");
         }
     }
 

@@ -114,6 +114,11 @@ class MyStoreContractTest extends RawdataClientContractTest {
     protected Map<String, String> missingStoreConfiguration() {
         return Map.of(RawdataClient.PROVIDER_KEY, "mystore", "mystore.url", TestStore.url() + "/no-such-store");
     }
+
+    @Override
+    protected PublishHold holdPublishes(RawdataClient client, String topic) {
+        return TestStore.lockTopic(topic); // a publish of the topic waits until the hold is closed
+    }
 }
 ```
 
@@ -121,14 +126,16 @@ class MyStoreContractTest extends RawdataClientContractTest {
 |---|---|---|
 | `configuration()` | | required; every call must give a client on the same store |
 | `clientsShareTheStore()` | `true` | false only if each client has its own store (`memory`); the tests with a second client are then skipped |
-| `missingStoreConfiguration()` | null | a store that does not exist; the test checks it fails and never reads as empty |
+| `missingStoreConfiguration()` | | required; a store that does not exist, which every call fails on and never reads as empty; null only if nothing can be missing |
+| `holdPublishes(client, topic)` | | required; a hold that a publish of the topic waits behind, so closing during a publish is tested; null only if a publish waits on nothing outside the client |
 | `awaitPublished(client, topic)` | nothing | waits until what the client published to the topic is visible; a provider that buffers waits for its upload |
 
 A provider on the Avro engine extends `AvroClientContractTest` (package `io.descoped.rawdata.tck.avro`) instead of
 `RawdataClientContractTest`. It implements `awaitPublished` and adds the upload window's tests: closing on time and
 on size, closing a producer, recovery after a crash, and the buffer folder's lock. Its `configuration()` gives each
 call a `local-temp-folder` of its own, as each process has its own disk. The store also passes
-`AvroStoreContractTest` with `createStore()` and, if it has one, `createMissingStore()`.
+`AvroStoreContractTest` with `createStore()` and `createMissingStore()`. `AvroClientContractTest` answers
+`holdPublishes` with null.
 
 Each test gets a new client and a topic of its own, so the store may keep data between tests. Tests of your own only
 add what the API cannot show: the SQL or the objects you write, your configuration and credentials. A behaviour an

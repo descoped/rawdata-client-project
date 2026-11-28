@@ -619,7 +619,7 @@ writer](modules/rawdata-client-provider-s3.md#telling-a-lost-response-from-anoth
 JUnit 6 tests. `RawdataClientContractTest` checks everything an application can see through the API;
 `AvroClientContractTest` adds the upload window; `AvroStoreContractTest` checks an `AvroStore` directly. A provider's
 test class extends one, describes the provider through hooks (`configuration()`, `clientsShareTheStore()`,
-`missingStoreConfiguration()`, `awaitPublished(client, topic)`), and runs every inherited
+`missingStoreConfiguration()`, `holdPublishes(client, topic)`, `awaitPublished(client, topic)`), and runs every inherited
 test.
 
 A provider is compliant only if it passes the TCK unchanged: no skipped, overridden or edited test. Hooks describe a

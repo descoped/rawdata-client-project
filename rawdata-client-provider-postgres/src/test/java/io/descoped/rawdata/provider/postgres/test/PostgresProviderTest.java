@@ -204,50 +204,11 @@ class PostgresProviderTest {
     }
 
     /**
-     * A publish waiting for its turn behind another producer of the client writes nothing when its producer closes
-     * meanwhile, and throws RawdataClosedException.
+     * Closing the client while a publish waits in the database aborts it (the TCK checks RawdataClosedException and
+     * that nothing is written): the database's failure is its cause.
      */
     @Test
-    void aPublishThatWaitedForItsTurnWritesNothingOnceItsProducerClosed() throws Exception {
-        String topic = topic();
-        try (RawdataClient client = client(); RawdataProducer first = client.producer(topic)) {
-            create(client, topic);
-            Connection holder = holdTopicLock(topic);
-            RawdataProducer second = client.producer(topic); // closed by the test, while its publish waits
-            CompletableFuture<Void> waitsInTheDatabase = CompletableFuture.runAsync(
-                    () -> first.publish(RawdataMessage.builder().position("first").build()));
-            awaitTopicLockWaiter(); // the first publish has the client's turn and waits for the topic lock
-            CompletableFuture<Void> secondPublish = new CompletableFuture<>();
-            Thread waitsForItsTurn = new Thread(() -> {
-                try {
-                    second.publish(RawdataMessage.builder().position("second").build());
-                    secondPublish.complete(null);
-                } catch (RuntimeException e) {
-                    secondPublish.completeExceptionally(e);
-                }
-            });
-            waitsForItsTurn.start();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (waitsForItsTurn.getState() != Thread.State.WAITING) { // parked on the client's turn
-                assertTrue(System.nanoTime() < deadline, "the second publish does not wait for its turn");
-                Thread.onSpinWait();
-            }
-            second.close();
-            holder.commit();
-            waitsInTheDatabase.get(30, TimeUnit.SECONDS);
-            ExecutionException failed = assertThrows(ExecutionException.class, () -> secondPublish.get(30, TimeUnit.SECONDS));
-            assertInstanceOf(RawdataClosedException.class, failed.getCause());
-            assertEquals("first", client.lastMessage(topic).position(), "the closed producer wrote nothing");
-            holder.close();
-        }
-    }
-
-    /**
-     * Closing the client while a publish waits in the database aborts it: the publish throws RawdataClosedException,
-     * with the database's failure as the cause, and writes nothing.
-     */
-    @Test
-    void closingTheClientDuringAPublishReportsItClosed() throws Exception {
+    void closingTheClientDuringAPublishKeepsTheDatabasesFailureAsTheCause() throws Exception {
         String topic = topic();
         RawdataClient client = client();
         create(client, topic);
@@ -264,7 +225,6 @@ class PostgresProviderTest {
         } finally {
             client.close();
         }
-        assertEquals(0, count("SELECT count(*) FROM " + table(topic, "message")));
     }
 
     /**

@@ -135,7 +135,8 @@
   - While it is open, a publish that would make a topic's waiting windows more than `avro-file.max.pending-uploads`
     fails fast with `RawdataException`, writing nothing; a flush or a producer's close fails fast too.
   - A topic counts its own failures in a row too, so one whose uploads keep failing while other topics upload fails
-    fast the same way instead of waiting.
+    fast the same way instead of waiting; once held back, it no longer counts toward the client's breaker and tries
+    again once per `open-seconds`.
   - `AvroUploadWindow` has two more components, `breakerFailures` and `breakerOpenSeconds`; code that calls its
     constructor passes them (providers read it with `AvroUploadWindow.of`).
   - gcs and s3 retry a request for a budget, `retry.max-seconds` (60), with the same backoff (200 ms doubling to 5 s)

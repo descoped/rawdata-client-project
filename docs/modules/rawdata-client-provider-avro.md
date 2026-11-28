@@ -410,7 +410,9 @@ random sync marker, so equal bytes on a retry mean the write was yours.
 
   A topic also counts its own failures in a row: a topic whose uploads keep failing while other topics of the client
   upload (a permission on its prefix only) never opens the client's breaker, but after as many failures in a row it
-  is held back the same way. While the breaker is not closed, or the topic's own uploads failed that many times in a
+  is held back the same way. Once held back, its failures no longer count toward the client's breaker (they say
+  nothing more about the store), and it tries again once per `avro-file.upload.circuit-breaker.open-seconds`, so it
+  never holds back the topics whose uploads work. While the breaker is not closed, or the topic's own uploads failed that many times in a
   row, a `publish` to a topic whose waiting windows are already `avro-file.max.pending-uploads` **fails fast** with
   `RawdataException` ("The store is unavailable: …"), writing nothing, instead of waiting; publish again once uploads
   succeed. Failures that arrive while the breaker is open do not prolong the pause, and while it is half open only the

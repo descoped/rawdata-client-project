@@ -30,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
@@ -65,6 +66,7 @@ class AvroTopicWriterTest {
         final CountDownLatch stored = new CountDownLatch(1); // a segment was put
         volatile Outcome outcome = Outcome.CREATE;
         volatile String failingTopic; // uploads of this topic fail, whatever the outcome
+        final AtomicInteger failedCreates = new AtomicInteger();
         volatile boolean gated;
         volatile boolean gatedAfterCreate; // the segment is stored, the upload not yet done
         volatile String slowTopic; // looking up this topic's segments waits for slowRelease
@@ -75,6 +77,7 @@ class AvroTopicWriterTest {
         public boolean create(String topic, long segment, byte[] content) throws IOException {
             uploading.countDown();
             if (topic.equals(failingTopic)) {
+                failedCreates.incrementAndGet();
                 throw new IOException("test: no permission on this topic's prefix");
             }
             if (gated) {
@@ -259,6 +262,17 @@ class AvroTopicWriterTest {
             RawdataMessage c = message("c", 1);
             assertThrows(RawdataException.class, () -> failing.publish(c), "over its waiting windows: refused");
             assertEquals(List.of("0000000000000000000.sealed.avro", "0000000000000000001.sealed.avro"), files());
+
+            // held back by its own failures, the topic keeps trying, but no longer counts toward the client's breaker
+            int failedSoFar = store.failedCreates.get();
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (store.failedCreates.get() < failedSoFar + 3) {
+                assertTrue(System.nanoTime() < deadline, "the held-back topic tries again");
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+            assertEquals(AvroCircuitBreaker.State.CLOSED, client.breaker().state(), "a held-back topic's failures");
+            working.publish(message("u2", 5000));
+            client.flush("u"); // the working topic is never held back by the failing one
 
             store.failingTopic = null; // the permission is back
             deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);

@@ -60,8 +60,11 @@ import java.util.stream.Stream;
  * one can repeat it before it is seen. The same message again is left out; a different one is refused.
  * <p>
  * <b>Failures.</b> An upload that fails after the store's retries is counted by the client's {@link AvroCircuitBreaker}
- * and tried again later; the window stays sealed on disk, and while the breaker is open a publish over
- * {@code avro-file.max.pending-uploads} fails fast. A disk failure, an {@code Error} or another process writing the
+ * and tried again later; the window stays sealed on disk, and while the breaker is open, or the topic's own uploads
+ * failed {@code avro-file.upload.circuit-breaker.failures} times in a row, a publish over
+ * {@code avro-file.max.pending-uploads} fails fast. A topic held back by its own failures no longer counts toward the
+ * client's breaker and tries again once per {@code avro-file.upload.circuit-breaker.open-seconds}, so it never holds
+ * back the topics whose uploads work. A disk failure, an {@code Error} or another process writing the
  * topic fails the writer: every later publish, flush and close throws, and the windows stay on disk.
  * <p>
  * <b>Recovery.</b> When the writer starts (when the client's first producer of the topic is created), it takes a lock
@@ -644,16 +647,24 @@ final class AvroTopicWriter {
             breaker.abandoned();
             fail(storeFailure("Uploading segment " + next.segment() + OF_TOPIC + topic, e));
         } catch (IOException e) {
-            // the store's retries are spent: the breaker counts it, and the window is uploaded again later
-            breaker.failed(e);
+            // the store's retries are spent: the window is uploaded again later
             int failures;
             synchronized (this) {
                 failures = ++failedInARow;
                 notifyAll(); // a flush or close waiting for the uploads sees the failures
             }
+            boolean heldBack = failures > settings.breakerFailures();
+            if (heldBack) {
+                // the topic is held back by its own failures: they say nothing more about the store, so they do not
+                // move the client's breaker, which would hold back topics whose uploads work; it tries again after
+                // the breaker's pause
+                breaker.abandoned();
+            } else {
+                breaker.failed(e);
+            }
             LOG.log(System.Logger.Level.WARNING, "Uploading segment " + next.segment() + OF_TOPIC + topic + FAILED
                     + " (" + failures + " in a row); it stays in " + folder + " and is tried again: " + e);
-            drainLater(breaker.retryInNanos());
+            drainLater(heldBack ? TimeUnit.SECONDS.toNanos(settings.breakerOpenSeconds()) : breaker.retryInNanos());
         } catch (RuntimeException e) {
             breaker.abandoned();
             fail(e);

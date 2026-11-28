@@ -225,6 +225,7 @@ class RawdataCopyToolTest {
             "", "--config", "--unknown x", "a", "--config missing.properties a", "--config CONFIG",
             "--config CONFIG --from-id 00000000-0000-4000-8000-000000000000 a",
             "--config CONFIG --from-time yesterday a", "--config CONFIG --from-time 1 --from-id ID a",
+            "--config CONFIG --from-time 999999999999999999 a", "--config CONFIG --from-time 1969-12-31T23:59:59Z a",
             "--config CONFIG a/b", "--config CONFIG --batch-size 0 a", "--config CONFIG --idle-timeout-ms x a",
             "--config --metadata a"})
     void wrongArgumentsAreReported(String line) throws Exception {
@@ -243,19 +244,81 @@ class RawdataCopyToolTest {
     }
 
     /**
-     * A store that cannot be opened, because its provider does not exist or refuses the configuration, is a usage
-     * error: nothing is copied.
+     * A provider that does not exist or refuses its configuration is a usage error: nothing is copied.
      */
     @Test
     void aRefusedProviderConfigurationIsAUsageError() throws Exception {
         Path unknown = config(Map.of(RawdataClient.PROVIDER_KEY, "no-such-provider"), filesystem("target"));
         assertEquals(RawdataCopyTool.USAGE, run("--config", unknown.toString(), "a"));
-        assertTrue(err().contains("Cannot open the source store"), err());
+        assertTrue(err().contains("The source configuration is refused"), err());
         assertFalse(err().contains("Usage: rawdata-copy"), "the arguments were right: " + err());
-        assertFalse(err().contains("UncheckedConfigurationException"), err());
         Path incomplete = config(filesystem("source"), Map.of(RawdataClient.PROVIDER_KEY, "postgres"));
         assertEquals(RawdataCopyTool.USAGE, run("--config", incomplete.toString(), "a"));
-        assertTrue(err().contains("Cannot open the target store"), err());
+        assertTrue(err().contains("The target configuration is refused") && err().contains("postgres.driver"), err());
+        assertFalse(err().contains("Usage: rawdata-copy"), err());
+    }
+
+    /**
+     * A store that does not answer when the tool starts may answer the next time: exit 1, run again; the arguments
+     * were right, so no usage text.
+     */
+    @Test
+    void aStoreThatDoesNotAnswerAtTheStartIsRunAgain() throws Exception {
+        Path down = config(filesystem("source"), Map.of(RawdataClient.PROVIDER_KEY, "postgres",
+                "postgres.driver.host", "127.0.0.1", "postgres.driver.port", "1", "postgres.driver.user", "u",
+                "postgres.driver.password", "p", "postgres.driver.database", "d"));
+        assertEquals(RawdataCopyTool.FAILED, run("--config", down.toString(), "a"));
+        assertTrue(err().contains("Cannot open the target store") && err().contains("run again"), err());
+        assertFalse(err().contains("Usage: rawdata-copy"), "the arguments were right: " + err());
+    }
+
+    /**
+     * Keys that start with neither prefix are refused before anything is copied: a misspelt prefix would drop a key
+     * without a word. Target limits below the source's are warned about; what fits is copied.
+     */
+    @Test
+    void strayKeysAndLowerTargetLimitsAreRefusedUpFront() throws Exception {
+        Map<String, String> source = filesystem("source");
+        publish(source, "a", 0, 3);
+        Map<String, String> target = filesystem("target");
+        Path stray = config(source, target);
+        Files.writeString(stray, Files.readString(stray) + "\nsorce.filesystem.storage-folder=/elsewhere\n");
+        assertEquals(RawdataCopyTool.USAGE, run("--config", stray.toString(), "a"));
+        assertTrue(err().contains("[sorce.filesystem.storage-folder]"), err());
+        assertTrue(read(target, "a").isEmpty(), "nothing copied");
+        Map<String, String> lower = new HashMap<>(target);
+        lower.put("rawdata.limits.max-position-bytes", "100");
+        assertEquals(RawdataCopyTool.OK, run("--config", config(source, lower).toString(), "--idle-timeout-ms", "100", "a"), err());
+        assertTrue(err().contains("warning: target.rawdata.limits.max-position-bytes (100) is below the source's (2000)"), err());
+        assertEquals(3, read(target, "a").size(), "what fits is copied");
+    }
+
+    /**
+     * A message the target refuses (larger than its publish limit) fails with exit 3: running again would fail the
+     * same way. The lower limit is warned about up front.
+     */
+    @Test
+    void aMessageTheTargetRefusesExitsWithRefused() throws Exception {
+        Map<String, String> source = filesystem("source");
+        Map<String, String> target = new HashMap<>(filesystem("target"));
+        target.put("rawdata.limits.max-position-bytes", "100");
+        target.put("rawdata.limits.max-publish-bytes", "1000");
+        try (RawdataClient client = RawdataClient.create(source); RawdataProducer producer = client.producer("a")) {
+            producer.publish(RawdataMessage.builder().position("large").put("payload", new byte[5000]).build());
+        }
+        assertEquals(RawdataCopyTool.REFUSED, run("--config", config(source, target).toString(), "--idle-timeout-ms", "100", "a"));
+        assertTrue(err().contains("warning: target.rawdata.limits.max-publish-bytes (1000)"), err());
+        assertTrue(err().contains("copy refused") && err().contains("IllegalArgumentException"), err());
+    }
+
+    /**
+     * A source topic with no messages is said so on the report line: a misspelt topic does not pass as copied.
+     */
+    @Test
+    void anEmptySourceTopicIsReported() throws Exception {
+        Path config = config(filesystem("source"), filesystem("target"));
+        assertEquals(RawdataCopyTool.OK, run("--config", config.toString(), "--idle-timeout-ms", "100", "nosuchtopic"), err());
+        assertTrue(out().contains("0 messages (the source topic has no messages"), out());
     }
 
     /**

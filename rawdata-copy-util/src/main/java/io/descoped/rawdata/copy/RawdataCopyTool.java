@@ -3,12 +3,15 @@ package io.descoped.rawdata.copy;
 import io.descoped.rawdata.api.RawdataClient;
 import io.descoped.rawdata.api.RawdataConsumer;
 import io.descoped.rawdata.api.RawdataCopy;
+import io.descoped.rawdata.api.RawdataDuplicateIdException;
 import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataMetadataClient;
 import io.descoped.rawdata.api.RawdataProducer;
 import io.descoped.rawdata.api.RawdataTopics;
+import io.descoped.rawdata.api.RawdataWriterConflictException;
 import io.descoped.rawdata.api.spi.RawdataLimits;
+import io.descoped.service.provider.api.ProviderException;
 import org.slf4j.bridge.SLF4JBridgeHandler;
 
 import java.io.IOException;
@@ -51,15 +54,23 @@ public final class RawdataCopyTool {
     public static final int OK = 0;
 
     /**
-     * Exit status: a copy failed; the topics before it were copied, and a new run continues where it stopped.
+     * Exit status: a copy failed for a reason that may pass (a store that does not answer, an upload that did not
+     * finish); the topics before it were copied, and a new run continues where it stopped.
      */
     public static final int FAILED = 1;
 
     /**
-     * Exit status: the arguments or the configuration are wrong, or a store cannot be opened (a provider that refuses
-     * its configuration, a database that does not answer); nothing was copied.
+     * Exit status: the arguments or the configuration are wrong (a provider that does not exist or refuses its
+     * configuration, keys outside {@code source.} and {@code target.}); nothing was copied.
      */
     public static final int USAGE = 2;
+
+    /**
+     * Exit status: a copy failed for a reason that running it again does not fix (a message the target refuses: over
+     * its limits, or a different message under an id it holds; another process writing the target topic); the topics
+     * before it were copied. Fix the cause before running again.
+     */
+    public static final int REFUSED = 3;
 
     static final String USAGE_TEXT = """
             Usage: rawdata-copy --config <file> [options] <topic>[:<target-topic>]...
@@ -76,11 +87,17 @@ public final class RawdataCopyTool {
               --idle-timeout-ms <ms>   stop when the source has had nothing new for this long (default 1000)
               --help                   show this text
 
-            Exit status: 0 copied; 1 a copy failed (run again to continue); 2 wrong arguments or configuration, or a
-            store that cannot be opened (nothing copied).
+            Exit status: 0 copied; 1 a copy failed or a store could not be opened (run again to continue); 2 wrong
+            arguments or configuration (nothing copied); 3 the target refused what was copied, or another process
+            writes it (fix the cause first: running again fails the same way).
             """;
 
     private static final String PREFIX = "rawdata-copy: ";
+    private static final String SOURCE = "source.";
+    private static final String TARGET = "target.";
+
+    /** The latest time an id holds: 48 bits of milliseconds, in the year 10889. */
+    private static final long MAX_ID_MILLIS = 0xFFFF_FFFF_FFFFL;
 
     private RawdataCopyTool() {
     }
@@ -101,7 +118,7 @@ public final class RawdataCopyTool {
      * @param args the arguments
      * @param out  where the progress goes
      * @param err  where errors go
-     * @return {@link #OK}, {@link #FAILED} or {@link #USAGE}
+     * @return {@link #OK}, {@link #FAILED}, {@link #USAGE} or {@link #REFUSED}
      */
     public static int run(String[] args, PrintStream out, PrintStream err) {
         routeJavaUtilLoggingToSlf4j();
@@ -114,6 +131,7 @@ public final class RawdataCopyTool {
                 return OK;
             }
             configuration = load(options.config);
+            checkConfiguration(configuration, err);
         } catch (IllegalArgumentException e) {
             return usage(err, e.getMessage());
         }
@@ -121,11 +139,14 @@ public final class RawdataCopyTool {
         RawdataClient to = null;
         int status = FAILED;
         try {
-            from = client(configuration, "source.");
-            to = client(configuration, "target.");
-            status = copyAll(from, to, RawdataLimits.of(part(configuration, "target.")), options, out, err);
+            from = client(configuration, SOURCE);
+            to = client(configuration, TARGET);
+            status = copyAll(from, to, RawdataLimits.of(part(configuration, TARGET)), options, out, err);
         } catch (UncheckedConfigurationException e) {
-            // the arguments were right; the store could not be opened
+            // the arguments were right; the store could not be opened: it may answer the next time (status stays 1)
+            err.println(PREFIX + e.getMessage() + "; run again to continue" + causes(e));
+        } catch (RefusedConfigurationException e) {
+            // the arguments were right, so no usage text; the provider's causes say what to fix
             err.println(PREFIX + e.getMessage() + causes(e));
             status = USAGE;
         } catch (IllegalArgumentException e) {
@@ -161,6 +182,10 @@ public final class RawdataCopyTool {
                 Thread.currentThread().interrupt();
                 err.println(PREFIX + topic + ": interrupted; run again to continue");
                 return FAILED;
+            } catch (IllegalArgumentException | RawdataDuplicateIdException | RawdataWriterConflictException e) {
+                err.println(PREFIX + topic + ": copy refused; running again fails the same way until the cause is"
+                        + " fixed: " + describe(e));
+                return REFUSED;
             } catch (RuntimeException e) {
                 err.println(PREFIX + topic + ": copy failed; run again to continue: " + describe(e));
                 return FAILED;
@@ -193,9 +218,13 @@ public final class RawdataCopyTool {
         } else if (start != null) {
             report.append(" from ").append(start);
         }
+        long entries = 0;
         if (options.metadata) {
-            report.append(", ").append(plural(copyMetadata(from.metadata(topic.source()), to.metadata(topic.target())),
-                    "metadata entry", "metadata entries"));
+            entries = copyMetadata(from.metadata(topic.source()), to.metadata(topic.target()));
+            report.append(", ").append(plural(entries, "metadata entry", "metadata entries"));
+        }
+        if (messages == 0 && entries == 0 && from.lastMessage(topic.source()) == null) {
+            report.append(" (the source topic has no messages: check its name and the source store)");
         }
         return report.toString();
     }
@@ -228,13 +257,43 @@ public final class RawdataCopyTool {
     }
 
     /**
-     * Creates the client of one part of the configuration. A store that cannot be opened, because the provider
-     * refuses its configuration or the store does not answer, is a usage error, whatever exception it throws.
+     * Refuses keys that belong to neither store: a misspelt prefix would leave a key out without a word. Warns when the
+     * target's limits are below the source's: what fits is copied (batches are split to fit the publish limit), and a
+     * message that does not fit is refused mid-topic, with {@link #REFUSED}.
+     */
+    static void checkConfiguration(Map<String, String> configuration, PrintStream err) {
+        List<String> stray = configuration.keySet().stream()
+                .filter(key -> !key.startsWith(SOURCE) && !key.startsWith(TARGET)).sorted().toList();
+        if (!stray.isEmpty()) {
+            throw new IllegalArgumentException("The configuration has keys that start with neither source. nor target.: "
+                    + stray);
+        }
+        RawdataLimits source = RawdataLimits.of(part(configuration, SOURCE));
+        RawdataLimits target = RawdataLimits.of(part(configuration, TARGET));
+        if (target.maxPositionBytes() < source.maxPositionBytes()) {
+            err.println(PREFIX + "warning: " + TARGET + RawdataLimits.MAX_POSITION_BYTES + " (" + target.maxPositionBytes()
+                    + ") is below the source's (" + source.maxPositionBytes() + "): a message with a longer position is"
+                    + " refused, and the copy stops there with exit status 3");
+        }
+        if (target.maxPublishBytes() < source.maxPublishBytes()) {
+            err.println(PREFIX + "warning: " + TARGET + RawdataLimits.MAX_PUBLISH_BYTES + " (" + target.maxPublishBytes()
+                    + ") is below the source's (" + source.maxPublishBytes() + "): batches are split to fit, and a single"
+                    + " message larger than that is refused, and the copy stops there with exit status 3");
+        }
+    }
+
+    /**
+     * Creates the client of one part of the configuration. A provider that does not exist or refuses a key is a
+     * usage error ({@link RefusedConfigurationException}, status 2); any other failure is a store that does not answer
+     * ({@link UncheckedConfigurationException}, status 1, run again).
      */
     private static RawdataClient client(Map<String, String> configuration, String prefix) {
         Map<String, String> part = part(configuration, prefix);
         try {
             return RawdataClient.create(part);
+        } catch (IllegalArgumentException | ProviderException e) { // the configuration is wrong: no provider, a bad key
+            throw new RefusedConfigurationException("The " + prefix.substring(0, prefix.length() - 1)
+                    + " configuration is refused: " + e.getMessage(), e);
         } catch (RuntimeException e) {
             throw new UncheckedConfigurationException("Cannot open the " + prefix.substring(0, prefix.length() - 1)
                     + " store: " + e.getMessage(), e);
@@ -329,6 +388,18 @@ public final class RawdataCopyTool {
             throw new IllegalArgumentException("The configuration has no " + prefix + RawdataClient.PROVIDER_KEY);
         }
         return part;
+    }
+
+    /**
+     * A provider does not exist or refuses its part of the configuration.
+     */
+    static final class RefusedConfigurationException extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        RefusedConfigurationException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /**
@@ -434,8 +505,13 @@ public final class RawdataCopyTool {
 
         private static long time(String value) {
             try {
-                return value.chars().allMatch(Character::isDigit) ? Long.parseLong(value) : Instant.parse(value).toEpochMilli();
-            } catch (NumberFormatException | DateTimeParseException e) {
+                long millis = value.chars().allMatch(Character::isDigit) ? Long.parseLong(value) : Instant.parse(value).toEpochMilli();
+                if (millis < 0 || millis > MAX_ID_MILLIS) {
+                    throw new IllegalArgumentException("--from-time is outside what an id holds (1970 to the year"
+                            + " 10889): " + value);
+                }
+                return millis;
+            } catch (NumberFormatException | DateTimeParseException | ArithmeticException e) {
                 throw new IllegalArgumentException("--from-time is neither an ISO-8601 instant nor epoch milliseconds: " + value, e);
             }
         }

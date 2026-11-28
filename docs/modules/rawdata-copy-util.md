@@ -104,7 +104,7 @@ only read: the tool never publishes to it and never changes its metadata.
 The configuration is one Java properties file, read as UTF-8. Every key starts with `source.` or `target.`. The tool
 strips the prefix and gives each part to its own client, so after the prefix the keys are exactly those of the
 provider's own configuration. `source.gcs.bucket-name` becomes the `gcs.bucket-name` of the source client. Keys with
-neither prefix are ignored.
+neither prefix are refused, so a misspelt prefix never drops a key without a word.
 
 Each part must name its provider with `rawdata.client.provider` (that is, `source.rawdata.client.provider` and
 `target.rawdata.client.provider`). Source and target may use the same provider, for example two buckets, or two
@@ -198,10 +198,11 @@ stopped, to bring the latest checkpoints along.
 | Status | Constant | Meaning |
 |---|---|---|
 | 0 | `RawdataCopyTool.OK` | every topic was copied (also after `--help`) |
-| 1 | `RawdataCopyTool.FAILED` | a copy failed or was interrupted; the topics before it were copied; run again to continue |
-| 2 | `RawdataCopyTool.USAGE` | wrong arguments or configuration, or a store that cannot be opened; nothing was copied |
+| 1 | `RawdataCopyTool.FAILED` | a copy failed or was interrupted, or a store did not answer at the start; the topics before it were copied; run again to continue |
+| 2 | `RawdataCopyTool.USAGE` | wrong arguments or configuration (an unknown provider, a key it refuses, keys with neither prefix); nothing was copied |
+| 3 | `RawdataCopyTool.REFUSED` | the target refused what was copied (a message over its limits, a different message under an id it holds) or another process writes the target topic; the topics before it were copied; running again fails the same way until the cause is fixed |
 
-Scripts can rely on these: retry on 1, fix the command on 2.
+Scripts can rely on these: retry on 1, fix the command on 2, fix the cause on 3.
 
 ## How it works
 
@@ -232,12 +233,14 @@ Step by step, for each run:
 1. **Arguments.** Options and topics are parsed and checked: `--config` is required, at least one topic must be
    named, numbers must be positive, `--from-id` must be a UUIDv7. A mistake prints `rawdata-copy: <reason>` and the
    usage on standard error, and the tool exits with 2.
-2. **Configuration.** The file is read as UTF-8 properties and split into its `source.` and `target.` parts. A part
-   without `rawdata.client.provider` is a usage error that names the missing key.
-3. **Clients.** The source client is created, then the target client. Any exception from a provider here (an unknown
-   provider, a missing required key, a database that does not answer) is reported as
-   `Cannot open the source store: ...` or `Cannot open the target store: ...`, with exit status 2, without the
-   usage text, since the arguments were right.
+2. **Configuration.** The file is read as UTF-8 properties and split into its `source.` and `target.` parts. A key
+   with neither prefix, and a part without `rawdata.client.provider`, are usage errors that name the keys. Target
+   limits (`rawdata.limits.*`) below the source's print a warning: what fits is copied, and a message that does not
+   fit stops the copy with exit status 3.
+3. **Clients.** The source client is created, then the target client. A provider that does not exist or refuses its
+   part (a missing or malformed key) is a usage error, `The source configuration is refused: ...`, exit status 2. A
+   store that does not answer is `Cannot open the source store: ...; run again to continue`, exit status 1, without
+   the usage text, since the arguments were right.
 4. **Per topic.** For each topic in the order given:
    1. The target's producer is opened, then the target topic's last message is read: with a producer, it includes
       windows a killed earlier run left in the upload buffer, which the producer uploads. The start rule in the table
@@ -415,25 +418,31 @@ wrong. The usage follows the message.
 **Exit 2, `--from-id is not a UUIDv7`.** Rawdata ids are UUIDv7. Take the id from a message (`RawdataMessage.id()`) or
 a report line, or use `--from-time`.
 
-**Exit 2, `The configuration has no target.rawdata.client.provider`.** A part of the file is missing or its prefix is
-misspelt. Every source key starts with `source.` and every target key with `target.`.
+**Exit 2, `The configuration has no target.rawdata.client.provider`, or `keys that start with neither source. nor
+target.`.** A part of the file is missing or a prefix is misspelt. Every source key starts with `source.` and every
+target key with `target.`.
 
-**Exit 2, `Cannot open the source store: ...` or `Cannot open the target store: ...`.** The provider refused its part
-of the configuration (an unknown provider name, a missing required key such as `local-temp-folder` or
-`postgres.driver.user`, a malformed number), or the store did not answer when the client was created. The rest of the
-message is the provider's.
+**Exit 2, `The source configuration is refused: ...` or `The target configuration is refused: ...`.** The provider
+does not exist or refused its part of the configuration (a missing required key such as `local-temp-folder` or
+`postgres.driver.user`, a malformed number). The rest of the message is the provider's.
 
-**Exit 1, `<topic>: copy failed; run again to continue: ...`.** Something failed during the copy of that topic: a
-read, a publish, an upload, or a metadata `put`. Fix the cause and run the same command again; it continues after
-what the target has. Typical causes:
+**Exit 1, `Cannot open the source store: ...; run again to continue`.** The store did not answer when the client was
+created (a database that is down, credentials that could not be fetched). Run again once it answers.
+
+**Exit 1, `<topic>: copy failed; run again to continue: ...`.** Something failed during the copy of that topic that
+may pass: a read, a publish, an upload, or a metadata `put`. Run the same command again; it continues after what the
+target has. A `RawdataException` from closing an Avro-engine producer means the uploads did not finish within
+`avro-file.close-timeout-seconds`, or the store is unavailable (its circuit breaker is open); the windows not
+uploaded stay in the target's `local-temp-folder` and are uploaded by the next run. A damaged source segment also
+fails here; it fails again until the segment is repaired.
+
+**Exit 3, `<topic>: copy refused; running again fails the same way until the cause is fixed: ...`.** Typical causes:
 
 - `RawdataWriterConflictException`: another process wrote the target topic. Find and stop it; there must be one
   writer.
-- A `RawdataException` from closing an Avro-engine producer: the uploads did not finish within
-  `avro-file.close-timeout-seconds`. The windows not uploaded stay in the target's `local-temp-folder` and are
-  uploaded by the next run.
 - `IllegalArgumentException` from a publish: a message does not fit the target's limits (`rawdata.limits.*` under
-  `target.`), which are lower than the source's. Raise the target's limits to at least the source's.
+  `target.`), which are lower than the source's (the tool warned at the start). Raise the target's limits to at least
+  the source's.
 - `RawdataDuplicateIdException`: the source holds two different messages under one id, which a `filesystem`, `gcs` or
   `s3` topic written before 3.1.0 can. The target refuses the second. Give the source's messages unique ids. A message
   the target already holds is not a failure: copying it again is a no-op, so a run after a crash copies nothing
@@ -450,8 +459,8 @@ run, and do not point a second process at it at the same time (it is locked).
 **`0 messages` where you expected some.** Check:
 
 - the target already had the messages: the line says `after <id>`;
-- the source part points at the right store. A `filesystem` source creates a missing `filesystem.storage-folder`
-  when the client starts, so a misspelt path reads as empty topics rather than failing;
+- the line ends with `(the source topic has no messages ...)`: the topic name, or the source part, is wrong;
+- the source part points at the right store;
 - the source messages are visible: an Avro-engine source shows a message only once its producer uploaded it;
 - a start point after the last source message.
 
@@ -478,8 +487,10 @@ caught by the tool; Java prints it and exits with status 1. Run again: the copy 
 - `--from-id`, `--from-time` as an instant and as epoch milliseconds start where they should;
 - a start point later than the target's last id wins, and an earlier one is ignored;
 - a copy from `filesystem` to PostgreSQL 18 (`postgres:18-alpine` through Testcontainers) keeps every field;
-- wrong arguments, a missing target part, an unknown provider and an incomplete provider configuration are usage
-  errors (status 2);
+- wrong arguments, a missing target part, keys with neither prefix, an unknown provider and an incomplete provider
+  configuration are usage errors (status 2); a store that does not answer at the start is status 1; a message the
+  target refuses is status 3, and lower target limits are warned about;
+- an empty source topic is said so on its report line;
 - a damaged source segment fails that topic with status 1, after the topics before it were copied;
 - `java.util.logging` is bridged to slf4j once, with one handler on the root logger.
 
@@ -500,7 +511,8 @@ reactor (`rawdata-copy-util/target/site/jacoco-aggregate`). See [Building and te
 - **Check the source without writing anything.** Use `target.rawdata.client.provider=discard`: every publish is
   accepted and nothing is kept, so the report gives the number of messages the source shows. A discard target is
   always empty, so the copy always starts at the beginning.
-- **Script it on the exit status.** 0 is done, 1 is worth a retry, 2 needs a fix.
+- **Script it on the exit status.** 0 is done, 1 is worth a retry, 2 needs a fixed command, 3 needs the cause
+  fixed first.
 - **In Java code**, copy with `RawdataCopy.copy` and test it with the `memory` provider, as with any other rawdata
   code (see [rawdata-client-api](rawdata-client-api.md)).
 

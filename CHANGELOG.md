@@ -164,6 +164,13 @@
   missing store instead of reading as empty. The same client checks that the folder's file system has hard links and
   atomic moves, and fails `RawdataClient.create` if not, instead of failing the first upload after publishes returned.
   A folder the process cannot write (a reader's) is neither marked nor probed.
+- rawdata-copy (design review copy-2, copy-4):
+  - A new exit status, 3 (`REFUSED`), for a failure that running again does not fix: a message the target refuses
+    (over its limits, a different message under an id it holds) or another process writing the target topic. A store
+    that does not answer at the start is now 1 (run again), not 2; a provider that does not exist or refuses its
+    configuration stays 2.
+  - Keys with neither `source.` nor `target.` are refused; target limits below the source's are warned about; a
+    `--from-time` outside what an id holds is refused; a source topic with no messages is said so on its report line.
 - postgres: a publish that waited for its turn while its producer closed writes nothing and throws
   `RawdataClosedException`; a publish under way when the client closes is reported as `RawdataClosedException` (it
   was a plain `RawdataException`) and writes nothing.

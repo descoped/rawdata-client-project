@@ -154,6 +154,11 @@
     `_`; a `receive` on an interrupted thread throws `InterruptedException`.
   - The close-wakes-receive tests wait until the receiver waits instead of sleeping; `receiveWaitsForAMessage` fails
     with the publisher's cause; a crash test's close no longer hides an earlier failure; the module doc is current.
+- TCK (design review tck-1, tck-2, tck-4, tck-6): `missingStoreConfiguration()`, `createMissingStore()` and a new
+  hook, `holdPublishes(client, topic)`, are abstract, so a provider cannot pass by leaving them out (null still skips,
+  for a provider with nothing to give). A missing store must also fail `cursorOf` (with `RawdataException`, never
+  `RawdataNoSuchPositionException`) and the `receive` after a `seek`. Closing a producer or the client during a
+  publish is now in the TCK, run by every provider that can hold a publish (postgres), instead of postgres's own tests.
 - postgres: a publish that waited for its turn while its producer closed writes nothing and throws
   `RawdataClosedException`; a publish under way when the client closes is reported as `RawdataClosedException` (it
   was a plain `RawdataException`) and writes nothing.

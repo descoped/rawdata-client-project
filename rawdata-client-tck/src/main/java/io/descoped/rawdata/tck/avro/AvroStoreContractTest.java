@@ -61,14 +61,13 @@ public abstract class AvroStoreContractTest {
     protected abstract AvroStore createStore() throws Exception;
 
     /**
-     * Creates a store whose location does not exist, for example a missing bucket; null if the store has none.
+     * Creates a store whose location does not exist, for example a missing bucket or a folder that is gone. Every store
+     * answers: null only if it has no location that can be missing, and then the missing-location test is skipped.
      *
      * @return a new store, or null
      * @throws Exception if the store cannot be created
      */
-    protected AvroStore createMissingStore() throws Exception {
-        return null;
-    }
+    protected abstract AvroStore createMissingStore() throws Exception;
 
     /**
      * Whether the backend the tests run against applies a create's precondition atomically. The real backends do

@@ -19,4 +19,14 @@ class MemoryContractTest extends RawdataClientContractTest {
     protected boolean clientsShareTheStore() {
         return false;
     }
+
+    @Override
+    protected Map<String, String> missingStoreConfiguration() {
+        return null; // the memory provider has no store that can be missing
+    }
+
+    @Override
+    protected PublishHold holdPublishes(RawdataClient client, String topic) {
+        return null; // a publish to memory waits on nothing a test can hold
+    }
 }

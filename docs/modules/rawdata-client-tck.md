@@ -176,8 +176,20 @@ not pass.
 
 A store that does not exist (a missing database, bucket or folder) must fail with `RawdataException`, either when the
 client is created or on first use. It must never read as an empty topic: an application that reads a misspelt bucket
-as empty would copy or process nothing and report success. `missingStoreConfiguration()` gives the TCK such a store;
-a provider that has nothing that can be missing returns null, and the test is skipped.
+as empty would copy or process nothing and report success. `missingStoreConfiguration()` gives the TCK such a store,
+and every call fails on it: `lastMessage`, `receive` (also after a `seek`, which only moves the consumer), and
+`cursorOf`, which throws `RawdataException` and never `RawdataNoSuchPositionException`. The hook is abstract, so a
+provider cannot pass by leaving it out; one that has nothing that can be missing (`memory`) returns null, and the test
+is skipped.
+
+### A publish under way
+
+Closing a producer, or the client, while a publish waits must behave the same in every provider: the publish throws
+`RawdataClosedException` and writes nothing. `holdPublishes(client, topic)` gives the TCK a hold on the topic's
+publishes, so it can close while one waits behind it. postgres holds the topic's advisory lock from a connection of
+its own. The hook is abstract too; a provider whose publish waits on nothing outside the client returns null (`memory`,
+and the Avro engine, whose publish writes to the local window and whose own tests hold the store), and the two tests
+are skipped.
 
 Finding a store that cannot exist takes some care. The filesystem provider creates a missing folder, so its test
 points the storage folder inside a regular file. The postgres test names a database that does not exist, and gcs and
@@ -339,7 +351,8 @@ On `RawdataClientContractTest` (and so on `AvroClientContractTest`):
 |---|---|---|
 | `Map<String, String> configuration()` | none, abstract | a client of the provider on the test store, including `rawdata.client.provider`. Each call is another process: the same store, its own local state |
 | `boolean clientsShareTheStore()` | `true` | whether two clients from `configuration()` see the same data; false only when each client has its own store (`memory`), and the five tests with a second client are then skipped |
-| `Map<String, String> missingStoreConfiguration()` | `null` (test skipped) | a client on a store that does not exist |
+| `Map<String, String> missingStoreConfiguration()` | none, abstract; null skips the test | a client on a store that does not exist |
+| `PublishHold holdPublishes(RawdataClient client, String topic)` | none, abstract (`AvroClientContractTest` returns null); null skips the two tests | holds the topic's publishes until the hold is closed; `awaitWaiting()` returns once a publish waits behind it |
 | `Map<String, String> crashingConfiguration()` | `configuration()` | the configuration of the process that crashes in the crash test; it must keep what it publishes until the crash. `AvroClientContractTest` sets `avro-file.max.seconds=3600`, so its timer never uploads during the test and recovery from disk is what is checked |
 | `Map<String, String> afterCrash(Map<String, String> crashed)` | `configuration()` | the configuration of the process restarted after a crash of the one configured with `crashed`, its client left unclosed; `AvroClientContractTest` gives a new `configuration()` with a copy of the topic's buffer folder (not its `.lock`), as a process restarted on the same disk finds it |
 | `void awaitPublished(RawdataClient client, String topic)` | does nothing | waits until what `client` published to `topic` is visible and durable; `AvroClientContractTest` calls `AvroRawdataClient.flush(topic)` and a provider on the engine does not override it |
@@ -349,7 +362,7 @@ On `AvroStoreContractTest`:
 | Hook | Default | Meaning |
 |---|---|---|
 | `AvroStore createStore()` | none, abstract | a new store on the provider's test location; stores created in one test share it (the race test uses two) |
-| `AvroStore createMissingStore()` | `null` (test skipped) | a store whose location does not exist, such as a missing bucket |
+| `AvroStore createMissingStore()` | none, abstract; null skips the test | a store whose location does not exist, such as a missing bucket or a folder that is gone |
 | `boolean backendCreatesAtomically()` | `true` | false only when the test backend is a fake that checks a create's precondition and then writes (S3Mock); the race test is then skipped |
 
 ### Keys a provider on the Avro engine should set in `configuration()`

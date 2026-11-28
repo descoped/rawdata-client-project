@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,20 +64,27 @@ class GcsIntegrityTest {
     }
 
     /**
-     * A segment upload that times out is reported as throttling, on each attempt, and fails once the attempts are
-     * used up; another request that times out is not reported.
+     * A segment upload that times out is reported as throttling, on each attempt, and is retried until its waits
+     * would pass the retry budget, then fails; another request that times out is not reported.
      */
     @Test
-    void aTimedOutSegmentUploadIsReportedAsThrottling() {
+    void aTimedOutSegmentUploadIsRetriedForTheBudgetAndReportedAsThrottling() {
         AtomicInteger throttled = new AtomicInteger();
+        AtomicLong waited = new AtomicLong();
         AtomicInteger waits = new AtomicInteger();
-        GcsClient client = new GcsClient(new TimingOut(), "http://localhost", GcsCredentials.NONE, millis -> waits.incrementAndGet());
+        long budget = 60_000;
+        GcsClient client = new GcsClient(new TimingOut(), "http://localhost", GcsCredentials.NONE, millis -> {
+            waits.incrementAndGet();
+            waited.addAndGet(millis);
+        }, budget);
         client.onThrottled(throttled::incrementAndGet);
         assertThrows(HttpTimeoutException.class, () -> client.upload("b", "s", "avro/binary", new byte[]{1}, 0, true));
-        assertEquals(6, throttled.get(), "every attempt");
-        assertEquals(5, waits.get(), "a back-off between attempts, none after the last");
+        assertEquals(16, throttled.get(), "every attempt: as many as the longest waits fit in 60 s, as in s3");
+        assertEquals(15, waits.get(), "a back-off between attempts, none after the last");
+        assertTrue(waited.get() <= budget, "within the budget: " + waited.get());
+        int reported = throttled.get();
         assertThrows(HttpTimeoutException.class, () -> client.generation("b", "o"));
-        assertEquals(6, throttled.get(), "not a read");
+        assertEquals(reported, throttled.get(), "not a read");
     }
 
     /**

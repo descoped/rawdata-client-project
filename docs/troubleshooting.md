@@ -65,10 +65,16 @@ next publish reports a conflict. Check the topic's last message (`lastMessage`),
 In `filesystem`, `gcs` and `s3` that case is handled for you: the window stays on disk, sealed, and the next writer
 recognises it in the store by its bytes.
 
-**A publish, flush or close throws "The writer of topic … failed".** An upload failed after the store's retries, for
-example during an outage. The windows not uploaded stay in `local-temp-folder`, sealed. Fix the cause, then create a
-client again: its first producer of the topic uploads them, in order. See
+**A publish, flush or producer close throws "The store is unavailable: … held back by the circuit breaker".** Uploads
+failed after the store's retries three times in a row (`avro-file.upload.circuit-breaker.failures`), for example
+during an outage or after a permission was removed; the log has each failure. Nothing is lost: the windows wait in
+`local-temp-folder`, sealed, and the same client uploads them, in order, once a trial upload succeeds (every
+`avro-file.upload.circuit-breaker.open-seconds`). Fix the cause and publish again. See
 [Avro engine: failures](modules/rawdata-client-provider-avro.md#failures).
+
+**A publish, flush or close throws "The writer of topic … failed".** The local disk failed, or an `Error` such as
+out of memory. The windows not uploaded stay in `local-temp-folder`, sealed. Fix the cause, then create a client
+again: its first producer of the topic uploads them, in order.
 
 **"The buffer folder … is in use by another client".** Two clients, in one process or two, use the same
 `local-temp-folder` for a topic. Give each process its own folder; only one process writes a topic anyway.

@@ -165,8 +165,13 @@ harmless. A remove is a `DeleteObject`.
 The provider builds its `S3Client` on the SDK's `url-connection-client`, which runs on the JDK's
 `HttpURLConnection`. The SDK's other HTTP clients (Apache, Apache 5, Netty, the CRT) are excluded from the
 dependencies and banned by the Maven Enforcer, so they never reach your application through this module. The client
-uses a 10-second connection timeout and a 5-minute socket timeout, and the SDK's standard retry strategy with six
-attempts per request (throttling, 5xx and I/O errors, with backoff).
+uses a 10-second connection timeout and a 5-minute socket timeout, and the SDK's standard retry strategy (throttling,
+5xx and I/O errors) with gcs's backoff: 200 ms doubling to 5 s, half jitter, and as many attempts as fit the retry
+budget (`retry.max-seconds`, 60: 16 attempts). The SDK's own circuit breaker, a token bucket that stops retries for
+the whole client after about 100 failed attempts without a word, is turned off; the engine's
+[circuit breaker](rawdata-client-provider-avro.md#failures) holds uploads back instead, the same in every provider.
+An attempt may take 60 s, and a segment put as long as its bytes need at 1 MiB/s (64 s for a 64 MiB window, 1024 s
+for 1 GiB), so a stalled request is given up and retried, and the timeout is reported as throttling.
 
 ### Credentials and region come from the SDK
 
@@ -257,8 +262,8 @@ sequenceDiagram
 - **409** (`ConditionalRequestConflict`): two conditional puts on the same key were in flight at once. The store waits
   a random time between half and all of 50 ms, 100 ms, 200 ms and so on, capped at 1 s, and puts again to learn who
   won. After the first put and ten more it gives up with `IOException`.
-- Anything else, after the SDK's six attempts, is an `IOException`, which the engine turns into a failed writer
-  (`RawdataException`); the sealed window stays on disk and the next writer uploads it.
+- Anything else, after the SDK's retries, is an `IOException`. The engine's circuit breaker counts it; the sealed
+  window stays on disk and is uploaded again once a trial succeeds.
 
 The engine runs a topic's uploads one at a time, in segment order, so segments are never created out of order.
 
@@ -315,6 +320,9 @@ missing.
 | `avro-file.max.pending-uploads` | `4` | Sealed windows of a topic that may wait for upload before `publish` waits. |
 | `avro-file.close-timeout-seconds` | `30` | The longest `close()` waits for the uploads. |
 | `avro-file.upload.max-concurrency` | `16` | The most uploads of a client at once, across its topics. The JDK keeps at most `http.maxConnections` (a JVM-wide system property, default 5) idle connections per host; above that, connections are closed after use and the next request opens a new one. |
+| `avro-file.upload.circuit-breaker.failures` | `3` | Uploads in a row that must fail, each after the SDK's retries, before the client's circuit breaker opens. |
+| `avro-file.upload.circuit-breaker.open-seconds` | `30` | How long an open breaker holds every upload back before it tries one again. |
+| `retry.max-seconds` | `60` | The retry budget of a request: as many attempts as fit, with waits between them that add up to at most this. |
 
 Numbers are strict: `60`, not `60s`. A default covers a missing key, never a malformed value, and every error is an
 `IllegalArgumentException` that names the key. The window keys are explained in
@@ -366,7 +374,7 @@ configuration.put("s3.sse-kms-key-id", "alias/rawdata");
 | `AccessDenied` | the role lacks a permission in the table above, or the KMS key's | grant it |
 | a TLS error with a bucket name with dots | `s3.path-style-access=false` forces virtual-hosted HTTPS | leave the key out |
 | `RawdataWriterConflictException` on publish | another process wrote the topic since this client last wrote it | stop the other writer; a new client starts from the topic's end |
-| a `RawdataException` on publish, flush or close after uploads failed | S3 failed a segment put after six attempts (or ten 409s) | fix the cause and start a new client: the sealed windows stay on disk and its writer uploads them |
+| "The store is unavailable: uploads of topic … are held back by the circuit breaker" on publish, flush or a producer's close | segment puts failed for the whole retry budget (or after ten 409s) three times in a row | fix the cause; the same client uploads the waiting windows once a trial succeeds, and publishes work again |
 | a read fails with "is no longer the object that was opened" | a segment object was replaced or deleted by hand | do not change segment objects; the engine never does |
 | messages are not visible right after `publish` | they become visible when their window is uploaded | close the producer, wait up to `avro-file.max.seconds`, or lower it |
 | `IllegalArgumentException` on a metadata key | the key is over 127 bytes, the limit in every provider | use a shorter key |

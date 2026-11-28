@@ -12,10 +12,13 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.awscore.retry.AwsRetryStrategy;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
 import software.amazon.awssdk.identity.spi.IdentityProvider;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.retries.StandardRetryStrategy;
+import software.amazon.awssdk.retries.api.BackoffStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
@@ -25,6 +28,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The {@code s3} provider: topics as Avro files in an Amazon S3 bucket, through the AWS SDK for Java 2.
@@ -74,10 +78,8 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
     static final String SSE_KMS_KEY_ID = "s3.sse-kms-key-id";
     static final String POLL_INTERVAL = "s3.listing.min-interval-seconds";
 
-    /**
-     * Attempts per request, as in {@code gcs}: the SDK retries throttling, 5xx and I/O errors with backoff.
-     */
-    private static final int MAX_ATTEMPTS = 6;
+    private static final Duration FIRST_BACKOFF = Duration.ofMillis(200);
+    private static final Duration MAX_BACKOFF = Duration.ofSeconds(5);
 
     /**
      * Creates the initializer; called by the service loader.
@@ -115,7 +117,8 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
                         .connectionTimeout(Duration.ofSeconds(10))
                         .socketTimeout(Duration.ofMinutes(5)))
                 .credentialsProvider(credentials)
-                .overrideConfiguration(override -> override.retryStrategy(retry -> retry.maxAttempts(MAX_ATTEMPTS))
+                .overrideConfiguration(override -> override.retryStrategy(retryStrategy(AvroConfiguration.retryMaxSeconds(configuration)))
+                        .apiCallAttemptTimeout(S3AvroStore.MIN_ATTEMPT_TIMEOUT)
                         .addExecutionInterceptor(throttling))
                 .forcePathStyle(pathStyle(configuration, bucket));
         String region = AvroConfiguration.optional(configuration, REGION, null);
@@ -145,6 +148,40 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
             throw new IllegalArgumentException("Configuration '" + PATH_STYLE + "' must be true or false: " + value);
         }
         return Boolean.parseBoolean(value);
+    }
+
+    /**
+     * The SDK's standard retries (throttling, 5xx and I/O errors), with gcs's backoff (200 ms doubling to 5 s, half
+     * jitter) and as many attempts as fit the retry budget, and without the SDK's circuit breaker: its token bucket
+     * would stop retrying for the whole client after a burst of failures, without a word. The engine's breaker
+     * ({@code avro-file.upload.circuit-breaker.*}) is the one that holds uploads back, the same in every provider.
+     *
+     * @param retrySeconds the budget: the waits between a request's attempts add up to at most this
+     */
+    static StandardRetryStrategy retryStrategy(long retrySeconds) {
+        return AwsRetryStrategy.standardRetryStrategy().toBuilder()
+                .maxAttempts(maxAttempts(retrySeconds))
+                .backoffStrategy(BackoffStrategy.exponentialDelayHalfJitter(FIRST_BACKOFF, MAX_BACKOFF))
+                .throttlingBackoffStrategy(BackoffStrategy.exponentialDelayHalfJitter(FIRST_BACKOFF, MAX_BACKOFF))
+                .circuitBreakerEnabled(false)
+                .build();
+    }
+
+    /**
+     * The attempts whose longest waits between them add up to at most the budget.
+     */
+    static int maxAttempts(long retrySeconds) {
+        long budget = TimeUnit.SECONDS.toMillis(retrySeconds);
+        long waited = 0;
+        int attempts = 1;
+        for (int retry = 1; ; retry++) {
+            long ceiling = Math.min(MAX_BACKOFF.toMillis(), FIRST_BACKOFF.toMillis() << Math.min(retry - 1, 20));
+            if (waited + ceiling > budget) {
+                return attempts;
+            }
+            waited += ceiling;
+            attempts++;
+        }
     }
 
     private static ServerSideEncryption encryption(Map<String, String> configuration) {

@@ -56,6 +56,7 @@ public final class AvroRawdataClient implements RawdataClient {
     private final AvroUploadWindow window;
     private final long pollIntervalMillis;
     private final AvroUploadLimiter limiter;
+    private final AvroCircuitBreaker breaker;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Set<Object> open = ConcurrentHashMap.newKeySet(); // producers and consumers
     private final RawdataLimits limits;
@@ -91,6 +92,7 @@ public final class AvroRawdataClient implements RawdataClient {
         }
         this.pollIntervalMillis = pollIntervalMillis;
         this.limiter = new AvroUploadLimiter(window.maxUploadConcurrency());
+        this.breaker = new AvroCircuitBreaker(window.breakerFailures(), window.breakerOpenSeconds());
         store.onThrottled(limiter::throttled);
     }
 
@@ -275,6 +277,10 @@ public final class AvroRawdataClient implements RawdataClient {
 
     AvroUploadLimiter limiter() {
         return limiter;
+    }
+
+    AvroCircuitBreaker breaker() {
+        return breaker;
     }
 
     ExecutorService executor() {

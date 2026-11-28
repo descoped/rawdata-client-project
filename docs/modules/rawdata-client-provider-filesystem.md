@@ -362,6 +362,8 @@ is an `IllegalArgumentException` that names its key.
 | `avro-file.max.pending-uploads` | `4` | sealed windows that may wait for upload before `publish` waits |
 | `avro-file.close-timeout-seconds` | `30` | the longest `close()` of a producer or the client waits for the uploads |
 | `avro-file.upload.max-concurrency` | `16` | the most uploads of a client at once, across its topics |
+| `avro-file.upload.circuit-breaker.failures` | `3` | uploads in a row that must fail, each after the store's retries, before the client's circuit breaker opens |
+| `avro-file.upload.circuit-breaker.open-seconds` | `30` | how long an open breaker holds every upload of the client back before it tries one again |
 
 Every `avro-file.*` value must be 1 or more; `listing.min-interval-seconds` must be 0 or more.
 `filesystem.storage-folder` and `local-temp-folder` must not be blank. The `avro-file.*` keys are explained,

@@ -29,9 +29,14 @@ import java.util.Objects;
  *                          ({@value #CLOSE_TIMEOUT_SECONDS}, default 30); windows not uploaded by then stay on disk
  * @param maxUploadConcurrency the most uploads of a client at once, across its topics ({@value #MAX_UPLOAD_CONCURRENCY},
  *                          default 16); the client starts at 4 and adapts to throttling ({@link AvroUploadLimiter})
+ * @param breakerFailures   how many uploads in a row must fail, each after the store's retries, before the client's
+ *                          circuit breaker opens ({@value #BREAKER_FAILURES}, default 3)
+ * @param breakerOpenSeconds how long an open circuit breaker holds every upload back before it tries one again
+ *                          ({@value #BREAKER_OPEN_SECONDS}, default 30)
  */
 public record AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBytes, int syncInterval, int maxPendingUploads,
-                               long closeTimeoutSeconds, int maxUploadConcurrency) {
+                               long closeTimeoutSeconds, int maxUploadConcurrency, int breakerFailures,
+                               long breakerOpenSeconds) {
 
     /** The local folder that buffers windows. */
     public static final String LOCAL_TEMP_FOLDER = "local-temp-folder";
@@ -52,6 +57,10 @@ public record AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBy
     public static final String CLOSE_TIMEOUT_SECONDS = "avro-file.close-timeout-seconds";
     /** The most uploads of a client at once. */
     public static final String MAX_UPLOAD_CONCURRENCY = "avro-file.upload.max-concurrency";
+    /** How many uploads in a row must fail before the circuit breaker opens. */
+    public static final String BREAKER_FAILURES = "avro-file.upload.circuit-breaker.failures";
+    /** How long an open circuit breaker holds uploads back, in seconds. */
+    public static final String BREAKER_OPEN_SECONDS = "avro-file.upload.circuit-breaker.open-seconds";
 
     private static final long DEFAULT_MAX_SECONDS = 60;
     private static final long DEFAULT_MAX_BYTES = 64L * 1024 * 1024;
@@ -59,6 +68,8 @@ public record AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBy
     private static final long DEFAULT_MAX_PENDING_UPLOADS = 4;
     private static final long DEFAULT_CLOSE_TIMEOUT_SECONDS = 30;
     private static final long DEFAULT_MAX_UPLOAD_CONCURRENCY = 16;
+    private static final long DEFAULT_BREAKER_FAILURES = 3;
+    private static final long DEFAULT_BREAKER_OPEN_SECONDS = 30;
 
     /**
      * Checks the values.
@@ -70,6 +81,8 @@ public record AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBy
      * @param maxPendingUploads how many closed windows may wait for upload
      * @param closeTimeoutSeconds the longest closing waits for the uploads, in seconds
      * @param maxUploadConcurrency the most uploads of a client at once
+     * @param breakerFailures   how many uploads in a row must fail before the circuit breaker opens
+     * @param breakerOpenSeconds how long an open circuit breaker holds uploads back, in seconds
      * @throws IllegalArgumentException if one is out of range
      */
     public AvroUploadWindow {
@@ -84,6 +97,8 @@ public record AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBy
         positive(MAX_PENDING_UPLOADS, maxPendingUploads);
         positive(CLOSE_TIMEOUT_SECONDS, closeTimeoutSeconds);
         positive(MAX_UPLOAD_CONCURRENCY, maxUploadConcurrency);
+        positive(BREAKER_FAILURES, breakerFailures);
+        positive(BREAKER_OPEN_SECONDS, breakerOpenSeconds);
     }
 
     /**
@@ -101,7 +116,9 @@ public record AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBy
                 Math.toIntExact(AvroConfiguration.positive(configuration, SYNC_INTERVAL, DEFAULT_SYNC_INTERVAL)),
                 Math.toIntExact(AvroConfiguration.positive(configuration, MAX_PENDING_UPLOADS, DEFAULT_MAX_PENDING_UPLOADS)),
                 AvroConfiguration.positive(configuration, CLOSE_TIMEOUT_SECONDS, DEFAULT_CLOSE_TIMEOUT_SECONDS),
-                Math.toIntExact(AvroConfiguration.positive(configuration, MAX_UPLOAD_CONCURRENCY, DEFAULT_MAX_UPLOAD_CONCURRENCY)));
+                Math.toIntExact(AvroConfiguration.positive(configuration, MAX_UPLOAD_CONCURRENCY, DEFAULT_MAX_UPLOAD_CONCURRENCY)),
+                Math.toIntExact(AvroConfiguration.positive(configuration, BREAKER_FAILURES, DEFAULT_BREAKER_FAILURES)),
+                AvroConfiguration.positive(configuration, BREAKER_OPEN_SECONDS, DEFAULT_BREAKER_OPEN_SECONDS));
     }
 
     private static void positive(String key, long value) {

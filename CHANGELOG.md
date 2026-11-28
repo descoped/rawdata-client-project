@@ -159,6 +159,11 @@
   for a provider with nothing to give). A missing store must also fail `cursorOf` (with `RawdataException`, never
   `RawdataNoSuchPositionException`) and the `receive` after a `seek`. Closing a producer or the client during a
   publish is now in the TCK, run by every provider that can hold a publish (postgres), instead of postgres's own tests.
+- filesystem (design review fs-1, fs-4): a client that can write the storage folder marks it with `.rawdata-store` when
+  it starts; while it runs, a folder that lost the marker (an empty mount point after a mount dropped) fails as a
+  missing store instead of reading as empty. The same client checks that the folder's file system has hard links and
+  atomic moves, and fails `RawdataClient.create` if not, instead of failing the first upload after publishes returned.
+  A folder the process cannot write (a reader's) is neither marked nor probed.
 - postgres: a publish that waited for its turn while its producer closed writes nothing and throws
   `RawdataClosedException`; a publish under way when the client closes is reported as `RawdataClosedException` (it
   was a plain `RawdataException`) and writes nothing.

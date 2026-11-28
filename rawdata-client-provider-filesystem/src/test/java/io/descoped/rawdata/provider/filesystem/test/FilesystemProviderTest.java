@@ -134,7 +134,8 @@ class FilesystemProviderTest {
             assertNotNull(metadata.get("../escape"));
         }
         try (Stream<Path> files = Files.list(folder)) {
-            assertEquals(List.of("t"), files.map(path -> path.getFileName().toString()).toList());
+            assertEquals(List.of(".rawdata-store", "t"), files.map(path -> path.getFileName().toString()).sorted().toList(),
+                    "the topic's folder, and the store's marker; no key escaped");
         }
     }
 

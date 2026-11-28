@@ -43,6 +43,76 @@ class FilesystemStoreContractTest extends AvroStoreContractTest {
     }
 
     /**
+     * A storage folder that held the marker and lost it (an empty mount point, a folder emptied by hand) fails every
+     * call as a missing store: nothing reads as an empty topic, and nothing is created in it.
+     *
+     * @throws IOException if the file system fails
+     */
+    @Test
+    void aMarkedFolderThatLostItsMarkerFailsAsAMissingStore() throws IOException {
+        Path mount = folder.resolve("mount-" + UUID.randomUUID());
+        Files.createDirectories(mount);
+        assertTrue(FilesystemAvroStore.prepare(mount, Files::createLink));
+        assertTrue(Files.exists(mount.resolve(FilesystemAvroStore.MARKER)));
+        try (Stream<Path> files = Files.list(mount)) {
+            assertEquals(List.of(FilesystemAvroStore.MARKER), files.map(file -> file.getFileName().toString()).toList(),
+                    "the probe leaves nothing behind");
+        }
+        try (FilesystemAvroStore marked = new FilesystemAvroStore(mount, true)) {
+            assertTrue(marked.create(topic, 0, new byte[]{1}));
+            Files.delete(mount.resolve(FilesystemAvroStore.MARKER)); // the mount dropped: an empty folder in its place
+            assertThrows(IOException.class, () -> marked.exists(topic, 1));
+            assertThrows(IOException.class, () -> marked.open("other", 0));
+            assertThrows(IOException.class, () -> marked.metadataNames("other"));
+            assertThrows(IOException.class, () -> marked.create("other", 0, new byte[]{2}));
+            assertFalse(Files.exists(mount.resolve(AvroTopicFolders.folderName("other"))), "nothing is created");
+        }
+    }
+
+    /**
+     * A file system without hard links fails when the client starts, naming the folder, not at the first upload after
+     * publishes returned; the probe leaves nothing behind.
+     *
+     * @throws IOException if the file system fails
+     */
+    @Test
+    void aFileSystemWithoutHardLinksFailsAtTheStart() throws IOException {
+        Path exfat = folder.resolve("exfat-" + UUID.randomUUID());
+        Files.createDirectories(exfat);
+        IOException refused = assertThrows(IOException.class, () -> FilesystemAvroStore.prepare(exfat, (link, existing) -> {
+            throw new UnsupportedOperationException("test: no hard links");
+        }));
+        assertTrue(refused.getMessage().contains("hard links") && refused.getMessage().contains(exfat.toString()),
+                refused.getMessage());
+        try (Stream<Path> files = Files.list(exfat)) {
+            assertEquals(List.of(), files.toList(), "no marker, no probe files");
+        }
+    }
+
+    /**
+     * A storage folder the process cannot write (a reader's) is neither probed nor marked, and reads as it is.
+     *
+     * @throws IOException if the file system fails
+     */
+    @Test
+    void aReadOnlyFolderIsLeftAsItIs() throws IOException {
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX permissions");
+        assumeFalse("root".equals(System.getProperty("user.name")), "root ignores permissions");
+        Path readOnly = folder.resolve("read-only-" + UUID.randomUUID());
+        Files.createDirectories(readOnly);
+        Files.setPosixFilePermissions(readOnly, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_EXECUTE));
+        try {
+            assertFalse(FilesystemAvroStore.prepare(readOnly, Files::createLink));
+            try (FilesystemAvroStore reader = new FilesystemAvroStore(readOnly, false)) {
+                assertTrue(reader.open(topic, 0).isEmpty(), "an empty topic, as before");
+            }
+        } finally {
+            Files.setPosixFilePermissions(readOnly, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE));
+        }
+    }
+
+    /**
      * A failure of the file system is thrown by {@code exists}, never read as a missing segment, which would make a
      * writer take an earlier segment for the topic's end. POSIX permissions, which root ignores.
      *

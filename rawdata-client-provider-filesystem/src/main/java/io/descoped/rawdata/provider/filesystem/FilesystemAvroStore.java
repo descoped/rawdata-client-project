@@ -6,18 +6,24 @@ import io.descoped.rawdata.provider.avro.AvroTopicFolders;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
@@ -48,8 +54,84 @@ final class FilesystemAvroStore implements AvroStore {
 
     private final Path folder;
 
+    /**
+     * The file in the storage folder that marks it as a store. Its name starts with a dot, which no topic name does.
+     * Written when a client starts on a folder it can write; while a client that saw it runs, a storage folder without
+     * it is an empty mount point (a dropped mount) or a folder emptied by hand, and fails as a missing store.
+     */
+    static final String MARKER = ".rawdata-store";
+
+    private final boolean marked;
+
     FilesystemAvroStore(Path folder) {
+        this(folder, false);
+    }
+
+    /**
+     * @param marked whether the storage folder held the marker when the client started: if so, it must stay
+     */
+    FilesystemAvroStore(Path folder, boolean marked) {
         this.folder = folder;
+        this.marked = marked;
+    }
+
+    /**
+     * Prepares a storage folder for a client: writes the marker if the folder can be written and, then, checks that its
+     * file system has what segments need, hard links and atomic moves, so a folder that lacks them fails now rather
+     * than at the first upload, after publishes returned. A folder the process cannot write (a reader's) is left as it
+     * is.
+     *
+     * @param folder the storage folder, which exists
+     * @param linker makes a hard link; a test passes one that a file system without links would be
+     * @return whether the folder holds the marker
+     * @throws IOException if the folder cannot be read, or its file system lacks hard links or atomic moves
+     */
+    static boolean prepare(Path folder, Linker linker) throws IOException {
+        Path marker = folder.resolve(MARKER);
+        if (Files.exists(marker)) {
+            return true;
+        }
+        String probe = ".rawdata-probe-" + UUID.randomUUID();
+        Path file = folder.resolve(probe + ".tmp");
+        try {
+            Files.write(file, new byte[]{1}, StandardOpenOption.CREATE_NEW);
+        } catch (AccessDeniedException | ReadOnlyFileSystemException e) {
+            return false; // a folder this process cannot write: a reader, which needs neither
+        } catch (FileSystemException e) {
+            if (e.getReason() != null && e.getReason().toLowerCase(Locale.ROOT).contains("read-only")) {
+                return false; // a read-only mount (EROFS)
+            }
+            throw e;
+        }
+        Path link = folder.resolve(probe + ".link");
+        Path moved = folder.resolve(probe + ".move");
+        try {
+            linker.link(link, file);
+            Files.write(moved, new byte[]{2}, StandardOpenOption.CREATE_NEW);
+            Files.move(moved, link, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (UnsupportedOperationException | IOException e) {
+            throw new IOException("The storage folder " + folder + " cannot hold a store: its file system needs hard"
+                    + " links and atomic moves, which segments are created with (" + e + ")", e);
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(link);
+            Files.deleteIfExists(moved);
+        }
+        try {
+            Files.write(marker, "a rawdata filesystem store; do not remove while clients run\n".getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.CREATE_NEW);
+        } catch (FileAlreadyExistsException e) {
+            // another client wrote it meanwhile
+        }
+        forceFolder(folder);
+        return true;
+    }
+
+    /**
+     * Makes a hard link, as {@link Files#createLink}.
+     */
+    interface Linker {
+        void link(Path link, Path existing) throws IOException;
     }
 
     @Override
@@ -192,6 +274,10 @@ final class FilesystemAvroStore implements AvroStore {
         }
         if (!attributes.isDirectory()) {
             throw new NoSuchFileException(folder.toString(), null, "the storage folder is not a folder");
+        }
+        if (marked && !Files.exists(folder.resolve(MARKER))) {
+            throw new NoSuchFileException(folder.toString(), null, "the storage folder lost its " + MARKER
+                    + " file: an empty mount point, or a folder emptied while the client runs");
         }
     }
 

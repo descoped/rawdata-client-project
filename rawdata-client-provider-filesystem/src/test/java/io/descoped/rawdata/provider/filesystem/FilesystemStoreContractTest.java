@@ -29,9 +29,16 @@ class FilesystemStoreContractTest extends AvroStoreContractTest {
     @TempDir
     static Path folder;
 
+    /**
+     * A marked store, as every client that writes uses.
+     *
+     * @return the store
+     * @throws IOException if the folder cannot be prepared
+     */
     @Override
-    protected AvroStore createStore() {
-        return new FilesystemAvroStore(folder);
+    protected AvroStore createStore() throws IOException {
+        assertTrue(FilesystemAvroStore.prepare(folder, Files::createLink));
+        return new FilesystemAvroStore(folder, true);
     }
 
     /**
@@ -82,8 +89,7 @@ class FilesystemStoreContractTest extends AvroStoreContractTest {
         IOException refused = assertThrows(IOException.class, () -> FilesystemAvroStore.prepare(exfat, (link, existing) -> {
             throw new UnsupportedOperationException("test: no hard links");
         }));
-        assertTrue(refused.getMessage().contains("hard links") && refused.getMessage().contains(exfat.toString()),
-                refused.getMessage());
+        assertTrue(refused.getMessage().contains("hard links"), refused.getMessage());
         try (Stream<Path> files = Files.list(exfat)) {
             assertEquals(List.of(), files.toList(), "no marker, no probe files");
         }

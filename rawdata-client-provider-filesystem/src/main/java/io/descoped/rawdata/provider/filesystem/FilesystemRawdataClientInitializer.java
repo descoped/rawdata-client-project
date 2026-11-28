@@ -69,7 +69,7 @@ public final class FilesystemRawdataClientInitializer implements RawdataClientIn
         try {
             marked = FilesystemAvroStore.prepare(folder, Files::createLink);
         } catch (IOException e) {
-            throw new RawdataException(e.getMessage(), e);
+            throw new RawdataException("The storage folder " + folder + " cannot hold a store: " + e, e);
         }
         return new AvroRawdataClient(new FilesystemAvroStore(folder, marked), window, limits, pollInterval);
     }

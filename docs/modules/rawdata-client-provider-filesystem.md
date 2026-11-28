@@ -129,7 +129,9 @@ does, instead of reading as empty topics or being created again with part of a t
 A client that can write the storage folder marks it with a file `.rawdata-store` when it starts (a name no topic can
 have). While a client that saw the marker runs, a storage folder without it fails as a missing store too: that is a
 mount that dropped and left its empty mount point, or a folder emptied by hand. A client that cannot write the folder
-(a reader on a read-only folder) neither writes nor needs the marker. Do not remove the marker. Several clients, in one process or
+(a reader on a read-only folder) neither writes nor needs the marker. Do not remove the marker. The marker cannot
+tell a client that starts on a mount point that has already dropped: it finds no marker, writes one into the empty
+folder, and reads empty topics. Check the mount before starting a client after a restart. Several clients, in one process or
 in many, may point at the same storage folder: each reads every topic in it, and one of them writes each topic (see [one
 writer per topic](#one-writer-per-topic)).
 
@@ -343,11 +345,12 @@ message is then read from that segment's last block.
 ### What the store requires of the file system
 
 The storage folder must be on a file system with hard links and atomic moves. The local file systems of Linux, macOS
-and Windows (for example ext4, XFS, APFS and NTFS) have both. The first client that writes a storage folder checks
-both when it starts: it links and moves a probe file in the folder, removes it, and fails `RawdataClient.create` with
-`RawdataException` ("cannot hold a store: its file system needs hard links and atomic moves") if either is missing,
-as on FAT32 and exFAT, so nothing is published before the store is known to work. A folder the process cannot write
-is not probed. The provider is built and tested for local file systems; network file systems are not tested.
+and Windows (for example ext4, XFS, APFS and NTFS) have both. A client that can write a storage folder without the
+marker checks both when it starts, before it writes the marker: it links and moves a probe file in the folder,
+removes it, and fails `RawdataClient.create` with `RawdataException` ("cannot hold a store: … its file system needs
+hard links and atomic moves") if either is missing, as on FAT32 and exFAT, so nothing is published before the store
+is known to work. A folder that already has the marker is not probed again, so a folder copied with its marker to a
+file system without hard links fails at its first upload instead. A folder the process cannot write is not probed. The provider is built and tested for local file systems; network file systems are not tested.
 
 The temporary file and the segment are in the same topic folder, so the link never crosses a file system.
 

@@ -7,18 +7,15 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.ReadOnlyFileSystemException;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
-import java.util.Locale;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -91,41 +88,49 @@ final class FilesystemAvroStore implements AvroStore {
         if (Files.exists(marker)) {
             return true;
         }
+        if (Files.getFileStore(folder).isReadOnly() || !Files.isWritable(folder)) {
+            return false; // a folder this process cannot write (a read-only mount, or its permissions): a reader's
+        }
         String probe = ".rawdata-probe-" + UUID.randomUUID();
         Path file = folder.resolve(probe + ".tmp");
-        try {
-            Files.write(file, new byte[]{1}, StandardOpenOption.CREATE_NEW);
-        } catch (AccessDeniedException | ReadOnlyFileSystemException e) {
-            return false; // a folder this process cannot write: a reader, which needs neither
-        } catch (FileSystemException e) {
-            if (e.getReason() != null && e.getReason().toLowerCase(Locale.ROOT).contains("read-only")) {
-                return false; // a read-only mount (EROFS)
-            }
-            throw e;
-        }
         Path link = folder.resolve(probe + ".link");
         Path moved = folder.resolve(probe + ".move");
+        IOException failure = null;
         try {
-            linker.link(link, file);
-            Files.write(moved, new byte[]{2}, StandardOpenOption.CREATE_NEW);
-            Files.move(moved, link, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (UnsupportedOperationException | IOException e) {
-            throw new IOException("The storage folder " + folder + " cannot hold a store: its file system needs hard"
-                    + " links and atomic moves, which segments are created with (" + e + ")", e);
+            Files.write(file, new byte[]{1}, StandardOpenOption.CREATE_NEW);
+            try {
+                linker.link(link, file);
+                Files.write(moved, new byte[]{2}, StandardOpenOption.CREATE_NEW);
+                Files.move(moved, link, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (UnsupportedOperationException | IOException e) {
+                failure = new IOException("its file system needs hard links and atomic moves, which segments are"
+                        + " created with (" + e + ")", e);
+            }
         } finally {
-            Files.deleteIfExists(file);
-            Files.deleteIfExists(link);
-            Files.deleteIfExists(moved);
+            for (Path leftover : List.of(file, link, moved)) {
+                try {
+                    Files.deleteIfExists(leftover);
+                } catch (IOException e) { // a probe file left behind is harmless; the probe's own failure comes first
+                    if (failure != null) {
+                        failure.addSuppressed(e);
+                    }
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
         try {
-            Files.write(marker, "a rawdata filesystem store; do not remove while clients run\n".getBytes(StandardCharsets.UTF_8),
-                    StandardOpenOption.CREATE_NEW);
+            Files.write(marker, MARKER_TEXT, StandardOpenOption.CREATE_NEW);
         } catch (FileAlreadyExistsException e) {
-            // another client wrote it meanwhile
+            // a client starting at the same time marked it first
         }
         forceFolder(folder);
         return true;
     }
+
+    private static final byte[] MARKER_TEXT =
+            "a rawdata filesystem store; do not remove while clients run\n".getBytes(StandardCharsets.UTF_8);
 
     /**
      * Makes a hard link, as {@link Files#createLink}.

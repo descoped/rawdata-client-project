@@ -1471,8 +1471,9 @@ public abstract class RawdataClientContractTest {
                 assertThrows(RawdataException.class, () -> consumer.receive(5, TimeUnit.SECONDS));
             }
             long now = System.currentTimeMillis();
+            Duration window = Duration.ofMinutes(1);
             RawdataException search = assertThrows(RawdataException.class,
-                    () -> broken.cursorOf(topic, "p", true, now, Duration.ofMinutes(1)));
+                    () -> broken.cursorOf(topic, "p", true, now, window));
             assertFalse(search instanceof RawdataNoSuchPositionException,
                     "a missing store is not a missing position: " + search);
             try (RawdataConsumer consumer = broken.consumer(topic)) {
@@ -1497,10 +1498,10 @@ public abstract class RawdataClientContractTest {
         try (RawdataProducer first = client.producer(topic)) {
             PublishHold hold = holdPublishes(client, topic);
             assumeTrue(hold != null, "the provider's publish waits on nothing a test can hold");
-            RawdataProducer second = client.producer(topic); // closed by the test, while its publish waits
             CompletableFuture<Void> held;
             Thread waitsForItsTurn;
             CompletableFuture<Void> secondPublish = new CompletableFuture<>();
+            RawdataProducer second = client.producer(topic); // closed by the test, while its publish waits
             try (hold) {
                 held = CompletableFuture.runAsync(() -> first.publish(message("first", 1)));
                 hold.awaitWaiting(); // the first publish has the client's turn and waits behind the hold
@@ -1515,6 +1516,8 @@ public abstract class RawdataClientContractTest {
                 waitsForItsTurn.start();
                 awaitWaiting(waitsForItsTurn); // waits for its turn in the client
                 second.close();
+            } finally {
+                second.close(); // also when a wait above failed; closing twice is a no-op
             }
             held.get(30, TimeUnit.SECONDS);
             ExecutionException failed = assertThrows(ExecutionException.class, () -> secondPublish.get(30, TimeUnit.SECONDS));

@@ -49,10 +49,6 @@ public abstract class AvroClientContractTest extends RawdataClientContractTest {
     }
 
     /**
-     * {@link #configuration()} with windows that stay open for an hour, so the crashing writer's timer never uploads
-     * during the test and the restarted writer recovers the window from disk.
-     */
-    /**
      * None: a publish of the engine writes to the local window, behind a lock in the client, and waits on nothing
      * outside it that a test can hold; the engine's own tests hold the store.
      *
@@ -63,6 +59,10 @@ public abstract class AvroClientContractTest extends RawdataClientContractTest {
         return null;
     }
 
+    /**
+     * {@link #configuration()} with windows that stay open for an hour, so the crashing writer's timer never uploads
+     * during the test and the restarted writer recovers the window from disk.
+     */
     @Override
     protected Map<String, String> crashingConfiguration() {
         return with(AvroUploadWindow.MAX_SECONDS, "3600");

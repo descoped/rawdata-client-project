@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * The provider contract on PostgreSQL 18.
@@ -39,8 +40,9 @@ class PostgresContractTest extends RawdataClientContractTest {
     @Override
     protected PublishHold holdPublishes(RawdataClient client, String topic) throws Exception {
         int n;
+        String schema = configuration().getOrDefault("postgres.schema", "public");
         try (Connection connection = Postgres18.connect();
-             PreparedStatement select = connection.prepareStatement("SELECT n FROM public.rawdata_topic WHERE topic = ?")) {
+             PreparedStatement select = connection.prepareStatement("SELECT n FROM " + schema + ".rawdata_topic WHERE topic = ?")) {
             select.setString(1, topic);
             try (ResultSet rows = select.executeQuery()) {
                 if (!rows.next()) {
@@ -64,7 +66,7 @@ class PostgresContractTest extends RawdataClientContractTest {
                     if (System.nanoTime() > deadline) {
                         throw new IllegalStateException("no publish waits for the topic lock");
                     }
-                    Thread.sleep(10);
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
                 }
             }
 
@@ -83,7 +85,8 @@ class PostgresContractTest extends RawdataClientContractTest {
         try (Connection connection = Postgres18.connect();
              PreparedStatement select = connection.prepareStatement("SELECT count(*) FROM pg_locks l"
                      + " JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.classid = ?"
-                     + " AND l.objid = ? AND NOT l.granted AND a.application_name = 'rawdata-postgres'")) {
+                     + " AND l.objid = ? AND NOT l.granted AND a.application_name = 'rawdata-postgres'"
+                     + " AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())")) {
             select.setInt(1, TOPIC_LOCK);
             select.setInt(2, n);
             try (ResultSet rows = select.executeQuery()) {

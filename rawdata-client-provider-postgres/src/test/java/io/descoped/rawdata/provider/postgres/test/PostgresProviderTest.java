@@ -204,6 +204,30 @@ class PostgresProviderTest {
     }
 
     /**
+     * Closing the client while a publish waits in the database aborts it (the TCK checks RawdataClosedException and
+     * that nothing is written): the database's failure is its cause.
+     */
+    @Test
+    void closingTheClientDuringAPublishKeepsTheDatabasesFailureAsTheCause() throws Exception {
+        String topic = topic();
+        RawdataClient client = client();
+        create(client, topic);
+        try (Connection holder = holdTopicLock(topic)) {
+            RawdataProducer producer = client.producer(topic);
+            CompletableFuture<Void> publish = CompletableFuture.runAsync(
+                    () -> producer.publish(RawdataMessage.builder().position("aborted").build()));
+            awaitTopicLockWaiter();
+            client.close();
+            ExecutionException failed = assertThrows(ExecutionException.class, () -> publish.get(30, TimeUnit.SECONDS));
+            RawdataClosedException closed = assertInstanceOf(RawdataClosedException.class, failed.getCause());
+            assertInstanceOf(SQLException.class, closed.getCause());
+            holder.commit();
+        } finally {
+            client.close();
+        }
+    }
+
+    /**
      * With a lock timeout, a publish that waits longer for the topic lock fails, writes nothing, and the next publish,
      * once the lock is free, goes on as if the failed one never ran.
      */

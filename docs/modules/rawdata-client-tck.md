@@ -229,8 +229,9 @@ of its store, and a store that breaks one corrupts a topic in ways the client te
 - **Topics apart.** Topics whose names differ only by case are two topics, also on a case-insensitive file system.
 - **A missing location fails.** Every method throws `IOException`; none reports an empty topic.
 
-The store contract has one hook of its own besides `createStore()`: `createMissingStore()`, a store whose location
-does not exist, or null if it has none.
+The store contract has one required hook of its own besides `createStore()`: `createMissingStore()`, a store whose
+location does not exist. It is abstract; a store that has no location that can be missing returns null, which skips
+the test.
 
 ### The TCK tests itself
 
@@ -458,9 +459,9 @@ other providers. See [`memory` and `discard`](rawdata-client-api.md#the-memory-a
 
 | Type | Key members |
 |---|---|
-| [`RawdataClientContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/RawdataClientContractTest.java) | `protected RawdataClient client`; `protected String topic`; `protected abstract Map<String, String> configuration()`; `protected boolean clientsShareTheStore()`; `protected Map<String, String> missingStoreConfiguration()`; `protected Map<String, String> crashingConfiguration()`; `protected Map<String, String> afterCrash(Map<String, String> crashed)`; `protected void awaitPublished(RawdataClient client, String topic)`; `@BeforeEach protected void createClient()`; `@AfterEach protected void closeClient()` |
-| [`AvroClientContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/avro/AvroClientContractTest.java) | `extends RawdataClientContractTest`; `protected void awaitPublished(RawdataClient client, String topic)`, which calls `((AvroRawdataClient) client).flush(topic)` |
-| [`AvroStoreContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/avro/AvroStoreContractTest.java) | `protected AvroStore store`; `protected String topic`; `protected abstract AvroStore createStore() throws Exception`; `protected AvroStore createMissingStore() throws Exception`; `protected boolean backendCreatesAtomically()`; `@BeforeEach protected void createTheStore() throws Exception`; `@AfterEach protected void closeTheStore() throws Exception` |
+| [`RawdataClientContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/RawdataClientContractTest.java) | `protected RawdataClient client`; `protected String topic`; `protected abstract Map<String, String> configuration()`; `protected boolean clientsShareTheStore()`; `protected abstract Map<String, String> missingStoreConfiguration()`; `protected abstract PublishHold holdPublishes(RawdataClient client, String topic) throws Exception`; `protected interface PublishHold extends AutoCloseable` (`void awaitWaiting() throws Exception`, `void close()`); `protected Map<String, String> crashingConfiguration()`; `protected Map<String, String> afterCrash(Map<String, String> crashed)`; `protected void awaitPublished(RawdataClient client, String topic)`; `@BeforeEach protected void createClient()`; `@AfterEach protected void closeClient()` |
+| [`AvroClientContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/avro/AvroClientContractTest.java) | `extends RawdataClientContractTest`; `protected void awaitPublished(RawdataClient client, String topic)`, which calls `((AvroRawdataClient) client).flush(topic)`; `protected PublishHold holdPublishes(RawdataClient client, String topic)`, which returns null |
+| [`AvroStoreContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/avro/AvroStoreContractTest.java) | `protected AvroStore store`; `protected String topic`; `protected abstract AvroStore createStore() throws Exception`; `protected abstract AvroStore createMissingStore() throws Exception`; `protected boolean backendCreatesAtomically()`; `@BeforeEach protected void createTheStore() throws Exception`; `@AfterEach protected void closeTheStore() throws Exception` |
 | [`module-info.java`](../../rawdata-client-tck/src/main/java/module-info.java) | `open module io.descoped.rawdata.tck`; exports `io.descoped.rawdata.tck` and `io.descoped.rawdata.tck.avro` |
 
 Types from other modules that the TCK relies on:

@@ -620,23 +620,26 @@ final class AvroTopicWriter {
             breaker.abandoned();
             throw failed(e);
         }
-        Boolean created = create(next, content, breaker);
-        return created != null && uploaded(next, created);
+        Created created = create(next, content, breaker);
+        return created != Created.LATER && uploaded(next, created == Created.YES);
     }
+
+    /** What a create came to: the segment created, taken by another writer, or failed and tried again later. */
+    private enum Created { YES, TAKEN, LATER }
 
     /**
      * Creates the segment, and tells the breaker how it went.
      *
-     * @return whether it was created (false: taken), or null if it failed and is tried again later
+     * @return what it came to
      */
-    private Boolean create(Sealed next, byte[] content, AvroCircuitBreaker breaker) {
+    private Created create(Sealed next, byte[] content, AvroCircuitBreaker breaker) {
         try {
             boolean created = upload(next, content);
             breaker.succeeded(); // the store answered, also for a segment another writer took
             synchronized (this) {
                 failedInARow = 0;
             }
-            return created;
+            return created ? Created.YES : Created.TAKEN;
         } catch (InterruptedIOException e) {
             breaker.abandoned();
             fail(storeFailure("Uploading segment " + next.segment() + OF_TOPIC + topic, e));
@@ -658,7 +661,7 @@ final class AvroTopicWriter {
             breaker.abandoned();
             throw failed(e);
         }
-        return null;
+        return Created.LATER;
     }
 
     /**

@@ -124,7 +124,14 @@ minute for the messages.
 `filesystem.storage-folder` is the root of every topic the client sees. Each topic is a folder in it. The provider
 creates the storage folder, and any missing parent, when the client is created, and never after that: a storage folder
 that is removed or unmounted while a client runs fails every read and write with `RawdataException`, as a missing bucket
-does, instead of reading as empty topics or being created again with part of a topic. Several clients, in one process or
+does, instead of reading as empty topics or being created again with part of a topic.
+
+A client that can write the storage folder marks it with a file `.rawdata-store` when it starts (a name no topic can
+have). While a client that saw the marker runs, a storage folder without it fails as a missing store too: that is a
+mount that dropped and left its empty mount point, or a folder emptied by hand. A client that cannot write the folder
+(a reader on a read-only folder) neither writes nor needs the marker. Do not remove the marker. The marker cannot
+tell a client that starts on a mount point that has already dropped: it finds no marker, writes one into the empty
+folder, and reads empty topics. Check the mount before starting a client after a restart. Several clients, in one process or
 in many, may point at the same storage folder: each reads every topic in it, and one of them writes each topic (see [one
 writer per topic](#one-writer-per-topic)).
 
@@ -338,8 +345,12 @@ message is then read from that segment's last block.
 ### What the store requires of the file system
 
 The storage folder must be on a file system with hard links and atomic moves. The local file systems of Linux, macOS
-and Windows (for example ext4, XFS, APFS and NTFS) have both. FAT32 and exFAT have no hard links, so the first upload
-fails there. The provider is built and tested for local file systems; network file systems are not tested.
+and Windows (for example ext4, XFS, APFS and NTFS) have both. A client that can write a storage folder without the
+marker checks both when it starts, before it writes the marker: it links and moves a probe file in the folder,
+removes it, and fails `RawdataClient.create` with `RawdataException` ("cannot hold a store: … its file system needs
+hard links and atomic moves") if either is missing, as on FAT32 and exFAT, so nothing is published before the store
+is known to work. A folder that already has the marker is not probed again, so a folder copied with its marker to a
+file system without hard links fails at its first upload instead. A folder the process cannot write is not probed. The provider is built and tested for local file systems; network file systems are not tested.
 
 The temporary file and the segment are in the same topic folder, so the link never crosses a file system.
 
@@ -391,16 +402,16 @@ with advice on tuning them, in [Avro engine: configuration](rawdata-client-provi
 | `IllegalArgumentException: Missing configuration 'filesystem.storage-folder'` (or `'local-temp-folder'`) | a required key is blank | give it a value |
 | `IllegalArgumentException: Configuration 'avro-file.max.seconds' must be a whole number: '60s'` | a malformed number | write whole numbers only |
 | `RawdataException: Cannot create the storage folder <folder>` at `RawdataClient.create` | the folder cannot be created: no permission, or a regular file in the path | fix the path or its permissions |
-| `RawdataException` mentioning `the storage folder does not exist` while a client runs | the storage folder was removed, or its mount dropped | restore or remount it; the writer's windows not uploaded are kept in the buffer for the next writer |
+| `RawdataException` mentioning `the storage folder does not exist`, or `lost its .rawdata-store file`, while a client runs | the storage folder was removed, emptied, or its mount dropped | restore or remount it; the windows not uploaded are kept in the buffer and uploaded once it is back |
 | Messages are not visible right after `publish` | they are in the open window | close the producer, wait `avro-file.max.seconds`, or call `AvroRawdataClient.flush(topic)` in tests |
 | `RawdataException: The buffer folder <folder> of topic '<topic>' is in use by another client` | another client, in this JVM or another process, writes the topic from the same `local-temp-folder` | write each topic from one client; give each process a buffer folder of its own |
 | `RawdataWriterConflictException: Another client published to topic '<topic>'` | another process wrote the topic, with a buffer folder of its own | stop the second writer; a client created after it stopped starts from the topic's end. The windows set aside are kept as `*.invalid` in the buffer folder |
 | `IllegalArgumentException: A metadata key is at most 127 bytes in UTF-8` | the key is over the limit of every provider | use a key of at most 127 bytes |
-| `RawdataException` with "Uploading segment … failed" (for example, permission denied) | the store could not write the segment | fix the folder; the writer stays failed until it is closed, and the sealed windows stay in the buffer folder: the next writer of the topic uploads them, nothing is lost |
+| `RawdataException` with "Uploading segment … failed" (for example, permission denied) | the store could not write the segment | fix the folder; the sealed windows stay in the buffer folder and are uploaded once it works, nothing is lost |
 | `RawdataException` with "is no longer the file that was opened" | a segment was replaced or removed by hand while it was read | do not change segment files; the provider never does |
 | `.*.tmp` files in a topic folder | a writer crashed between writing a file and linking or moving it | delete them; nothing reads them |
 | `*.invalid` files in the buffer folder | windows set aside after a writer conflict, or a crash leftover that no longer belongs after the topic's end | inspect them (they are Avro files) and delete them when you are sure they are not needed |
-| The first upload fails on a USB stick or SD card | FAT32 and exFAT have no hard links | put the storage folder on a file system with hard links |
+| `RawdataException: The storage folder … cannot hold a store` at `RawdataClient.create` | the folder is on a file system without hard links or atomic moves, such as FAT32 or exFAT on a USB stick or SD card | put the storage folder on a file system with both |
 | A DEBUG line "Snappy was not available" from `org.apache.avro.file.CodecFactory` | Avro looks for optional codecs when it starts | nothing: segments are uncompressed and need no codec |
 
 **Do not edit, rename or delete segments by hand while the topic is in use.** The engine relies on segments numbered

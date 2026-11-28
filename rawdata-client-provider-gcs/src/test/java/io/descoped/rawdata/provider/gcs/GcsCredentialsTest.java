@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -181,8 +182,20 @@ class GcsCredentialsTest {
             try {
                 Future<Optional<String>> fetcher = pool.submit(credentials::authorization);
                 assertTrue(entered.await(10, TimeUnit.SECONDS));
-                Future<Optional<String>> waiter = pool.submit(credentials::authorization);
-                Thread.sleep(200); // the waiter waits for the fetch in flight
+                CompletableFuture<Optional<String>> waiter = new CompletableFuture<>();
+                Thread waiting = new Thread(() -> {
+                    try {
+                        waiter.complete(credentials.authorization());
+                    } catch (IOException | RuntimeException e) {
+                        waiter.completeExceptionally(e);
+                    }
+                }, "token-waiter");
+                waiting.start();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (waiting.getState() != Thread.State.WAITING) { // parked on the fetch in flight
+                    assertTrue(System.nanoTime() < deadline, "the second request waits for the fetch");
+                    waiting.join(10);
+                }
                 fetcher.cancel(true); // interrupts the fetching thread
                 release.countDown();
                 assertEquals(Optional.of("Bearer t"), waiter.get(30, TimeUnit.SECONDS), "the waiter fetches again");

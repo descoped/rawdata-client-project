@@ -50,11 +50,11 @@ class RawdataClientCreateTest {
 
     @Test
     void aWrongConfigurationAndTheProvidersOwnExceptionPassThrough() {
-        IllegalArgumentException wrong = assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(
-                Map.of(RawdataClient.PROVIDER_KEY, "failing", "test.fail", "argument")));
+        Map<String, String> argument = Map.of(RawdataClient.PROVIDER_KEY, "failing", "test.fail", "argument");
+        IllegalArgumentException wrong = assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(argument));
         assertTrue(wrong.getMessage().startsWith("test:"), "unchanged: " + wrong.getMessage());
-        RawdataException own = assertThrows(RawdataException.class, () -> RawdataClient.create(
-                Map.of(RawdataClient.PROVIDER_KEY, "failing", "test.fail", "rawdata")));
+        Map<String, String> rawdata = Map.of(RawdataClient.PROVIDER_KEY, "failing", "test.fail", "rawdata");
+        RawdataException own = assertThrows(RawdataException.class, () -> RawdataClient.create(rawdata));
         assertTrue(own.getMessage().startsWith("test:"), "unchanged: " + own.getMessage());
         assertNull(own.getCause());
     }

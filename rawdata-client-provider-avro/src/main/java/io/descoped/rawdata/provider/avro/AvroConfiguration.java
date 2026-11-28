@@ -13,7 +13,27 @@ import java.util.Map;
  */
 public final class AvroConfiguration {
 
+    /**
+     * How long an object store retries a failed request, in seconds of waiting between its attempts (default
+     * {@value #DEFAULT_RETRY_MAX_SECONDS}). An upload that still fails is counted by the client's circuit breaker.
+     */
+    public static final String RETRY_MAX_SECONDS = "retry.max-seconds";
+
+    /** The default of {@value #RETRY_MAX_SECONDS}. */
+    public static final long DEFAULT_RETRY_MAX_SECONDS = 60;
+
     private AvroConfiguration() {
+    }
+
+    /**
+     * Reads {@value #RETRY_MAX_SECONDS}.
+     *
+     * @param configuration the configuration
+     * @return the seconds, 1 or more
+     * @throws IllegalArgumentException if the value is malformed or below 1
+     */
+    public static long retryMaxSeconds(Map<String, String> configuration) {
+        return positive(configuration, RETRY_MAX_SECONDS, DEFAULT_RETRY_MAX_SECONDS);
     }
 
     /**

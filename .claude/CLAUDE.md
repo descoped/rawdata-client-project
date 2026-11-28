@@ -135,8 +135,11 @@ this repository.
   - **Segments:** a topic is segments numbered 0, 1, 2… without gaps, each created only if its number is free (a hard
     link on a file system, `ifGenerationMatch=0` on GCS, `If-None-Match: *` on S3). A number already taken means
     another writer: `RawdataWriterConflictException`. A create that finds its own bytes counts as created.
-  - **Uploads:** a topic's uploads run one at a time, in order, and a failed upload fails the writer loudly, keeping
-    the windows on disk.
+  - **Uploads:** a topic's uploads run one at a time, in order. An upload that fails after the store's retries
+    (`retry.max-seconds`) never fails the writer: the client's circuit breaker counts it (Ove, 2026-11-28: one
+    breaker in the engine, the same for every Avro provider; the AWS SDK's own is off). After
+    `avro-file.upload.circuit-breaker.failures` in a row it opens for `…open-seconds`, then tries one upload; the
+    windows stay on disk, and a publish that would exceed `avro-file.max.pending-uploads` fails fast, writing nothing.
   - **Recovery:** a restarted writer (at its first `producer` of the topic) uploads leftover windows only right after the topic's end, a sealed one
     unchanged and an open one cut back to its complete blocks. Anything else is kept as `*.invalid` and never
     uploaded or deleted.

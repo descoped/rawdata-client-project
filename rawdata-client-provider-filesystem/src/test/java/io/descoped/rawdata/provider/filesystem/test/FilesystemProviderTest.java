@@ -271,8 +271,9 @@ class FilesystemProviderTest {
     }
 
     /**
-     * An upload that fails fails the writer loudly: the flush and every later publish throw, closing throws, and the
-     * window stays on disk, sealed. The next writer uploads it, and nothing is lost.
+     * Uploads that keep failing open the circuit breaker: the flush fails fast, a publish still fits, closing the
+     * client reports the windows not uploaded, and they stay on disk, sealed. The next writer uploads them, and
+     * nothing is lost.
      *
      * @throws Exception if the test fails unexpectedly
      */
@@ -288,10 +289,10 @@ class FilesystemProviderTest {
             ((AvroRawdataClient) failing).flush("t");
             Files.setPosixFilePermissions(segments, PosixFilePermissions.fromString("r-xr-xr-x")); // the store fails
             producer.publish(message("b"));
-            assertThrows(RawdataException.class, () -> ((AvroRawdataClient) failing).flush("t"));
-            RawdataMessage c = message("c");
-            assertThrows(RawdataException.class, () -> producer.publish(c), "the writer stays failed");
-            assertThrows(RawdataException.class, failing::close, "closing reports the window that was not uploaded");
+            RawdataException unavailable = assertThrows(RawdataException.class, () -> ((AvroRawdataClient) failing).flush("t"));
+            assertTrue(unavailable.getMessage().contains("circuit breaker"), unavailable.getMessage());
+            producer.publish(message("c")); // one window waits, fewer than may wait: the publish is written
+            assertThrows(RawdataException.class, failing::close, "closing reports the windows that were not uploaded");
         } finally {
             Files.setPosixFilePermissions(segments, PosixFilePermissions.fromString("rwxr-xr-x"));
             failing.close();
@@ -301,8 +302,8 @@ class FilesystemProviderTest {
                     "a failed create leaves no temporary file");
         }
         try (Stream<Path> files = Files.list(buffer.resolve("t"))) {
-            assertEquals(List.of("0000000000000000001.sealed.avro"),
-                    files.map(file -> file.getFileName().toString()).filter(name -> name.endsWith(".avro")).toList());
+            assertEquals(List.of("0000000000000000001.sealed.avro", "0000000000000000002.sealed.avro"),
+                    files.map(file -> file.getFileName().toString()).filter(name -> name.endsWith(".avro")).sorted().toList());
         }
         try (RawdataClient client = RawdataClient.create(configuration(folder, buffer)); RawdataProducer producer = client.producer("t")) {
             producer.publish(message("d"));
@@ -310,6 +311,7 @@ class FilesystemProviderTest {
         try (RawdataClient client = client(); RawdataConsumer consumer = client.consumer("t")) {
             assertEquals("a", consumer.receive(5, TimeUnit.SECONDS).position());
             assertEquals("b", consumer.receive(5, TimeUnit.SECONDS).position());
+            assertEquals("c", consumer.receive(5, TimeUnit.SECONDS).position());
             assertEquals("d", consumer.receive(5, TimeUnit.SECONDS).position());
             assertNull(consumer.receive(200, TimeUnit.MILLISECONDS));
         }

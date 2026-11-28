@@ -126,6 +126,18 @@
     never escapes `run` or keeps the source from closing.
   - The error line names the failure's causes and suppressed failures; a store that cannot be opened is reported
     without the usage text.
+- Avro providers (filesystem, gcs, s3): a circuit breaker for uploads, one per client, the same in every provider on
+  the engine (design review gcs-1, s3-1, s3-2):
+  - An upload that fails after the store's retries no longer fails the topic's writer for good. The breaker counts
+    it: after `avro-file.upload.circuit-breaker.failures` (3) in a row it opens, holds every upload back for
+    `avro-file.upload.circuit-breaker.open-seconds` (30), then tries one; a success closes it and the same client
+    uploads the waiting windows, in order. Nothing is lost, however long the outage.
+  - While it is open, a publish that would make a topic's waiting windows more than `avro-file.max.pending-uploads`
+    fails fast with `RawdataException`, writing nothing; a flush or a producer's close fails fast too.
+  - gcs and s3 retry a request for a budget, `retry.max-seconds` (60), with the same backoff (200 ms doubling to 5 s),
+    instead of six attempts (3 to 6 s in gcs, about 1.6 s in s3).
+  - s3: the AWS SDK's circuit breaker, which stopped retries for the whole client after about 100 failed attempts, is
+    off; an attempt times out after 60 s, a segment put after as long as its bytes need at 1 MiB/s.
 - Metadata `keys()` is sorted in `String` order in every provider, as the contract says: `memory` returned them in
   hash order, and `postgres` in the database's collation, which orders case and `_` differently.
 - TCK (design review tck-3 to tck-5, tck-7 to tck-9):

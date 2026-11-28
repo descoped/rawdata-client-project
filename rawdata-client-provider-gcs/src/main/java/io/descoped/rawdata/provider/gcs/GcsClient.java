@@ -27,7 +27,8 @@ import java.util.function.Supplier;
  * The few calls of the GCS JSON API (v1) that the store needs, on the JDK's {@link HttpClient}: a media upload with a
  * generation precondition, a download, an object's generation, a listing and a delete.
  * <p>
- * Every call is retried on an I/O error and on 408, 429 and 5xx, with exponential backoff and jitter. That is safe for
+ * Every call is retried on an I/O error and on 408, 429 and 5xx, with exponential backoff and jitter (200 ms doubling to
+ * 5 s), until its waits between attempts would pass the retry budget ({@code retry.max-seconds}, default 60). That is safe for
  * all of them: reads and deletes are idempotent, and every upload carries a generation precondition, so a retry of an
  * upload that succeeded fails its precondition instead of writing twice; the caller handles that.
  */
@@ -43,7 +44,7 @@ final class GcsClient {
     private static final int PRECONDITION_FAILED = 412;
     private static final int TOO_MANY_REQUESTS = 429;
     private static final int SERVICE_UNAVAILABLE = 503;
-    private static final int MAX_ATTEMPTS = 6;
+    static final long DEFAULT_RETRY_MILLIS = TimeUnit.SECONDS.toMillis(60);
     private static final long FIRST_BACKOFF_MILLIS = 200;
     private static final long MAX_BACKOFF_MILLIS = 5_000;
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
@@ -61,6 +62,7 @@ final class GcsClient {
     private final String endpoint;
     private final GcsCredentials credentials;
     private final Sleeper sleeper;
+    private final long retryMillis;
     private final AtomicReference<Runnable> throttled = new AtomicReference<>(() -> { });
 
     /**
@@ -74,14 +76,19 @@ final class GcsClient {
     }
 
     GcsClient(HttpClient http, String endpoint, GcsCredentials credentials) {
-        this(http, endpoint, credentials, TimeUnit.MILLISECONDS::sleep);
+        this(http, endpoint, credentials, DEFAULT_RETRY_MILLIS);
     }
 
-    GcsClient(HttpClient http, String endpoint, GcsCredentials credentials, Sleeper sleeper) {
+    GcsClient(HttpClient http, String endpoint, GcsCredentials credentials, long retryMillis) {
+        this(http, endpoint, credentials, TimeUnit.MILLISECONDS::sleep, retryMillis);
+    }
+
+    GcsClient(HttpClient http, String endpoint, GcsCredentials credentials, Sleeper sleeper, long retryMillis) {
         this.http = http;
         this.endpoint = endpoint.endsWith("/") ? endpoint.substring(0, endpoint.length() - 1) : endpoint;
         this.credentials = credentials;
         this.sleeper = sleeper;
+        this.retryMillis = retryMillis;
     }
 
     /**
@@ -293,12 +300,16 @@ final class GcsClient {
 
     private HttpResponse<byte[]> sendWithRetries(Supplier<HttpRequest.Builder> request, boolean reported) throws IOException {
         Runnable throttledAttempt = reported ? () -> throttled.get().run() : () -> { };
+        long waited = 0;
         for (int attempt = 1; ; attempt++) {
-            HttpResponse<byte[]> response = attempt(request, throttledAttempt, attempt == MAX_ATTEMPTS);
+            long backOff = backOffMillis(attempt);
+            boolean last = waited + backOff > retryMillis; // the budget is spent: this attempt's outcome stands
+            HttpResponse<byte[]> response = attempt(request, throttledAttempt, last);
             if (response != null) {
                 return response;
             }
-            backOff(attempt);
+            sleep(backOff);
+            waited += backOff;
         }
     }
 
@@ -347,10 +358,14 @@ final class GcsClient {
         return status == 408 || status == 429 || status >= 500;
     }
 
-    private void backOff(int attempt) throws InterruptedIOException {
-        long ceiling = Math.min(MAX_BACKOFF_MILLIS, FIRST_BACKOFF_MILLIS << (attempt - 1));
+    private static long backOffMillis(int attempt) {
+        long ceiling = Math.min(MAX_BACKOFF_MILLIS, FIRST_BACKOFF_MILLIS << Math.min(attempt - 1, 20));
+        return ThreadLocalRandom.current().nextLong(ceiling / 2, ceiling + 1);
+    }
+
+    private void sleep(long millis) throws InterruptedIOException {
         try {
-            sleeper.sleep(ThreadLocalRandom.current().nextLong(ceiling / 2, ceiling + 1));
+            sleeper.sleep(millis);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw interrupted(e);

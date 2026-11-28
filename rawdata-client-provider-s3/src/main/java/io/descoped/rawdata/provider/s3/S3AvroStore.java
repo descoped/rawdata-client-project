@@ -19,6 +19,7 @@ import software.amazon.awssdk.utils.SdkAutoCloseable;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.Set;
@@ -91,12 +92,36 @@ final class S3AvroStore implements AvroStore {
         this.credentials = credentials;
     }
 
+    /**
+     * The shortest time an attempt of a request may take before the SDK gives it up and retries.
+     */
+    static final Duration MIN_ATTEMPT_TIMEOUT = Duration.ofSeconds(60);
+
+    /**
+     * The slowest upload an attempt allows for, in bytes a second: a segment's attempt may take as long as its bytes
+     * need at this rate, and at least {@link #MIN_ATTEMPT_TIMEOUT}, so a large window is not given up half sent and a
+     * stalled one is not waited for without end.
+     */
+    static final long MIN_UPLOAD_BYTES_PER_SECOND = 1L << 20;
+
+    /**
+     * How long an attempt of a segment upload of this size may take.
+     *
+     * @param bytes the segment's size
+     * @return the timeout
+     */
+    static Duration attemptTimeout(long bytes) {
+        Duration needed = Duration.ofSeconds((bytes + MIN_UPLOAD_BYTES_PER_SECOND - 1) / MIN_UPLOAD_BYTES_PER_SECOND);
+        return needed.compareTo(MIN_ATTEMPT_TIMEOUT) > 0 ? needed : MIN_ATTEMPT_TIMEOUT;
+    }
+
     @Override
     public boolean create(String topic, long segment, byte[] content) throws IOException {
         String key = segment(topic, segment);
         for (int conflicts = 0; ; conflicts++) {
             try {
-                s3.putObject(put(key, "avro/binary").ifNoneMatch("*").checksumCRC32C(AvroChecksums.crc32c(content)).build(),
+                s3.putObject(put(key, "avro/binary").ifNoneMatch("*").checksumCRC32C(AvroChecksums.crc32c(content))
+                                .overrideConfiguration(o -> o.apiCallAttemptTimeout(attemptTimeout(content.length))).build(),
                         // the engine's own array, read on each attempt and never copied: the engine reads each window into
                         // a new array and never changes it during its upload; S3 refuses the put if the bytes it got differ
                         RequestBody.fromContentProvider(ContentStreamProvider.fromByteArrayUnsafe(content), content.length,

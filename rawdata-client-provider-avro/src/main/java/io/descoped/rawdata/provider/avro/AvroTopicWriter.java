@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -58,8 +59,10 @@ import java.util.stream.Stream;
  * keep their ids until uploaded, with a digest only for a message given with its id; a generated id has none, as no
  * one can repeat it before it is seen. The same message again is left out; a different one is refused.
  * <p>
- * <b>Failures.</b> An upload that fails after the store's retries fails the writer: every later publish, flush and
- * close throws, and the sealed windows stay on disk.
+ * <b>Failures.</b> An upload that fails after the store's retries is counted by the client's {@link AvroCircuitBreaker}
+ * and tried again later; the window stays sealed on disk, and while the breaker is open a publish over
+ * {@code avro-file.max.pending-uploads} fails fast. A disk failure, an {@code Error} or another process writing the
+ * topic fails the writer: every later publish, flush and close throws, and the windows stay on disk.
  * <p>
  * <b>Recovery.</b> When the writer starts (when the client's first producer of the topic is created), it takes a lock
  * file in the topic's folder (one process per folder) and looks for windows a crash left behind. A sealed window is
@@ -212,6 +215,7 @@ final class AvroTopicWriter {
         Window writing = null; // the window while the call is written to it
         try {
             throwIfFailed();
+            throwIfUnavailable();
             if (current != null && ageSeconds(current) >= settings.maxSeconds()) {
                 sealOrFail();
             }
@@ -371,12 +375,17 @@ final class AvroTopicWriter {
     private synchronized boolean awaitUploads(long timeoutNanos) {
         long end = System.nanoTime() + Math.min(timeoutNanos, Long.MAX_VALUE / 2);
         while ((uploading || !pending.isEmpty()) && failure == null) {
+            if (client.breaker().state() == AvroCircuitBreaker.State.OPEN) {
+                throw new RawdataException("The store is unavailable: uploads" + OF_TOPIC + topic + " are held back by"
+                        + " the circuit breaker; " + pending.size() + " windows wait in " + folder
+                        + " and are uploaded once uploads succeed");
+            }
             long left = end - System.nanoTime();
             if (left <= 0) {
                 return false;
             }
             try {
-                TimeUnit.NANOSECONDS.timedWait(this, left);
+                TimeUnit.NANOSECONDS.timedWait(this, Math.min(left, AvroCircuitBreaker.TRIAL_POLL_NANOS));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new RawdataException("Interrupted while waiting for the upload" + OF_TOPIC + topic);
@@ -547,9 +556,10 @@ final class AvroTopicWriter {
     }
 
     private synchronized void enqueue(Sealed sealed) {
-        while (pending.size() >= settings.maxPendingUploads() && failure == null) {
+        // While the circuit breaker is open the window is queued at once: it is on disk, and publishes fail fast instead
+        while (pending.size() >= settings.maxPendingUploads() && failure == null && !client.breaker().isOpen()) {
             try {
-                wait();
+                TimeUnit.NANOSECONDS.timedWait(this, AvroCircuitBreaker.TRIAL_POLL_NANOS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break; // queued anyway: the window is sealed on disk and must not be lost
@@ -570,6 +580,7 @@ final class AvroTopicWriter {
      * Uploads the sealed windows one at a time, in order, until none is left or one fails.
      */
     private void drain() {
+        AvroCircuitBreaker breaker = client.breaker();
         for (; ; ) {
             Sealed next;
             synchronized (this) {
@@ -580,8 +591,38 @@ final class AvroTopicWriter {
                 }
                 next = pending.peekFirst();
             }
+            if (!breaker.tryStart()) {
+                drainLater(breaker.retryInNanos()); // the breaker is open: the windows wait on disk, in order
+                return;
+            }
+            boolean created;
             try {
-                if (!upload(next)) {
+                created = upload(next);
+            } catch (InterruptedIOException e) {
+                breaker.abandoned();
+                fail(storeFailure("Uploading segment " + next.segment() + OF_TOPIC + topic, e));
+                return;
+            } catch (IOException e) {
+                // the store's retries are spent: the breaker counts it, and the window is uploaded again later
+                breaker.failed(e);
+                LOG.log(System.Logger.Level.WARNING, "Uploading segment " + next.segment() + OF_TOPIC + topic
+                        + FAILED + "; it stays in " + folder + " and is tried again: " + e);
+                synchronized (this) {
+                    notifyAll(); // a flush or close waiting for the uploads sees the breaker
+                }
+                drainLater(breaker.retryInNanos());
+                return;
+            } catch (RuntimeException e) {
+                breaker.abandoned();
+                fail(e);
+                return;
+            } catch (Error e) { // NOSONAR: the task's entry point; the waiters are woken and the Error rethrown
+                breaker.abandoned();
+                throw failed(e);
+            }
+            breaker.succeeded(); // the store answered, also for a segment another writer took
+            try {
+                if (!created) {
                     fail(new RawdataWriterConflictException(topic));
                     return;
                 }
@@ -592,7 +633,7 @@ final class AvroTopicWriter {
                 }
                 Files.delete(next.file());
             } catch (IOException e) {
-                fail(storeFailure("Uploading segment " + next.segment() + OF_TOPIC + topic, e));
+                fail(storeFailure("Removing the uploaded window of segment " + next.segment() + OF_TOPIC + topic, e));
                 return;
             } catch (RuntimeException e) {
                 fail(e);
@@ -606,6 +647,40 @@ final class AvroTopicWriter {
                 notifyAll();
             }
             client.uploaded(topic, new AvroRawdataClient.Tail(next.segment(), next.lastId()));
+        }
+    }
+
+    /**
+     * Runs the drain again after a delay, while the circuit breaker holds uploads back. {@code uploading} stays true,
+     * so no other drain starts meanwhile and the topic's uploads stay one at a time, in order.
+     */
+    private void drainLater(long delayNanos) {
+        try {
+            client.scheduler().schedule(() -> client.executor().execute(this::drain), delayNanos, TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException e) { // the client is closing: the windows stay on disk for the next writer
+            synchronized (this) {
+                uploading = false;
+                notifyAll();
+            }
+        }
+    }
+
+    /**
+     * Fails a publish fast while the circuit breaker is open and the topic's waiting windows are as many as may wait:
+     * nothing is written, and the windows already waiting stay on disk.
+     */
+    private void throwIfUnavailable() {
+        if (client.breaker().isOpen()) {
+            int waiting;
+            synchronized (this) {
+                waiting = pending.size();
+            }
+            if (waiting >= settings.maxPendingUploads()) {
+                throw new RawdataException("The store is unavailable: uploads" + OF_TOPIC + topic + " are held back by"
+                        + " the circuit breaker, and " + waiting + " windows wait in " + folder + " ("
+                        + AvroUploadWindow.MAX_PENDING_UPLOADS + " = " + settings.maxPendingUploads() + "); nothing of"
+                        + " this publish is written. Publish again once uploads succeed");
+            }
         }
     }
 

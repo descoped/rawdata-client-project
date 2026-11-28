@@ -14,6 +14,7 @@ import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The {@code gcs} provider: topics as Avro files in a Google Cloud Storage bucket, through the GCS JSON API on the
@@ -88,7 +89,8 @@ public final class GcsRawdataClientInitializer implements RawdataClientInitializ
         AvroUploadWindow window = AvroUploadWindow.of(configuration);
         String endpoint = AvroConfiguration.optional(configuration, ENDPOINT, GcsClient.DEFAULT_ENDPOINT);
         HttpClient http = GcsClient.defaultHttp();
-        GcsClient client = new GcsClient(http, endpoint, loadCredentials(configuration, http));
+        long retryMillis = TimeUnit.SECONDS.toMillis(AvroConfiguration.retryMaxSeconds(configuration));
+        GcsClient client = new GcsClient(http, endpoint, loadCredentials(configuration, http), retryMillis);
         return new AvroRawdataClient(new GcsAvroStore(client, bucket, prefix), window, limits, pollInterval);
     }
 

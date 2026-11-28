@@ -19,6 +19,7 @@ module io.descoped.rawdata.provider.s3 {
     requires software.amazon.awssdk.identity.spi;
     requires software.amazon.awssdk.utils;
     requires software.amazon.awssdk.retries.api;
+    requires software.amazon.awssdk.retries;
 
     provides io.descoped.rawdata.api.RawdataClientInitializer with
             io.descoped.rawdata.provider.s3.S3RawdataClientInitializer;

@@ -299,7 +299,7 @@ Every request, reads, uploads, listings and deletes alike, is retried on an I/O 
 
 | | Value |
 |---|---|
-| attempts | 6 in all |
+| attempts | as many as fit the retry budget: the waits between them add up to at most `retry.max-seconds` (60), about 15 retries |
 | backoff | exponential from 200 ms, at most 5 s, with jitter (a random wait between half the ceiling and the ceiling) |
 | connect timeout | 10 s |
 | request timeout | 5 minutes per attempt |
@@ -307,6 +307,9 @@ Every request, reads, uploads, listings and deletes alike, is retried on an I/O 
 Other statuses are not retried and fail with an `IOException` that carries GCS's own error message, for example
 `Deleting … failed: HTTP 403 …`. The engine turns it into a `RawdataException`. Retrying is safe because reads and
 deletes are idempotent and every upload has a [precondition](#generations-and-preconditions).
+
+An upload that still fails is counted by the client's [circuit breaker](rawdata-client-provider-avro.md#failures),
+which holds every upload back after three such failures in a row and tries again later; nothing is lost.
 
 A 401 from GCS drops the kept token (it may have been revoked, or the clock may be off) and sends the request once
 more, with a new token and its own retries. A second 401 fails.
@@ -339,6 +342,9 @@ The Avro engine's upload window keys, the same in `filesystem`, `gcs` and `s3`; 
 | `avro-file.max.pending-uploads` | `4` | sealed windows that may wait for upload before `publish` waits |
 | `avro-file.close-timeout-seconds` | `30` | the longest `close()` waits for the uploads |
 | `avro-file.upload.max-concurrency` | `16` | the most uploads of a client at once, across its topics |
+| `avro-file.upload.circuit-breaker.failures` | `3` | uploads in a row that must fail, each after the store's retries, before the client's circuit breaker opens |
+| `avro-file.upload.circuit-breaker.open-seconds` | `30` | how long an open breaker holds every upload of the client back before it tries one again |
+| `retry.max-seconds` | `60` | the retry budget of a request: it is retried until its waits between attempts would pass this |
 
 ### How values are read
 
@@ -433,7 +439,7 @@ Overwriting a metadata entry replaces an object, which GCS counts as a delete to
 | `RawdataException … HTTP 401` | the token was refused twice; check the account, its key, and the machine's clock |
 | `Getting an access token for … failed: HTTP 400 … invalid_grant` | Google refused the credentials: a revoked key or refresh token, or a clock far off; log in again or issue a new key |
 | `RawdataWriterConflictException` | another process wrote the topic; only one process may write a topic. Stop one of them; a new client starts from the topic's end |
-| "The writer of topic … failed" on `publish`, `flush` or `close` | an upload failed after six attempts, for example during an outage; the windows stay sealed in `local-temp-folder`, and the next client to write the topic uploads them in order |
+| "The store is unavailable: uploads of topic … are held back by the circuit breaker" on `publish`, `flush` or a producer's `close` | uploads failed for the whole retry budget three times in a row, for example during an outage; the windows stay sealed in `local-temp-folder`, and the same client uploads them in order once a trial upload succeeds |
 | messages are not visible right after `publish` | they are visible once their window is uploaded: after `avro-file.max.seconds`, past `avro-file.max.bytes`, or when the producer closes |
 | `IllegalArgumentException: A metadata key is at most 127 bytes in UTF-8` | the key is over the limit of every provider; see [name limits](#name-limits) |
 | `IOException: Generation … of … is gone` | a segment was replaced or deleted by hand while a consumer read it; segments are written once and must not be changed |

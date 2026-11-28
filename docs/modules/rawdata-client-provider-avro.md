@@ -346,6 +346,8 @@ These keys are read by `AvroUploadWindow.of`, the same in `filesystem`, `gcs` an
 | `avro-file.max.pending-uploads` | `4` | sealed windows of a topic that may wait for upload (the one uploading included) before `publish` waits |
 | `avro-file.close-timeout-seconds` | `30` | the longest `producer.close()` or `client.close()` waits for the uploads |
 | `avro-file.upload.max-concurrency` | `16` | the most uploads of a client at once, across its topics; the limit starts at 4 and adapts |
+| `avro-file.upload.circuit-breaker.failures` | `3` | uploads in a row that must fail, each after the store's retries, before the client's circuit breaker opens |
+| `avro-file.upload.circuit-breaker.open-seconds` | `30` | how long an open breaker holds every upload of the client back before it tries one again |
 
 Each provider adds its store keys and a poll interval (see its page). Every value must be 1 or more.
 
@@ -396,11 +398,22 @@ random sync marker, so equal bytes on a retry mean the write was yours.
 
 ## Failures
 
-- **An upload that fails after the store's retries fails the topic's writer.** Every later `publish`, `flush` and
-  `close` of the topic in this client throws `RawdataException` ("The writer of topic … failed: …"), and the sealed
-  windows stay on disk, the open one too (sealed). Nothing is lost. Fix the cause, then create a client again: its
-  first producer of the topic uploads them, in order. `close()` throws the failure if no earlier call reported it, or
-  if windows are left that were not uploaded.
+- **An upload that fails after the store's retries is counted by the client's circuit breaker; it never fails the
+  writer.** The window stays sealed on disk and is uploaded again, in order. The breaker is one per client, across
+  its topics, the same in every provider on the engine (`AvroCircuitBreaker`):
+
+  | State | What happens |
+  |---|---|
+  | closed | uploads run; after `avro-file.upload.circuit-breaker.failures` (3) uploads in a row fail, it opens; a success resets the count |
+  | open | no upload starts for `avro-file.upload.circuit-breaker.open-seconds` (30); windows wait on the local disk |
+  | half open | one upload is tried; if it succeeds the breaker closes and every topic's uploads go on, in order; if it fails, it opens again |
+
+  While the breaker is not closed, a `publish` to a topic whose waiting windows are already
+  `avro-file.max.pending-uploads` **fails fast** with `RawdataException` ("The store is unavailable: …"), writing
+  nothing, instead of waiting; publish again once uploads succeed. A `flush`, or closing a producer, while it is
+  open fails fast the same way; the windows stay and are uploaded once the store is back, by the same client.
+  `client.close()` then throws, and the windows stay in `local-temp-folder` for the next writer of the topic. An
+  outage, however long, loses nothing. A segment that another writer took is not counted: the store answered.
 - **A disk failure** while writing the window fails the writer the same way. If it came in the middle of a call,
   the window is left as a crash would leave it, its complete blocks on disk, and recovery cuts it back.
 - **Any other failure** while a call is written, an upload runs or a window is sealed, an `Error` such as out of
@@ -490,7 +503,7 @@ case-insensitive file systems.
 | Messages are not visible right after `publish` | they are in the open window | wait up to `avro-file.max.seconds`, close the producer, or call `flush(topic)`; lower `avro-file.max.seconds` if latency matters |
 | `publish` blocks for a long time | `avro-file.max.pending-uploads` windows wait for a slow or throttled store | look at the store; raise the key only if the disk has room |
 | `close()` throws "Waiting for the uploads of topic … timed out" | the store did not take the windows within `avro-file.close-timeout-seconds` | nothing is lost: the windows stay in `local-temp-folder` and the next writer uploads them; raise the limit within your platform's grace period |
-| "The writer of topic … failed" | an upload failed after the store's retries | fix the store; create a new client; its first producer of the topic uploads what was left |
+| "The store is unavailable: uploads of topic … are held back by the circuit breaker" | uploads failed `avro-file.upload.circuit-breaker.failures` times in a row (an outage, a missing permission) | nothing is lost; fix the store and publish again: the same client uploads the waiting windows once a trial succeeds; the log has the failures |
 | `RawdataWriterConflictException` | another process wrote the topic, or a leftover window no longer fits | find and stop the second writer; see [one writer per topic](../contract.md#one-writer-per-topic) |
 | "The buffer folder … is in use by another client" | two clients share a topic's folder in `local-temp-folder` | give each process its own folder |
 | `*.invalid` files in `local-temp-folder` | windows set aside after a conflict | look at them with any Avro tool if you need to; delete them when you no longer need them |

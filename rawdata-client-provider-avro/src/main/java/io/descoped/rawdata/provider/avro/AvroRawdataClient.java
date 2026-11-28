@@ -307,12 +307,14 @@ public final class AvroRawdataClient implements RawdataClient {
             started = true;
         }
         if (isClosed()) {
-            if (started && writers.remove(topic, writer)) {
-                // close() may have gone over the writers before this one was added: no one else closes it
+            if (started) {
+                // close() may have gone over the writers, or cleared them, without this one: close it here (it has no
+                // publishes yet, so nothing to wait for; closing it twice is a no-op)
+                writers.remove(topic, writer);
                 writer.close(closeTimeoutNanos());
             }
-            // a writer close() found is closed by close(), which waits for this publish lock: closing it here too
-            // would hold the lock through its uploads and make close() wait twice
+            // a writer close() found is closed by close(): closing it here too would run its uploads under the
+            // publish lock, and close() would wait for them twice
             throw new RawdataClosedException("client is closed");
         }
         return writer;

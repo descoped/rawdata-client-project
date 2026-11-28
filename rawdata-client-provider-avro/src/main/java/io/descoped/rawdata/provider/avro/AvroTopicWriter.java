@@ -34,7 +34,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
-import java.util.stream.Stream;
 
 /**
  * The writer of one topic in one client: the upload window. Publishes append to the open window, a file in the
@@ -67,8 +66,9 @@ import java.util.stream.Stream;
  * back the topics whose uploads work. A disk failure, an {@code Error} or another process writing the
  * topic fails the writer: every later publish, flush and close throws, and the windows stay on disk.
  * <p>
- * <b>Recovery.</b> When the writer starts (when the client's first producer of the topic is created), it takes a lock
- * file in the topic's folder (one process per folder) and looks for windows a crash left behind. A sealed window is
+ * <b>Recovery</b> ({@link AvroRecovery}). When the writer starts (when the client's first producer of the topic is
+ * created), it takes a lock file in the topic's folder (one process per folder) and looks for windows a crash left
+ * behind. A sealed window is
  * uploaded unchanged, or, if the store already has it with the same bytes, removed. An open window is cut back to its
  * complete blocks and uploaded. A leftover is uploaded only where it belongs: right after the topic's end, after the id
  * it was written after. Otherwise it is set aside as {@code .invalid}, as 2.x left its temporary files, and the writer
@@ -77,14 +77,14 @@ import java.util.stream.Stream;
 final class AvroTopicWriter {
 
     private static final System.Logger LOG = System.getLogger(AvroTopicWriter.class.getName());
-    private static final String OPEN_SUFFIX = ".window.avro";
-    private static final String SEALED_SUFFIX = ".sealed.avro";
-    private static final String INVALID_SUFFIX = ".invalid";
-    private static final String RESEAL_SUFFIX = ".reseal.tmp";
+    static final String OPEN_SUFFIX = ".window.avro";
+    static final String SEALED_SUFFIX = ".sealed.avro";
+    static final String INVALID_SUFFIX = ".invalid";
+    static final String RESEAL_SUFFIX = ".reseal.tmp";
     private static final String LOCK_FILE = ".lock";
-    private static final String OF_TOPIC = " of topic ";
+    static final String OF_TOPIC = " of topic ";
     private static final String CLOSING = "Closing the upload window" + OF_TOPIC;
-    private static final String FAILED = " failed";
+    static final String FAILED = " failed";
     /**
      * The digest kept for a generated id: none. A generated id is seen by no one before its segment is uploaded, so
      * a message given that id meanwhile is another message; it compares unequal to every digest.
@@ -177,7 +177,7 @@ final class AvroTopicWriter {
             throw e;
         }
         try {
-            writer.recover();
+            writer.recovered(new AvroRecovery(client, topic, folder, settings.syncInterval()).recover());
             return writer;
         } catch (IOException e) {
             writer.release();
@@ -882,117 +882,20 @@ final class AvroTopicWriter {
         closeQuietly(lockChannel);
     }
 
-    // ---- recovery
-
-    private void recover() throws IOException {
-        tail = client.tail(topic);
-        try (Stream<Path> files = Files.list(folder)) {
-            for (Path file : files.filter(file -> file.getFileName().toString().endsWith(RESEAL_SUFFIX)).toList()) {
-                Files.delete(file); // a reseal cut short: the window it was made from is still there
-            }
-        }
-        List<Path> leftovers;
-        try (Stream<Path> files = Files.list(folder)) {
-            leftovers = files.filter(file -> {
-                String name = file.getFileName().toString();
-                return name.endsWith(OPEN_SUFFIX) || name.endsWith(SEALED_SUFFIX);
-            }).sorted().toList(); // the name starts with the segment number in 19 digits
-        }
-        boolean conflict = false;
-        for (Path file : leftovers) {
-            if (conflict) {
-                invalidate(file);
-            } else {
-                conflict = !recover(file);
-            }
-        }
-        if (conflict) {
-            throw new RawdataWriterConflictException(topic);
-        }
+    /**
+     * The writer starts after the topic's end, as recovery left it.
+     */
+    private void recovered(AvroRawdataClient.Tail end) {
+        tail = end;
         synchronized (this) {
-            uploadedThrough = tail.segment();
+            uploadedThrough = end.segment();
         }
     }
 
     /**
-     * Uploads or removes one leftover window.
-     *
-     * @return false if it does not belong after the topic's end, and was set aside
+     * Sets a window aside, never to be uploaded or deleted.
      */
-    private boolean recover(Path file) throws IOException {
-        boolean sealed = file.getFileName().toString().endsWith(SEALED_SUFFIX);
-        AvroSegments.Leftover leftover = AvroSegments.readLeftover(file);
-        if (leftover == null || leftover.messages().isEmpty()) {
-            Files.delete(file); // nothing was appended, or nothing of it reached the disk
-            return true;
-        }
-        boolean unchanged = sealed && leftover.complete();
-        byte[] content = unchanged
-                ? Files.readAllBytes(file)
-                : AvroSegments.encode(leftover.messages(), leftover.segment(), leftover.previousId(), settings.syncInterval());
-        boolean follows = leftover.segment() == tail.segment() + 1 && leftover.previousId().equals(tail.lastId());
-        if (follows && !unchanged) {
-            // Kept as the sealed window before it is uploaded: after a crash between the upload and the file's removal,
-            // the next start finds these bytes in the store and only removes the file. A window that does not follow
-            // keeps its own bytes; one whose segment turns out taken is kept as resealed.
-            file = reseal(file, leftover.segment(), content);
-            sealed = true;
-        }
-        if (leftover.segment() <= tail.segment()) {
-            if (sealed && storedAlready(leftover.segment(), content)) {
-                Files.delete(file); // uploaded before the crash; only its removal was lost
-                return true;
-            }
-        } else if (follows && store.create(topic, leftover.segment(), content)) {
-            recovered(file, leftover);
-            return true;
-        }
-        LOG.log(System.Logger.Level.ERROR, "The window " + file + OF_TOPIC + topic + " that a crash left does not "
-                + "follow the topic's end (another process wrote the topic); it is kept as " + file.getFileName() + INVALID_SUFFIX);
-        invalidate(file);
-        return false;
-    }
-
-    private boolean storedAlready(long segment, byte[] content) throws IOException {
-        Optional<byte[]> stored = store.read(topic, segment);
-        return stored.isPresent() && Arrays.equals(stored.get(), content);
-    }
-
-    /**
-     * A leftover window is uploaded as the topic's next segment: its file is removed and the tail moves to it.
-     */
-    private void recovered(Path file, AvroSegments.Leftover leftover) throws IOException {
-        LOG.log(System.Logger.Level.INFO, "Uploaded segment " + leftover.segment() + OF_TOPIC + topic
-                + " that a crash left in " + file + " (" + leftover.messages().size() + " messages"
-                + (leftover.complete() ? "" : ", a torn last block left out") + ")");
-        Files.delete(file);
-        UUID lastId = leftover.previousId();
-        for (RawdataMessage message : leftover.messages()) {
-            lastId = AvroSegments.greatest(lastId, message.id());
-        }
-        tail = new AvroRawdataClient.Tail(leftover.segment(), lastId);
-        client.uploaded(topic, tail);
-    }
-
-    /**
-     * Replaces a leftover window with the given bytes, sealed, forced to disk. Each step is an atomic rename, so the
-     * folder holds the old window or the new, never both and never a part.
-     */
-    private Path reseal(Path file, long segment, byte[] content) throws IOException {
-        Path temporary = folder.resolve(name(segment) + RESEAL_SUFFIX);
-        try (FileOutputStream out = new FileOutputStream(temporary.toFile())) {
-            out.write(content);
-            out.getFD().sync();
-        }
-        Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE); // replaces the window
-        Path sealed = folder.resolve(name(segment) + SEALED_SUFFIX);
-        if (!sealed.equals(file)) {
-            Files.move(file, sealed, StandardCopyOption.ATOMIC_MOVE);
-        }
-        return sealed;
-    }
-
-    private void invalidate(Path file) {
+    static void invalidate(Path file) {
         try {
             Files.move(file, file.resolveSibling(file.getFileName() + INVALID_SUFFIX), StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
@@ -1006,7 +909,7 @@ final class AvroTopicWriter {
         return TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - window.openedNanos);
     }
 
-    private static String name(long segment) {
+    static String name(long segment) {
         return String.format("%019d", segment);
     }
 

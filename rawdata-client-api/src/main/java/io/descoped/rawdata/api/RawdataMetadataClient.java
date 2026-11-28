@@ -46,7 +46,7 @@ public interface RawdataMetadataClient {
     /**
      * Returns the keys of the topic's metadata entries.
      *
-     * @return an unmodifiable snapshot of the keys
+     * @return an unmodifiable snapshot of the keys, sorted in {@link String}'s natural order
      * @throws RawdataClosedException if the client is closed
      */
     Set<String> keys();

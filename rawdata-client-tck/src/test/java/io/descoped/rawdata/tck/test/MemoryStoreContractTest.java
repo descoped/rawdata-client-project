@@ -2,6 +2,8 @@ package io.descoped.rawdata.tck.test;
 
 import io.descoped.rawdata.provider.avro.AvroStore;
 import io.descoped.rawdata.tck.avro.AvroStoreContractTest;
+import org.junit.jupiter.api.Test;
+import org.opentest4j.AssertionFailedError;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -10,6 +12,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The store contract against the smallest store that keeps it: maps in memory. It checks the TCK itself, as
@@ -17,24 +23,59 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 class MemoryStoreContractTest extends AvroStoreContractTest {
 
+    // one location per test, which every store of the test shares, as the stores of a bucket do
+    private final Map<String, byte[]> segments = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, byte[]>> metadata = new ConcurrentHashMap<>();
+
     @Override
     protected AvroStore createStore() {
-        return new MemoryStore(false);
+        return new MemoryStore(false, false, segments, metadata);
     }
 
     @Override
     protected AvroStore createMissingStore() {
-        return new MemoryStore(true);
+        return new MemoryStore(true, false, new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
     }
 
-    private static final class MemoryStore implements AvroStore {
+    /**
+     * The race test fails a store that checks whether a segment exists and then writes it: it checks the TCK.
+     */
+    @Test
+    void theRaceTestFailsAStoreThatChecksAndThenWrites() throws Exception {
+        MemoryStoreContractTest broken = new MemoryStoreContractTest() {
+            @Override
+            protected AvroStore createStore() {
+                return new MemoryStore(false, true, segments(), metadata());
+            }
+        };
+        broken.createTheStore();
+        try {
+            assertThrows(AssertionFailedError.class, broken::writersRacingForASegmentCreateItOnce);
+        } finally {
+            broken.closeTheStore();
+        }
+    }
+
+    Map<String, byte[]> segments() {
+        return segments;
+    }
+
+    Map<String, Map<String, byte[]>> metadata() {
+        return metadata;
+    }
+
+    static final class MemoryStore implements AvroStore {
 
         private final boolean missing;
-        private final Map<String, byte[]> segments = new ConcurrentHashMap<>();
-        private final Map<String, Map<String, byte[]>> metadata = new ConcurrentHashMap<>();
+        private final boolean checkThenWrite;
+        private final Map<String, byte[]> segments;
+        private final Map<String, Map<String, byte[]>> metadata;
 
-        MemoryStore(boolean missing) {
+        MemoryStore(boolean missing, boolean checkThenWrite, Map<String, byte[]> segments, Map<String, Map<String, byte[]>> metadata) {
             this.missing = missing;
+            this.checkThenWrite = checkThenWrite;
+            this.segments = segments;
+            this.metadata = metadata;
         }
 
         private void check() throws IOException {
@@ -50,6 +91,15 @@ class MemoryStoreContractTest extends AvroStoreContractTest {
         @Override
         public boolean create(String topic, long segment, byte[] content) throws IOException {
             check();
+            if (checkThenWrite) { // the mistake the race test catches
+                byte[] found = segments.get(key(topic, segment));
+                if (found != null) {
+                    return Arrays.equals(found, content);
+                }
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20)); // the gap between the check and the write
+                segments.put(key(topic, segment), content.clone());
+                return true;
+            }
             byte[] stored = segments.putIfAbsent(key(topic, segment), content.clone());
             return stored == null || Arrays.equals(stored, content);
         }

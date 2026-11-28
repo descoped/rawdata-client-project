@@ -3,8 +3,10 @@ package io.descoped.rawdata.memory;
 import io.descoped.rawdata.api.RawdataClosedException;
 import io.descoped.rawdata.api.RawdataMetadataClient;
 
+import java.util.Collections;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 
 final class MemoryRawdataMetadataClient implements RawdataMetadataClient {
 
@@ -24,7 +26,7 @@ final class MemoryRawdataMetadataClient implements RawdataMetadataClient {
     @Override
     public Set<String> keys() {
         checkOpen();
-        return Set.copyOf(topic.metadata.keySet());
+        return Collections.unmodifiableSet(new TreeSet<>(topic.metadata.keySet()));
     }
 
     @Override

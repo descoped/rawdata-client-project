@@ -349,7 +349,7 @@ keeps each entry as a row of the topic's metadata table. Each call is its own tr
 
 | Call | SQL | Topic not written yet |
 |---|---|---|
-| `keys()` | `SELECT name ... ORDER BY name`: a sorted, unmodifiable snapshot | an empty set |
+| `keys()` | `SELECT name ...`, sorted in Java in `String` order (not the database's collation): an unmodifiable snapshot | an empty set |
 | `get(key)` | `SELECT data ...`, or null; read when called, never cached | null |
 | `put(key, value)` | `INSERT ... ON CONFLICT (name) DO UPDATE` | creates the topic first |
 | `remove(key)` | `DELETE ...`; nothing happens for a missing key | nothing happens |

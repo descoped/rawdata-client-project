@@ -15,4 +15,14 @@ class S3StoreContractTest extends AvroStoreContractTest {
     protected AvroStore createMissingStore() {
         return new S3AvroStore(S3Mock.client(), "no-such-bucket", "store/", null, null);
     }
+
+    /**
+     * S3Mock checks {@code If-None-Match: *} and then writes, without a lock around both
+     * ({@code ObjectController.putObject}, {@code ObjectService.verifyObjectMatching}, 5.2.3), so two racing puts can
+     * both succeed there; real S3 applies the precondition atomically.
+     */
+    @Override
+    protected boolean backendCreatesAtomically() {
+        return false;
+    }
 }

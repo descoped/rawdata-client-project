@@ -232,7 +232,11 @@ public abstract class AvroClientContractTest extends RawdataClientContractTest {
             assertThrows(RawdataWriterConflictException.class, () -> awaitPublished(lost, topic),
                     "the crashed writer's segment is taken");
         } finally {
-            lost.close();
+            try {
+                lost.close();
+            } catch (RawdataWriterConflictException e) {
+                // A crashed process never closes; closing it now finds its segment taken, and must not hide a failure.
+            }
         }
     }
 

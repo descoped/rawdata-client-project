@@ -5,10 +5,10 @@ import io.descoped.rawdata.api.RawdataMetadataClient;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * A topic's metadata as rows of its metadata table. A key is at most {@link RawdataMetadataClient#MAX_KEY_BYTES}
@@ -40,11 +40,11 @@ final class PostgresRawdataMetadataClient implements RawdataMetadataClient {
         return client.jdbc().transaction("read the metadata keys of topic " + topic, connection -> {
             try (PreparedStatement select = connection.prepareStatement(tables.sql().metadataKeys);
                  ResultSet rows = select.executeQuery()) {
-                Set<String> keys = new LinkedHashSet<>();
+                Set<String> keys = new TreeSet<>(); // String's order, as in every provider, not the database's collation
                 while (rows.next()) {
                     keys.add(rows.getString(1));
                 }
-                return Collections.unmodifiableSet(keys); // sorted by name
+                return Collections.unmodifiableSet(keys);
             }
         });
     }

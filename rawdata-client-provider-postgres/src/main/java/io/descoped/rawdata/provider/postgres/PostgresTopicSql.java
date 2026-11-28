@@ -78,7 +78,7 @@ final class PostgresTopicSql {
         // COLLATE "C" as in the column, so the hash depends on the bytes alone; the full position is compared too
         atPosition = "SELECT id FROM " + message + " WHERE position_hash = hashtextextended(?::text COLLATE \"C\", 0)"
                 + " AND position = ? AND id >= ? AND id < ? ORDER BY id LIMIT 1";
-        metadataKeys = "SELECT name FROM " + metadata + " ORDER BY name";
+        metadataKeys = "SELECT name FROM " + metadata;
         metadataGet = "SELECT data FROM " + metadata + " WHERE name = ?";
         metadataPut = INSERT_INTO + metadata + " (name, data) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET data = EXCLUDED.data";
         metadataRemove = "DELETE FROM " + metadata + " WHERE name = ?";

@@ -126,6 +126,17 @@
     never escapes `run` or keeps the source from closing.
   - The error line names the failure's causes and suppressed failures; a store that cannot be opened is reported
     without the usage text.
+- Metadata `keys()` is sorted in `String` order in every provider, as the contract says: `memory` returned them in
+  hash order, and `postgres` in the database's collation, which orders case and `_` differently.
+- TCK (design review tck-3 to tck-5, tck-7 to tck-9):
+  - The store contract races eight writers in two stores for one segment (`writersRacingForASegmentCreateItOnce`):
+    exactly one creates it. The TCK's own tests check that it fails a store that checks and then writes.
+  - New client checks of documented rules: a start at a repeated position finds the first message with it; `cursorOf`
+    refuses an id that is not a UUIDv7, and `consumer(topic, cursor)` another provider's cursor; `keys()` is a sorted,
+    unmodifiable snapshot; a closed producer refuses `publishAsync`; a topic name may start with a digit, not with
+    `_`; a `receive` on an interrupted thread throws `InterruptedException`.
+  - The close-wakes-receive tests wait until the receiver waits instead of sleeping; `receiveWaitsForAMessage` fails
+    with the publisher's cause; a crash test's close no longer hides an earlier failure; the module doc is current.
 - postgres: a publish that waited for its turn while its producer closed writes nothing and throws
   `RawdataClosedException`; a publish under way when the client closes is reported as `RawdataClosedException` (it
   was a plain `RawdataException`) and writes nothing.

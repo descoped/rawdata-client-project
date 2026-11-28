@@ -1,7 +1,8 @@
 /**
  * The contract tests every rawdata provider must pass: extend
  * {@link io.descoped.rawdata.tck.RawdataClientContractTest} in the provider's tests and give it the provider's
- * configuration. A provider built on the Avro engine also extends
+ * configuration. A provider built on the Avro engine extends
+ * {@link io.descoped.rawdata.tck.avro.AvroClientContractTest} instead, which adds the upload window's tests, and
  * {@link io.descoped.rawdata.tck.avro.AvroStoreContractTest} with its store. Open, so that JUnit can run the
  * inherited tests.
  */

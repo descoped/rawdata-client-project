@@ -41,8 +41,8 @@ class S3ClientTest {
 
     private S3Client client(S3Http http, URI endpoint, boolean pathStyle, S3Credentials credentials, String sse, String kms,
                             long retryMillis) {
-        return new S3Client(http, endpoint, pathStyle, "bucket", "eu-north-1", credentials, sse, kms, retryMillis,
-                sleeps::add, CLOCK);
+        return new S3Client(http, new S3Client.Bucket(endpoint, pathStyle, "bucket", "eu-north-1", sse, kms), credentials,
+                retryMillis, sleeps::add, CLOCK);
     }
 
     private S3Client client(FakeServer server) {
@@ -268,8 +268,9 @@ class S3ClientTest {
         S3Client.Sleeper interrupting = millis -> {
             throw new InterruptedException();
         };
-        try (S3Client s3 = new S3Client(new Scripted(error(503, "SlowDown")), URI.create("http://s3"), true, "b", "r",
-                S3Credentials.fixed(KEYS), null, null, 60_000, interrupting, CLOCK)) {
+        try (S3Client s3 = new S3Client(new Scripted(error(503, "SlowDown")),
+                new S3Client.Bucket(URI.create("http://s3"), true, "b", "r", null, null), S3Credentials.fixed(KEYS), 60_000,
+                interrupting, CLOCK)) {
             assertThrows(InterruptedIOException.class, () -> s3.get("k", null, null));
             assertTrue(Thread.interrupted());
         }

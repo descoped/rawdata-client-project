@@ -122,9 +122,19 @@ class S3SignerTest {
     }
 
     @Test
-    void theHostCarriesAPortOnlyWhenTheUriHasOne() {
+    void theHostCarriesAPortOnlyWhenTheUriHasOneOtherThanItsSchemesDefault() {
         assertEquals("localhost:9090", S3Signer.host(URI.create("http://localhost:9090/x")));
         assertEquals("s3.amazonaws.com", S3Signer.host(URI.create("https://s3.amazonaws.com/x")));
+        assertEquals("s3.amazonaws.com", S3Signer.host(URI.create("https://s3.amazonaws.com:443/x")), "the JDK leaves out a default port");
+        assertEquals("localhost", S3Signer.host(URI.create("http://localhost:80/x")));
+        assertEquals("localhost:443", S3Signer.host(URI.create("http://localhost:443/x")), "another scheme's default is kept");
+    }
+
+    @Test
+    void aHeaderValueIsTrimmedAndItsRunsOfSpacesFolded() {
+        assertEquals("a b c", S3Signer.canonicalValue("  a   b c "));
+        assertEquals("", S3Signer.canonicalValue("   "));
+        assertEquals("text/plain; charset=utf-8", S3Signer.canonicalValue("text/plain;  charset=utf-8"));
     }
 
     @Test

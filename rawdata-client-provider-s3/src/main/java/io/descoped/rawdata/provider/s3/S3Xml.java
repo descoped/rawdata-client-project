@@ -25,6 +25,8 @@ import java.util.Optional;
  */
 final class S3Xml {
 
+    private static final String REQUEST_ID = "RequestId";
+
     private S3Xml() {
     }
 
@@ -76,8 +78,8 @@ final class S3Xml {
             Element root = parse(body).getDocumentElement();
             // S3 answers <Error>; STS answers <ErrorResponse><Error>...</Error><RequestId>
             Element error = "Error".equals(root.getLocalName()) ? root : first(root, "Error").orElse(root);
-            return new Error(text(error, "Code"), text(error, "Message"),
-                    text(error, "RequestId").isEmpty() ? text(root, "RequestId") : text(error, "RequestId"));
+            String requestId = text(error, REQUEST_ID);
+            return new Error(text(error, "Code"), text(error, "Message"), requestId.isEmpty() ? text(root, REQUEST_ID) : requestId);
         } catch (IOException e) {
             return new Error("", new String(body, StandardCharsets.UTF_8), "");
         }

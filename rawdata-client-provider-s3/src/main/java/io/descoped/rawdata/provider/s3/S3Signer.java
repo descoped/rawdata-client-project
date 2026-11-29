@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.StringJoiner;
 import java.util.TreeMap;
 
 /**
@@ -111,7 +112,7 @@ final class S3Signer {
 
         TreeMap<String, String> signed = new TreeMap<>();
         signed.put("host", host(uri));
-        headers.forEach((name, value) -> signed.put(name.toLowerCase(Locale.ROOT), value.strip()));
+        headers.forEach((name, value) -> signed.put(name.toLowerCase(Locale.ROOT), canonicalValue(value)));
         signed.putAll(added);
         StringBuilder canonicalHeaders = new StringBuilder();
         signed.forEach((name, value) -> canonicalHeaders.append(name).append(':').append(value).append('\n'));
@@ -134,10 +135,29 @@ final class S3Signer {
     }
 
     /**
-     * The {@code Host} header the JDK's client sends for a URI: the host, and the port only if the URI gives one.
+     * The {@code Host} header the JDK's clients send for a URI: the host, and the port only if the URI gives one other
+     * than its scheme's default (443 for https, 80 for http), which they leave out.
      */
     static String host(URI uri) {
-        return uri.getPort() == -1 ? uri.getHost() : uri.getHost() + ':' + uri.getPort();
+        int port = uri.getPort();
+        boolean standard = port == -1 || port == 443 && "https".equalsIgnoreCase(uri.getScheme())
+                || port == 80 && "http".equalsIgnoreCase(uri.getScheme());
+        return standard ? uri.getHost() : uri.getHost() + ':' + port;
+    }
+
+    /**
+     * A header's value as SigV4 canonicalises it: trimmed, and each run of spaces inside it made one.
+     */
+    static String canonicalValue(String value) {
+        String trimmed = value.strip();
+        StringBuilder folded = new StringBuilder(trimmed.length());
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c != ' ' || trimmed.charAt(i - 1) != ' ') {
+                folded.append(c);
+            }
+        }
+        return folded.toString();
     }
 
     /**
@@ -176,12 +196,9 @@ final class S3Signer {
             pairs.add(equals < 0 ? new String[]{pair, ""} : new String[]{pair.substring(0, equals), pair.substring(equals + 1)});
         }
         pairs.sort((a, b) -> a[0].equals(b[0]) ? a[1].compareTo(b[1]) : a[0].compareTo(b[0]));
-        StringBuilder query = new StringBuilder();
+        StringJoiner query = new StringJoiner("&");
         for (String[] pair : pairs) {
-            if (query.length() > 0) {
-                query.append('&');
-            }
-            query.append(pair[0]).append('=').append(pair[1]);
+            query.add(pair[0] + '=' + pair[1]);
         }
         return query.toString();
     }

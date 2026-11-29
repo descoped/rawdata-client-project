@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
@@ -23,8 +24,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
 /**
  * What signs the requests to S3: credentials from the sources the AWS SDKs use, found in their order, with no SDK.
@@ -63,8 +66,17 @@ abstract class S3Credentials implements AutoCloseable {
     private static final Duration ENDPOINT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration PROCESS_TIMEOUT = Duration.ofMinutes(1);
     private static final int PROCESS_MAX_OUTPUT = 64 << 10;
+    private static final String ACTION = "Action";
+    private static final String VERSION = "Version";
+    private static final String ROLE_ARN = "RoleArn";
+    private static final String STS_VERSION = "2011-06-15";
+    private static final String CREDENTIAL_PROCESS = "credential_process";
+    // AWS's fixed link-local addresses of the instance metadata and the container credentials endpoints
+    @SuppressWarnings("java:S1313")
     private static final String IMDS = "http://169.254.169.254";
+    @SuppressWarnings("java:S1313")
     private static final String ECS = "http://169.254.170.2";
+    @SuppressWarnings("java:S1313")
     private static final Set<String> CONTAINER_HOSTS = Set.of("169.254.170.2", "169.254.170.23", "fd00:ec2::23", "[fd00:ec2::23]");
 
     /**
@@ -138,7 +150,7 @@ abstract class S3Credentials implements AutoCloseable {
      * @return the credentials
      * @throws IllegalArgumentException if the kind is unknown or a value it needs is missing
      */
-    static S3Credentials of(String kind, Function<String, String> settings, AwsEnvironment environment, String region,
+    static S3Credentials of(String kind, UnaryOperator<String> settings, AwsEnvironment environment, String region,
                             S3Http http, Clock clock) {
         Sources sources = new Sources(environment, region, http, clock);
         switch (kind) {
@@ -158,7 +170,7 @@ abstract class S3Credentials implements AutoCloseable {
         }
     }
 
-    private static String required(Function<String, String> settings, String key) {
+    private static String required(UnaryOperator<String> settings, String key) {
         String value = settings.apply(key);
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Configuration '" + key + "' is required");
@@ -258,7 +270,7 @@ abstract class S3Credentials implements AutoCloseable {
     private static final class Lazy extends S3Credentials {
         private final String name;
         private final Finder finder;
-        private volatile S3Credentials found;
+        private final AtomicReference<S3Credentials> found = new AtomicReference<>();
 
         interface Finder {
             S3Credentials find() throws IOException;
@@ -270,13 +282,13 @@ abstract class S3Credentials implements AutoCloseable {
         }
 
         private S3Credentials found() throws IOException {
-            S3Credentials credentials = found;
+            S3Credentials credentials = found.get();
             if (credentials == null) {
-                synchronized (this) {
-                    credentials = found;
+                synchronized (this) { // one look for the source, which may read files or ask an endpoint
+                    credentials = found.get();
                     if (credentials == null) {
                         credentials = finder.find();
-                        found = credentials;
+                        found.set(credentials);
                     }
                 }
             }
@@ -290,7 +302,7 @@ abstract class S3Credentials implements AutoCloseable {
 
         @Override
         void expire(S3Signer.Credentials refused) {
-            S3Credentials credentials = found;
+            S3Credentials credentials = found.get();
             if (credentials != null) {
                 credentials.expire(refused);
             }
@@ -298,7 +310,7 @@ abstract class S3Credentials implements AutoCloseable {
 
         @Override
         public String toString() {
-            S3Credentials credentials = found;
+            S3Credentials credentials = found.get();
             return credentials == null ? name : name + ": " + credentials;
         }
     }
@@ -398,9 +410,9 @@ abstract class S3Credentials implements AutoCloseable {
                     throw new RefusedException("Reading the web identity token " + tokenFile + " failed: " + e.getMessage(), e);
                 }
                 Map<String, String> form = new LinkedHashMap<>();
-                form.put("Action", "AssumeRoleWithWebIdentity");
-                form.put("Version", "2011-06-15");
-                form.put("RoleArn", role);
+                form.put(ACTION, "AssumeRoleWithWebIdentity");
+                form.put(VERSION, STS_VERSION);
+                form.put(ROLE_ARN, role);
                 form.put("RoleSessionName", sessionName != null ? sessionName : sessionName());
                 form.put("WebIdentityToken", token);
                 return sts(form, null);
@@ -418,7 +430,11 @@ abstract class S3Credentials implements AutoCloseable {
                 Map<String, String> headers = new LinkedHashMap<>();
                 Optional<String> tokenFile = environment.variable("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
                 if (tokenFile.isPresent()) {
-                    headers.put("Authorization", Files.readString(environment.path(tokenFile.get()), StandardCharsets.UTF_8).strip());
+                    try {
+                        headers.put("Authorization", Files.readString(environment.path(tokenFile.get()), StandardCharsets.UTF_8).strip());
+                    } catch (IOException e) {
+                        throw new RefusedException("Reading the container's token " + tokenFile.get() + " failed: " + e.getMessage(), e);
+                    }
                 } else {
                     environment.variable("AWS_CONTAINER_AUTHORIZATION_TOKEN").ifPresent(token -> headers.put("Authorization", token));
                 }
@@ -523,7 +539,7 @@ abstract class S3Credentials implements AutoCloseable {
 
         static boolean hasCredentials(Map<String, String> profile) {
             return profile.containsKey("aws_access_key_id") || profile.containsKey("role_arn")
-                    || profile.containsKey("credential_process") || profile.containsKey("sso_start_url")
+                    || profile.containsKey(CREDENTIAL_PROCESS) || profile.containsKey("sso_start_url")
                     || profile.containsKey("sso_session");
         }
 
@@ -565,8 +581,8 @@ abstract class S3Credentials implements AutoCloseable {
                         + " give it credential_process = aws configure export-credentials --profile " + name
                         + " --format process");
             }
-            if (profile.containsKey("credential_process")) {
-                return process(profile.get("credential_process"));
+            if (profile.containsKey(CREDENTIAL_PROCESS)) {
+                return process(profile.get(CREDENTIAL_PROCESS));
             }
             return keys(name, profile);
         }
@@ -602,9 +618,9 @@ abstract class S3Credentials implements AutoCloseable {
         S3Credentials assumeRole(S3Credentials source, String role, String sessionName, String externalId, String duration) {
             return new Refreshing("role " + role, () -> {
                 Map<String, String> form = new LinkedHashMap<>();
-                form.put("Action", "AssumeRole");
-                form.put("Version", "2011-06-15");
-                form.put("RoleArn", role);
+                form.put(ACTION, "AssumeRole");
+                form.put(VERSION, STS_VERSION);
+                form.put(ROLE_ARN, role);
                 form.put("RoleSessionName", sessionName != null ? sessionName : sessionName());
                 if (externalId != null) {
                     form.put("ExternalId", externalId);
@@ -619,9 +635,8 @@ abstract class S3Credentials implements AutoCloseable {
         }
 
         S3Credentials process(String command) {
-            return new Refreshing("credential_process", () -> {
-                boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
-                ProcessBuilder builder = windows ? new ProcessBuilder("cmd.exe", "/C", command) : new ProcessBuilder("sh", "-c", command);
+            return new Refreshing(CREDENTIAL_PROCESS, () -> {
+                ProcessBuilder builder = new ProcessBuilder(shell(command));
                 builder.redirectError(ProcessBuilder.Redirect.INHERIT);
                 Process process = builder.start();
                 byte[] output;
@@ -634,7 +649,9 @@ abstract class S3Credentials implements AutoCloseable {
                     output = out.readNBytes(PROCESS_MAX_OUTPUT + 1);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    throw new java.io.InterruptedIOException("Interrupted while credential_process ran");
+                    InterruptedIOException interrupted = new InterruptedIOException("Interrupted while " + CREDENTIAL_PROCESS + " ran");
+                    interrupted.initCause(e);
+                    throw interrupted;
                 } finally {
                     process.destroyForcibly();
                 }
@@ -645,23 +662,30 @@ abstract class S3Credentials implements AutoCloseable {
                     throw new RefusedException("credential_process wrote more than " + PROCESS_MAX_OUTPUT + " bytes");
                 }
                 JsonNode json = JSON.readTree(output);
-                if (json.path("Version").asInt(0) != 1) {
-                    throw new RefusedException("credential_process must write Version 1, not " + json.path("Version"));
+                if (json.path(VERSION).asInt(0) != 1) {
+                    throw new RefusedException("credential_process must write Version 1, not " + json.path(VERSION));
                 }
-                return fromJson(json, "SessionToken", "credential_process");
+                return fromJson(json, "SessionToken", CREDENTIAL_PROCESS);
             }, clock);
+        }
+
+        /**
+         * The command line that runs a {@code credential_process} command through the system's shell, named by its
+         * absolute path, as the AWS CLI runs it; the command itself is the profile's, found on the PATH as there.
+         */
+        static List<String> shell(String command) {
+            if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+                String root = Optional.ofNullable(System.getenv("SystemRoot")).orElse("C:\\Windows");
+                return List.of(root + "\\System32\\cmd.exe", "/C", command);
+            }
+            return List.of("/bin/sh", "-c", command);
         }
 
         private Fetched sts(Map<String, String> form, S3Signer.Credentials signWith) throws IOException {
             URI endpoint = URI.create(trimSlash(environment.variable("AWS_ENDPOINT_URL_STS")
                     .orElse("https://sts." + region + "." + S3Endpoints.domain(region))) + "/");
-            StringBuilder body = new StringBuilder();
-            form.forEach((key, value) -> {
-                if (body.length() > 0) {
-                    body.append('&');
-                }
-                body.append(S3Signer.encode(key, false)).append('=').append(S3Signer.encode(value, false));
-            });
+            StringJoiner body = new StringJoiner("&");
+            form.forEach((key, value) -> body.add(S3Signer.encode(key, false) + '=' + S3Signer.encode(value, false)));
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("content-type", "application/x-www-form-urlencoded; charset=utf-8");
@@ -671,7 +695,7 @@ abstract class S3Credentials implements AutoCloseable {
             }
             S3Http.Response response = http.send(new S3Http.Request("POST", endpoint, headers, bytes, ENDPOINT_TIMEOUT));
             if (response.status() != 200) {
-                throw failure("STS " + form.get("Action") + " for " + form.get("RoleArn"), response);
+                throw failure("STS " + form.get(ACTION) + " for " + form.get(ROLE_ARN), response);
             }
             S3Xml.StsCredentials credentials = S3Xml.stsCredentials(response.body());
             return new Fetched(new S3Signer.Credentials(credentials.accessKeyId(), credentials.secretAccessKey(),
@@ -681,42 +705,42 @@ abstract class S3Credentials implements AutoCloseable {
         private String sessionName() {
             return "rawdata-client-" + clock.millis();
         }
-    }
 
-    private static Fetched fromJson(JsonNode json, String tokenField, String source) throws RefusedException {
-        String id = json.path("AccessKeyId").asText("");
-        String secret = json.path("SecretAccessKey").asText("");
-        if (id.isEmpty() || secret.isEmpty()) {
-            throw new RefusedException("No AccessKeyId and SecretAccessKey from " + source);
+        private static Fetched fromJson(JsonNode json, String tokenField, String source) throws RefusedException {
+            String id = json.path("AccessKeyId").asText("");
+            String secret = json.path("SecretAccessKey").asText("");
+            if (id.isEmpty() || secret.isEmpty()) {
+                throw new RefusedException("No AccessKeyId and SecretAccessKey from " + source);
+            }
+            String token = json.path(tokenField).asText("");
+            String expiration = json.path("Expiration").asText("");
+            return new Fetched(new S3Signer.Credentials(id, secret, token.isEmpty() ? null : token),
+                    expiration.isEmpty() ? null : instant(expiration, source));
         }
-        String token = json.path(tokenField).asText("");
-        String expiration = json.path("Expiration").asText("");
-        return new Fetched(new S3Signer.Credentials(id, secret, token.isEmpty() ? null : token),
-                expiration.isEmpty() ? null : instant(expiration, source));
-    }
 
-    private static Instant instant(String value, String source) throws RefusedException {
-        try {
-            return OffsetDateTime.parse(value).toInstant();
-        } catch (DateTimeParseException e) {
-            throw new RefusedException("An unreadable expiration from " + source + ": " + value, e);
+        private static Instant instant(String value, String source) throws RefusedException {
+            try {
+                return OffsetDateTime.parse(value).toInstant();
+            } catch (DateTimeParseException e) {
+                throw new RefusedException("An unreadable expiration from " + source + ": " + value, e);
+            }
         }
-    }
 
-    /**
-     * A failed answer of a credentials endpoint: a 4xx is refused (retrying does not help, except a throttled
-     * request), anything else may pass.
-     */
-    private static IOException failure(String what, S3Http.Response response) {
-        S3Xml.Error error = S3Xml.error(response.body());
-        String message = what + " answered " + response.status() + (error.code().isEmpty() ? "" : " " + error.code())
-                + (error.message().isEmpty() ? "" : ": " + error.message());
-        boolean throttled = response.status() == 429 || error.code().startsWith("Throttl");
-        return response.status() >= 400 && response.status() < 500 && !throttled
-                ? new RefusedException(message) : new IOException(message);
-    }
+        /**
+         * A failed answer of a credentials endpoint: a 4xx is refused (retrying does not help, except a throttled
+         * request), anything else may pass.
+         */
+        private static IOException failure(String what, S3Http.Response response) {
+            S3Xml.Error error = S3Xml.error(response.body());
+            String message = what + " answered " + response.status() + (error.code().isEmpty() ? "" : " " + error.code())
+                    + (error.message().isEmpty() ? "" : ": " + error.message());
+            boolean throttled = response.status() == 429 || error.code().startsWith("Throttl");
+            return response.status() >= 400 && response.status() < 500 && !throttled
+                    ? new RefusedException(message) : new IOException(message);
+        }
 
-    private static String trimSlash(String value) {
-        return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+        private static String trimSlash(String value) {
+            return value.endsWith("/") ? value.substring(0, value.length() - 1) : value;
+        }
     }
 }

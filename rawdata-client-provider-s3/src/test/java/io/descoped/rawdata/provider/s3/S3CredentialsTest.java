@@ -55,6 +55,16 @@ class S3CredentialsTest {
         return new AwsEnvironment(variables::get, properties::get, home);
     }
 
+    /**
+     * The instance metadata's answers: a session token, the role in the folder listing, and the role's credentials.
+     */
+    private static FakeServer.Answer metadata(String path, String role, FakeServer.Answer credentials) {
+        if (path.equals("/latest/api/token")) {
+            return FakeServer.Answer.of(200, "t");
+        }
+        return path.endsWith("/") ? FakeServer.Answer.of(200, role) : credentials;
+    }
+
     private S3Credentials credentials(String kind, Map<String, String> settings) {
         return S3Credentials.of(kind, settings::get, environment(), "eu-north-1", http, clock);
     }
@@ -86,7 +96,8 @@ class S3CredentialsTest {
         assertEquals(new S3Signer.Credentials("A", "S", null), keys);
         assertTrue(credentials("anonymous", Map.of()).get().isEmpty());
         assertEquals("anonymous", S3Credentials.ANONYMOUS.toString());
-        IllegalArgumentException missing = assertThrows(IllegalArgumentException.class, () -> credentials("static", Map.of("s3.access-key-id", "A")));
+        Map<String, String> noSecret = Map.of("s3.access-key-id", "A");
+        IllegalArgumentException missing = assertThrows(IllegalArgumentException.class, () -> credentials("static", noSecret));
         assertTrue(missing.getMessage().contains("s3.secret-access-key"));
         assertTrue(assertThrows(IllegalArgumentException.class, () -> credentials("profile", Map.of())).getMessage().contains("s3.profile"));
         assertTrue(assertThrows(IllegalArgumentException.class, () -> credentials("magic", Map.of())).getMessage().contains("s3.credentials"));
@@ -116,10 +127,24 @@ class S3CredentialsTest {
 
     @Test
     void aProfileWithKeysFromEitherFile() throws IOException {
-        file(".aws/credentials", "[default]\naws_access_key_id = DEF\naws_secret_access_key = d # a comment\n"
-                + "[work]\naws_access_key_id=WORK\naws_secret_access_key=w\naws_session_token=wt\n");
-        file(".aws/config", "[profile cfg]\naws_access_key_id = CFG\naws_secret_access_key = c\ns3 =\n  max_concurrent_requests = 9\n"
-                + "[sso-session x]\nsso_region = eu-north-1\n");
+        file(".aws/credentials", """
+                [default]
+                aws_access_key_id = DEF
+                aws_secret_access_key = d # a comment
+                [work]
+                aws_access_key_id=WORK
+                aws_secret_access_key=w
+                aws_session_token=wt
+                """);
+        file(".aws/config", """
+                [profile cfg]
+                aws_access_key_id = CFG
+                aws_secret_access_key = c
+                s3 =
+                  max_concurrent_requests = 9
+                [sso-session x]
+                sso_region = eu-north-1
+                """);
         assertEquals(new S3Signer.Credentials("DEF", "d", null), chain().get().orElseThrow());
         variables.put("AWS_PROFILE", "work");
         assertEquals(new S3Signer.Credentials("WORK", "w", "wt"), chain().get().orElseThrow());
@@ -145,9 +170,21 @@ class S3CredentialsTest {
 
     @Test
     void aProfileWithoutCredentialsOrWithACycleIsRefused() throws IOException {
-        file(".aws/config", "[profile empty]\nregion = eu-north-1\n[profile a]\nrole_arn = arn:r\nsource_profile = b\n"
-                + "[profile b]\nrole_arn = arn:r\nsource_profile = a\n[profile lonely]\nrole_arn = arn:r\n"
-                + "[profile odd]\nrole_arn = arn:r\ncredential_source = Moon\n");
+        file(".aws/config", """
+                [profile empty]
+                region = eu-north-1
+                [profile a]
+                role_arn = arn:r
+                source_profile = b
+                [profile b]
+                role_arn = arn:r
+                source_profile = a
+                [profile lonely]
+                role_arn = arn:r
+                [profile odd]
+                role_arn = arn:r
+                credential_source = Moon
+                """);
         assertThrows(S3Credentials.RefusedException.class, () -> credentials("profile", Map.of("s3.profile", "empty")).get());
         assertTrue(assertThrows(S3Credentials.RefusedException.class, () -> credentials("profile", Map.of("s3.profile", "a")).get())
                 .getMessage().contains("its own source_profile"));
@@ -160,8 +197,14 @@ class S3CredentialsTest {
     void aRoleIsAssumedWithItsSourceProfilesKeysThroughSts() throws IOException {
         server = new FakeServer(r -> FakeServer.Answer.of(200, stsAnswer("ROLE1", NOW.plus(Duration.ofHours(1)))));
         variables.put("AWS_ENDPOINT_URL_STS", server.uri().toString());
-        file(".aws/config", "[profile deploy]\nrole_arn = arn:aws:iam::1:role/x\nsource_profile = base\nexternal_id = ext\n"
-                + "role_session_name = me\nduration_seconds = 900\n");
+        file(".aws/config", """
+                [profile deploy]
+                role_arn = arn:aws:iam::1:role/x
+                source_profile = base
+                external_id = ext
+                role_session_name = me
+                duration_seconds = 900
+                """);
         file(".aws/credentials", "[base]\naws_access_key_id = BASE\naws_secret_access_key = b\n");
         S3Credentials role = credentials("profile", Map.of("s3.profile", "deploy"));
         assertEquals(new S3Signer.Credentials("ROLE1", "sts-secret", "sts-token"), role.get().orElseThrow());
@@ -245,6 +288,8 @@ class S3CredentialsTest {
         variables.put("AWS_CONTAINER_AUTHORIZATION_TOKEN", "plain-token");
         chain().get();
         assertEquals("plain-token", server.last().header("authorization"));
+        variables.put("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", home.resolve("no-such-token").toString());
+        assertThrows(S3Credentials.RefusedException.class, () -> chain().get(), "an unreadable token file is refused, not retried");
     }
 
     @Test
@@ -279,16 +324,14 @@ class S3CredentialsTest {
         S3Credentials.Sources sources = new S3Credentials.Sources(environment(), "x", http, clock);
         assertEquals("eu-west-1", S3Endpoints.region(null, environment(), sources));
 
-        server.handler(r -> r.path().equals("/latest/api/token") ? FakeServer.Answer.of(200, "t")
-                : r.path().endsWith("/") ? FakeServer.Answer.of(200, "") : FakeServer.Answer.of(404));
+        server.handler(r -> metadata(r.path(), "", FakeServer.Answer.of(404)));
         assertTrue(assertThrows(S3Credentials.RefusedException.class, () -> chain().get()).getMessage().contains("no IAM role"));
-        server.handler(r -> r.path().equals("/latest/api/token") ? FakeServer.Answer.of(200, "t")
-                : r.path().endsWith("/") ? FakeServer.Answer.of(200, "r") : FakeServer.Answer.of(200, "{\"Code\":\"Failed\"}"));
+        server.handler(r -> metadata(r.path(), "r", FakeServer.Answer.of(200, "{\"Code\":\"Failed\"}")));
         assertThrows(S3Credentials.RefusedException.class, () -> chain().get());
     }
 
     @Test
-    void withNothingFoundAndTheMetadataDisabledTheChainNamesWhatItTried() throws IOException {
+    void withNothingFoundAndTheMetadataDisabledTheChainNamesWhatItTried() {
         variables.put("AWS_EC2_METADATA_DISABLED", "true");
         String message = assertThrows(S3Credentials.RefusedException.class, () -> chain().get()).getMessage();
         assertTrue(message.contains("environment (AWS_ACCESS_KEY_ID)") && message.contains("profile 'default'")
@@ -297,11 +340,22 @@ class S3CredentialsTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
+    void aCredentialProcessRunsInTheShellByItsAbsolutePath() {
+        assertEquals(java.util.List.of("/bin/sh", "-c", "aws x"), S3Credentials.Sources.shell("aws x"));
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
     void aCredentialProcess() throws IOException {
-        file(".aws/config", "[profile proc]\ncredential_process = printf '%s' '{\"Version\":1,\"AccessKeyId\":\"PROC\","
-                + "\"SecretAccessKey\":\"p\",\"SessionToken\":\"pt\",\"Expiration\":\"2026-11-29T13:00:00+00:00\"}'\n"
-                + "[profile v2]\ncredential_process = echo '{\"Version\":2}'\n"
-                + "[profile fails]\ncredential_process = exit 3\n");
+        file(".aws/config", """
+                [profile proc]
+                credential_process = printf '%s' '{"Version":1,"AccessKeyId":"PROC",\
+                "SecretAccessKey":"p","SessionToken":"pt","Expiration":"2026-11-29T13:00:00+00:00"}'
+                [profile v2]
+                credential_process = echo '{"Version":2}'
+                [profile fails]
+                credential_process = exit 3
+                """);
         assertEquals(new S3Signer.Credentials("PROC", "p", "pt"), credentials("profile", Map.of("s3.profile", "proc")).get().orElseThrow());
         assertThrows(S3Credentials.RefusedException.class, () -> credentials("profile", Map.of("s3.profile", "v2")).get());
         assertTrue(assertThrows(S3Credentials.RefusedException.class, () -> credentials("profile", Map.of("s3.profile", "fails")).get())

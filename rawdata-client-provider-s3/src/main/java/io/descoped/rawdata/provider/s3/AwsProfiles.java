@@ -74,23 +74,25 @@ final class AwsProfiles {
         Map<String, String> current = null;
         for (String raw : lines) {
             String line = raw.strip();
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) {
-                continue;
-            }
             if (line.startsWith("[")) {
                 String name = section(line, config);
                 current = name == null ? null : profiles.computeIfAbsent(name, n -> new LinkedHashMap<>());
-                continue;
+            } else if (current != null && !raw.isEmpty() && !Character.isWhitespace(raw.charAt(0))) { // not a sub-property, such as s3's
+                property(line, current);
             }
-            boolean subProperty = Character.isWhitespace(raw.charAt(0));
-            int equals = line.indexOf('=');
-            if (current == null || subProperty || equals <= 0) {
-                continue; // outside a profile, a sub-property (such as s3's settings), or not a property
-            }
-            String key = line.substring(0, equals).strip().toLowerCase(Locale.ROOT);
-            current.put(key, withoutComment(line.substring(equals + 1)).strip());
         }
         return profiles;
+    }
+
+    /**
+     * Adds a property line to a profile; a comment, an empty line or a line that is not a property adds nothing.
+     */
+    private static void property(String line, Map<String, String> profile) {
+        int equals = line.indexOf('=');
+        if (!line.startsWith("#") && !line.startsWith(";") && equals > 0) {
+            String key = line.substring(0, equals).strip().toLowerCase(Locale.ROOT);
+            profile.put(key, withoutComment(line.substring(equals + 1)).strip());
+        }
     }
 
     /**

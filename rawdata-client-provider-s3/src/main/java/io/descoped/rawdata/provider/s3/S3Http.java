@@ -19,6 +19,7 @@ import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -88,6 +89,23 @@ abstract class S3Http implements AutoCloseable {
             Objects.requireNonNull(headers, "headers");
             Objects.requireNonNull(timeout, "timeout");
         }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Request that && method.equals(that.method) && uri.equals(that.uri)
+                    && headers.equals(that.headers) && Arrays.equals(body, that.body) && timeout.equals(that.timeout);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(method, uri, headers, Arrays.hashCode(body), timeout);
+        }
+
+        /** The request without its headers, which hold the signature, or its body. */
+        @Override
+        public String toString() {
+            return method + " " + uri + (body == null ? "" : " (" + body.length + " bytes)");
+        }
     }
 
     /**
@@ -113,6 +131,35 @@ abstract class S3Http implements AutoCloseable {
         Optional<String> header(String name) {
             List<String> values = headers.get(name);
             return values == null || values.isEmpty() ? Optional.empty() : Optional.ofNullable(values.get(0));
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof Response that && status == that.status && headers.equals(that.headers)
+                    && Arrays.equals(body, that.body);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(status, headers, Arrays.hashCode(body));
+        }
+
+        @Override
+        public String toString() {
+            return "Response{status=" + status + ", " + body.length + " bytes}";
+        }
+
+        /**
+         * Headers by name in any case, without {@code HttpURLConnection}'s status line (named null).
+         */
+        private static Map<String, List<String>> caseInsensitive(Map<String, List<String>> received) {
+            Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            received.forEach((name, values) -> {
+                if (name != null) { // HttpURLConnection gives the status line under null
+                    headers.put(name, List.copyOf(values));
+                }
+            });
+            return Collections.unmodifiableMap(headers);
         }
     }
 
@@ -243,19 +290,6 @@ abstract class S3Http implements AutoCloseable {
         InterruptedIOException interrupted = new InterruptedIOException(request.method() + " " + request.uri() + " was interrupted");
         interrupted.initCause(cause);
         return interrupted;
-    }
-
-    /**
-     * Headers by name in any case, without {@code HttpURLConnection}'s status line (named null).
-     */
-    private static Map<String, List<String>> caseInsensitive(Map<String, List<String>> received) {
-        Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        received.forEach((name, values) -> {
-            if (name != null) { // HttpURLConnection gives the status line under null
-                headers.put(name, List.copyOf(values));
-            }
-        });
-        return Collections.unmodifiableMap(headers);
     }
 
     private static final class UrlConnection extends S3Http {
@@ -429,18 +463,23 @@ abstract class S3Http implements AutoCloseable {
                         return; // the thread in drain sees the new demand before it leaves
                     }
                     do {
-                        while (!cancelled && offset < content.length && demand.get() > 0) {
-                            int length = Math.min(sliceBytes, content.length - offset);
-                            ByteBuffer slice = ByteBuffer.wrap(content, offset, length).slice();
-                            offset += length;
-                            demand.decrementAndGet();
-                            subscriber.onNext(slice);
-                        }
-                        if (!cancelled && !completed && offset == content.length) {
-                            completed = true;
-                            subscriber.onComplete();
-                        }
+                        emit();
                     } while (work.decrementAndGet() != 0);
+                }
+
+                /** Sends the slices asked for, and completes after the last. */
+                private void emit() {
+                    while (!cancelled && offset < content.length && demand.get() > 0) {
+                        int length = Math.min(sliceBytes, content.length - offset);
+                        ByteBuffer slice = ByteBuffer.wrap(content, offset, length).slice();
+                        offset += length;
+                        demand.decrementAndGet();
+                        subscriber.onNext(slice);
+                    }
+                    if (!cancelled && !completed && offset == content.length) {
+                        completed = true;
+                        subscriber.onComplete();
+                    }
                 }
             });
         }

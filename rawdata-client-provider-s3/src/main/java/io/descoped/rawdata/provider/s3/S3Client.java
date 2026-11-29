@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -119,6 +120,24 @@ final class S3Client implements AutoCloseable {
         }
     }
 
+    /**
+     * The bucket, where it is and how it is written.
+     *
+     * @param endpoint   the endpoint, such as {@code https://s3.eu-north-1.amazonaws.com}
+     * @param pathStyle  whether the bucket goes in the path instead of the host
+     * @param name       the bucket's name
+     * @param region     the region requests are signed for
+     * @param encryption the server-side encryption every put asks for ({@code AES256}, {@code aws:kms}), or null
+     * @param kmsKeyId   the KMS key for {@code aws:kms}, or null for the account's default
+     */
+    record Bucket(URI endpoint, boolean pathStyle, String name, String region, String encryption, String kmsKeyId) {
+        Bucket {
+            Objects.requireNonNull(endpoint, "endpoint");
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(region, "region");
+        }
+    }
+
     private final S3Http http;
     private final URI endpoint;
     private final boolean pathStyle;
@@ -137,27 +156,21 @@ final class S3Client implements AutoCloseable {
      * Creates a client of a bucket.
      *
      * @param http        the transport; closed with the client
-     * @param endpoint    the endpoint, such as {@code https://s3.eu-north-1.amazonaws.com}
-     * @param pathStyle   whether the bucket goes in the path instead of the host
      * @param bucket      the bucket
-     * @param region      the region requests are signed for
      * @param credentials the credentials; closed with the client
-     * @param encryption  the server-side encryption every put asks for ({@code AES256}, {@code aws:kms}), or null
-     * @param kmsKeyId    the KMS key for {@code aws:kms}, or null for the account's default
      * @param retryMillis the retry budget
      * @param sleeper     waits between attempts
      * @param clock       the clock requests are signed with
      */
-    S3Client(S3Http http, URI endpoint, boolean pathStyle, String bucket, String region, S3Credentials credentials,
-             String encryption, String kmsKeyId, long retryMillis, Sleeper sleeper, Clock clock) {
+    S3Client(S3Http http, Bucket bucket, S3Credentials credentials, long retryMillis, Sleeper sleeper, Clock clock) {
         this.http = Objects.requireNonNull(http, "http");
-        this.endpoint = Objects.requireNonNull(endpoint, "endpoint");
-        this.pathStyle = pathStyle;
-        this.bucket = Objects.requireNonNull(bucket, "bucket");
-        this.signer = new S3Signer(region);
+        this.endpoint = bucket.endpoint();
+        this.pathStyle = bucket.pathStyle();
+        this.bucket = bucket.name();
+        this.signer = new S3Signer(bucket.region());
         this.credentials = Objects.requireNonNull(credentials, "credentials");
-        this.encryption = encryption;
-        this.kmsKeyId = kmsKeyId;
+        this.encryption = bucket.encryption();
+        this.kmsKeyId = bucket.kmsKeyId();
         this.retryMillis = retryMillis;
         this.sleeper = Objects.requireNonNull(sleeper, "sleeper");
         this.clock = Objects.requireNonNull(clock, "clock");
@@ -373,7 +386,10 @@ final class S3Client implements AutoCloseable {
 
     private URI uri(String path, Map<String, String> query) {
         StringBuilder uri = new StringBuilder(endpoint.getScheme()).append("://");
-        String base = endpoint.getRawPath() == null ? "" : endpoint.getRawPath().replaceAll("/+$", "");
+        String base = endpoint.getRawPath() == null ? "" : endpoint.getRawPath();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
         if (pathStyle) {
             uri.append(endpoint.getRawAuthority()).append(base).append('/').append(S3Signer.encode(bucket, false));
         } else {
@@ -381,14 +397,46 @@ final class S3Client implements AutoCloseable {
         }
         uri.append(path);
         if (!query.isEmpty()) {
-            StringBuilder encoded = new StringBuilder();
-            query.forEach((name, value) -> {
-                encoded.append(encoded.length() == 0 ? "" : "&").append(S3Signer.encode(name, false)).append('=')
-                        .append(S3Signer.encode(value, false));
-            });
-            uri.append('?').append(encoded);
+            StringJoiner encoded = new StringJoiner("&", "?", "");
+            query.forEach((name, value) -> encoded.add(S3Signer.encode(name, false) + '=' + S3Signer.encode(value, false)));
+            uri.append(encoded);
         }
         return URI.create(uri.toString());
+    }
+
+    /** What follows an attempt. */
+    private enum Next {
+        /** Its answer stands. */
+        DONE,
+        /** Another attempt at once: credentials fetched again, or the clock corrected. */
+        AT_ONCE,
+        /** Another attempt after a wait. */
+        AFTER_WAIT
+    }
+
+    /**
+     * A call and what its attempts have done so far.
+     */
+    private static final class Call {
+        final String method;
+        final URI uri;
+        final Map<String, String> headers;
+        final byte[] body;
+        final Duration timeout;
+        final boolean reported;
+        boolean refreshed;
+        boolean corrected;
+        long budgeted; // the longest the waits so far could be
+        S3Http.Response response;
+
+        Call(String method, URI uri, Map<String, String> headers, byte[] body, Duration timeout, boolean reported) {
+            this.method = method;
+            this.uri = uri;
+            this.headers = headers;
+            this.body = body;
+            this.timeout = timeout;
+            this.reported = reported;
+        }
     }
 
     /**
@@ -399,58 +447,74 @@ final class S3Client implements AutoCloseable {
      */
     private S3Http.Response call(String method, URI uri, Map<String, String> headers, byte[] body, Duration timeout,
                                  boolean reported) throws IOException {
-        boolean refreshed = false;
-        boolean corrected = false;
-        long budgeted = 0; // the longest the waits so far could be
+        Call call = new Call(method, uri, headers, body, timeout, reported);
         for (int attempt = 1; ; attempt++) {
             long ceiling = backOffCeilingMillis(attempt);
-            boolean last = budgeted + ceiling > retryMillis; // the budget is spent: this attempt's outcome stands
-            Optional<S3Signer.Credentials> used;
-            try {
-                used = credentials.get();
-            } catch (S3Credentials.RefusedException | InterruptedIOException e) {
-                throw e; // set up wrong, or refused: another attempt does not help
-            } catch (IOException e) { // the source is down: retried as the call, never reported as throttling
-                throwUnlessRetried(e, last);
+            boolean last = call.budgeted + ceiling > retryMillis; // the budget is spent: this attempt's outcome stands
+            Next next = attempt(call, last);
+            if (next == Next.DONE) {
+                return call.response;
+            }
+            if (next == Next.AFTER_WAIT) {
                 sleep(ThreadLocalRandom.current().nextLong(ceiling / 2, ceiling + 1));
-                budgeted += ceiling;
-                continue;
+                call.budgeted += ceiling;
             }
-            try {
-                S3Http.Response response = http.send(signed(method, uri, headers, body, timeout, used.orElse(null)));
-                int status = response.status();
-                if (reported && (status == SERVICE_UNAVAILABLE || status == TOO_MANY_REQUESTS)) {
-                    throttled.get().run();
-                }
-                if (status < 300) {
-                    return response;
-                }
-                String code = S3Xml.error(response.body()).code();
-                if (used.isPresent() && !refreshed && EXPIRED_CODES.contains(code)) {
-                    credentials.expire(used.get()); // once more at once, with credentials fetched again
-                    refreshed = true;
-                    continue;
-                }
-                if (!corrected && SKEWED.equals(code) && correctClock(response)) {
-                    corrected = true; // once more at once, signed with S3's time
-                    continue;
-                }
-                if (!retryable(status, code) || last) {
-                    return response;
-                }
-            } catch (HttpTimeoutException e) {
-                if (reported) {
-                    throttled.get().run();
-                }
-                throwUnlessRetried(e, last);
-            } catch (InterruptedIOException e) {
-                throw e;
-            } catch (IOException e) {
-                throwUnlessRetried(e, last);
-            }
-            sleep(ThreadLocalRandom.current().nextLong(ceiling / 2, ceiling + 1));
-            budgeted += ceiling;
         }
+    }
+
+    /**
+     * One attempt of a call.
+     */
+    private Next attempt(Call call, boolean last) throws IOException {
+        Optional<S3Signer.Credentials> used;
+        try {
+            used = credentials.get();
+        } catch (S3Credentials.RefusedException | InterruptedIOException e) {
+            throw e; // set up wrong, or refused: another attempt does not help
+        } catch (IOException e) { // the source is down: retried as the call, never reported as throttling
+            throwUnlessRetried(e, last);
+            return Next.AFTER_WAIT;
+        }
+        try {
+            S3Http.Response response = http.send(signed(call.method, call.uri, call.headers, call.body, call.timeout,
+                    used.orElse(null)));
+            return answered(call, response, used.orElse(null), last);
+        } catch (HttpTimeoutException e) {
+            if (call.reported) {
+                throttled.get().run();
+            }
+            throwUnlessRetried(e, last);
+        } catch (InterruptedIOException e) {
+            throw e;
+        } catch (IOException e) {
+            throwUnlessRetried(e, last);
+        }
+        return Next.AFTER_WAIT;
+    }
+
+    /**
+     * What an answer means for the call.
+     */
+    private Next answered(Call call, S3Http.Response response, S3Signer.Credentials used, boolean last) {
+        int status = response.status();
+        if (call.reported && (status == SERVICE_UNAVAILABLE || status == TOO_MANY_REQUESTS)) {
+            throttled.get().run();
+        }
+        call.response = response;
+        if (status < 300) {
+            return Next.DONE;
+        }
+        String code = S3Xml.error(response.body()).code();
+        if (used != null && !call.refreshed && EXPIRED_CODES.contains(code)) {
+            credentials.expire(used); // once more at once, with credentials fetched again
+            call.refreshed = true;
+            return Next.AT_ONCE;
+        }
+        if (!call.corrected && SKEWED.equals(code) && correctClock(response)) {
+            call.corrected = true; // once more at once, signed with S3's time
+            return Next.AT_ONCE;
+        }
+        return !retryable(status, code) || last ? Next.DONE : Next.AFTER_WAIT;
     }
 
     private static void throwUnlessRetried(IOException e, boolean last) throws IOException {
@@ -464,7 +528,8 @@ final class S3Client implements AutoCloseable {
         Map<String, String> all = new LinkedHashMap<>(headers);
         if (used != null) {
             boolean tls = "https".equalsIgnoreCase(uri.getScheme());
-            String payloadHash = tls ? S3Signer.UNSIGNED_PAYLOAD : S3Signer.sha256Hex(body == null ? new byte[0] : body);
+            byte[] signedBody = body == null ? new byte[0] : body;
+            String payloadHash = tls ? S3Signer.UNSIGNED_PAYLOAD : S3Signer.sha256Hex(signedBody);
             all.putAll(signer.sign(method, uri, headers, payloadHash, used, now()));
         }
         return new S3Http.Request(method, uri, all, body, timeout);

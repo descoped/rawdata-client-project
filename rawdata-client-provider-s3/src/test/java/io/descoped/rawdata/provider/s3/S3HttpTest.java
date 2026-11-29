@@ -113,7 +113,7 @@ class S3HttpTest {
 
     @ParameterizedTest
     @EnumSource(Kind.class)
-    void aRequestPastItsDeadlineTimesOut(Kind kind) throws IOException {
+    void aRequestPastItsDeadlineTimesOut(Kind kind) {
         CountDownLatch release = new CountDownLatch(1);
         try (FakeServer server = new FakeServer(r -> {
             try {
@@ -133,7 +133,7 @@ class S3HttpTest {
 
     @ParameterizedTest
     @EnumSource(Kind.class)
-    void anInterruptedThreadSendsNothing(Kind kind) throws IOException {
+    void anInterruptedThreadSendsNothing(Kind kind) {
         try (FakeServer server = new FakeServer(r -> FakeServer.Answer.of(200));
              S3Http http = kind.transport()) {
             Thread.currentThread().interrupt();
@@ -160,8 +160,9 @@ class S3HttpTest {
     @Test
     void http2IsRefusedOnJava17BeforeTheFixOfAHangingRefusal() {
         S3Http.Version http2 = S3Http.Version.HTTP_2;
+        Runtime.Version before = Runtime.Version.parse("17.0.16");
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> http2.jdk("s3.http.version", Runtime.Version.parse("17.0.16")));
+                () -> http2.jdk("s3.http.version", before));
         assertTrue(refused.getMessage().contains("JDK-8286171"), refused.getMessage());
         assertEquals(HttpClient.Version.HTTP_2, http2.jdk("s3.http.version", Runtime.Version.parse("17.0.17")));
         assertEquals(HttpClient.Version.HTTP_2, http2.jdk("s3.http.version", Runtime.Version.parse("21.0.1")));
@@ -173,8 +174,9 @@ class S3HttpTest {
         if (has) {
             assertEquals("HTTP_3", S3Http.Version.HTTP_3.jdk("k", Runtime.version()).name());
         } else {
+            Runtime.Version java = Runtime.version();
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                    () -> S3Http.Version.HTTP_3.jdk("k", Runtime.version()));
+                    () -> S3Http.Version.HTTP_3.jdk("k", java));
             assertTrue(refused.getMessage().contains("Java 26"), refused.getMessage());
         }
     }

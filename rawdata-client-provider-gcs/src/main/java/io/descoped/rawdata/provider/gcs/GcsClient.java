@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Arrays;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.OptionalLong;
@@ -160,29 +162,23 @@ final class GcsClient {
 
     /**
      * The first bytes of an object (as many as were asked for, or all of a smaller object), with the generation they
-     * are of and the object's size, as the response named them. Not a record: its bytes are not compared by value.
+     * are of and the object's size, as the response named them; equal by the bytes' content.
      */
-    static final class ObjectStart {
-        private final long generation;
-        private final long size;
-        private final byte[] start;
-
-        ObjectStart(long generation, long size, byte[] start) {
-            this.generation = generation;
-            this.size = size;
-            this.start = start;
+    record ObjectStart(long generation, long size, byte[] start) {
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ObjectStart that && generation == that.generation && size == that.size
+                    && Arrays.equals(start, that.start);
         }
 
-        long generation() {
-            return generation;
+        @Override
+        public int hashCode() {
+            return 31 * Objects.hash(generation, size) + Arrays.hashCode(start);
         }
 
-        long size() {
-            return size;
-        }
-
-        byte[] start() {
-            return start;
+        @Override
+        public String toString() {
+            return "ObjectStart[generation=" + generation + ", size=" + size + ", start=" + start.length + " bytes]";
         }
     }
 

@@ -2,6 +2,16 @@
 
 ## 3.2.0
 
+- s3: no AWS SDK. The provider talks to S3's REST API on the JDK's own HTTP clients, with SigV4 signing, AWS's
+  credential sources and the region chain done in the module; it now depends on the Avro engine and Jackson only,
+  38 jars (about 12 MB) fewer: 9 instead of 47. HTTP/1.1, the default and all AWS S3 speaks, runs on `HttpURLConnection`: measured from
+  inside eu-north-1 with 8 MiB segments, it uploads as fast as the SDK did (101% at 16 at once, 113% at 32, with range reads during the uploads 3 to 6 times faster at p95). New keys:
+  `s3.http.version` (`http-1-1`, `http-2`, `http-3`; HTTP/2 on the JDK's `HttpClient` from 17.0.17, HTTP/3 from Java
+  26) and `s3.http.connections` (default 8 for `http-2`, 1 for `http-3`). The default credentials chain keeps the
+  SDK's order (system properties, environment, web identity, profile, container, instance), with roles,
+  `web_identity_token_file` and `credential_process` in profiles; SSO profiles are refused, with the alternative
+  `credential_process = aws configure export-credentials --profile <name> --format process`. A failure's cause is now
+  the client's `IOException`, whose message names the call, the status, S3's error code and the request id.
 - A documentation site at https://rdc.descoped.io: a landing page and the pages of `docs/`, a krantho static site
   (`site/`) published to GitHub Pages by `.github/workflows/pages.yml`. Every page of `docs/` has front matter
   (title, description, order, section); the release procedure moved to `RELEASING.md`. The docs were checked against
@@ -206,8 +216,7 @@
     constructor passes them (providers read it with `AvroUploadWindow.of`).
   - gcs and s3 retry a request for a budget, `retry.max-seconds` (60), with the same backoff (200 ms doubling to 5 s)
     and the same count of attempts (16 at the default), instead of six attempts (3 to 6 s in gcs, about 1.6 s in s3).
-  - s3: the AWS SDK's circuit breaker, which stopped retries for the whole client after about 100 failed attempts, is
-    off; an attempt times out after 60 s, a segment put after as long as its bytes need at 1 MiB/s.
+  - s3: an attempt times out after 60 s, a segment put after as long as its bytes need at 1 MiB/s.
 - `RawdataClient.create` fails the same way in every provider (design review gcs-5, s3-5): `IllegalArgumentException`
   for a wrong configuration, `RawdataException` with the cause when the provider cannot start. gcs threw
   `UncheckedIOException` for credentials that cannot be loaded, s3 the SDK's exceptions (no region); a malformed

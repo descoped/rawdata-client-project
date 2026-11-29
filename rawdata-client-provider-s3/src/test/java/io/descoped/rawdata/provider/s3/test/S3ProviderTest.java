@@ -124,6 +124,30 @@ class S3ProviderTest {
         RawdataClient.create(noRegionOrEndpoint).close();
     }
 
+    /**
+     * The HTTP version and connections are checked, and each version that this runtime can serve makes a client
+     * that writes and reads S3Mock.
+     */
+    @Test
+    void theHttpVersionIsConfigured() {
+        refused("s3.http.version", Map.of("s3.http.version", "h2"));
+        refused("s3.http.connections", Map.of("s3.http.version", "http-2", "s3.http.connections", "0"));
+        refused("s3.http.connections", Map.of("s3.http.version", "http-2", "s3.http.connections", "many"));
+        refused("s3.http.connections", Map.of("s3.http.connections", "4"));
+        Runtime.Version java = Runtime.version();
+        List<String> versions = java.feature() == 17 && java.update() < 17 ? List.of("http-1-1") : List.of("http-1-1", "http-2");
+        for (String version : versions) {
+            String prefix = prefix();
+            Map<String, String> configuration = S3Mock.configuration(prefix);
+            configuration.put("s3.http.version", version);
+            try (RawdataClient client = RawdataClient.create(configuration)) {
+                client.producer("t").publish(message("a"));
+                client.metadata("t").put("k", new byte[]{1});
+                assertEquals(1, client.metadata("t").get("k").length, version);
+            }
+        }
+    }
+
     private static void refused(String key, Map<String, String> change) {
         Map<String, String> configuration = S3Mock.configuration("x/");
         change.forEach((k, v) -> {

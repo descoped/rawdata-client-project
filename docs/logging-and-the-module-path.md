@@ -17,7 +17,7 @@ The client chooses no logging backend. Three logging APIs are in play:
 | Who | Logs through |
 |---|---|
 | the Avro engine (`filesystem`, `gcs`, `s3`): window recovery, a failed writer; `postgres`: moving 3.1's tables (`postgres.migrate-3.1`) | the JDK's `System.Logger` |
-| HikariCP (`postgres`), Apache Avro, the AWS SDK (`s3`) | slf4j 2 |
+| HikariCP (`postgres`), Apache Avro | slf4j 2 |
 | the PostgreSQL driver, pgjdbc (`postgres`) | `java.util.logging` |
 
 The API, the `postgres` provider's reads and writes, and `gcs`'s own HTTP and credential code log nothing.

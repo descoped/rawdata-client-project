@@ -391,7 +391,7 @@ The keys of each provider, with their defaults, are on its page: [postgres](rawd
 | `postgres` | `postgres.driver.host` (`localhost`), `postgres.driver.port` (`5432`), `postgres.driver.user`, `postgres.driver.password`, `postgres.driver.database` |
 | `filesystem` | `filesystem.storage-folder`, `local-temp-folder` |
 | `gcs` | `gcs.bucket-name`, `gcs.credential-provider`, `local-temp-folder` |
-| `s3` | `s3.bucket-name`, `s3.region`, `local-temp-folder`; credentials from the AWS SDK's default chain |
+| `s3` | `s3.bucket-name`, `s3.region`, `local-temp-folder`; credentials from the provider's default chain, as the AWS CLI finds them |
 
 The file is a `java.util.Properties` file: a backslash is an escape character, so a Windows path is written with
 `\\` or with forward slashes. A password in the file is in plain text; keep the file readable by you only.
@@ -404,7 +404,7 @@ them. The libraries it runs log through slf4j to `slf4j-simple`:
 - `System.Logger` (the rawdata providers) through `slf4j-jdk-platform-logging`;
 - `java.util.logging` (the PostgreSQL driver) through `jul-to-slf4j`, which the tool installs once per JVM on the
   root logger in place of its console handler;
-- slf4j directly (HikariCP, Avro, the AWS SDK).
+- slf4j directly (HikariCP, Avro).
 
 The bundled `simplelogger.properties` sets:
 

@@ -41,8 +41,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * HTTP/2 and HTTP/3 on the JDK's {@link HttpClient}, as {@code s3.http.version} chooses.
  * <p>
  * HTTP/1.1 is the default and all that AWS S3 speaks. It runs on {@code HttpURLConnection}, which uploaded segments to
- * S3 in eu-north-1 as fast as the AWS SDK did, and the JDK's {@code HttpClient} on HTTP/1.1 did not (the dossier's
- * {@code analysis-native-s3-2026-11-29}). It opens a connection per concurrent request and keeps idle ones in the
+ * S3 in eu-north-1 as fast as the AWS SDK did, and the JDK's {@code HttpClient} on HTTP/1.1 did not (the s3 module's
+ * docs give the figures). It opens a connection per concurrent request and keeps idle ones in the
  * JVM's keep-alive cache ({@code http.keepAlive}, {@code http.maxConnections}, which are the application's to set). A
  * request's time is bounded by a timer of the transport's own that closes its connection at its deadline, since
  * {@code HttpURLConnection} bounds only each read, never a write.

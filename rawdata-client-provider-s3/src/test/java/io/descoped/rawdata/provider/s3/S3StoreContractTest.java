@@ -8,12 +8,12 @@ class S3StoreContractTest extends AvroStoreContractTest {
 
     @Override
     protected AvroStore createStore() {
-        return new S3AvroStore(S3Mock.client(), S3Mock.BUCKET, "store/", null, null);
+        return S3Stores.mock(S3Mock.BUCKET, "store/");
     }
 
     @Override
     protected AvroStore createMissingStore() {
-        return new S3AvroStore(S3Mock.client(), "no-such-bucket", "store/", null, null);
+        return S3Stores.mock("no-such-bucket", "store/");
     }
 
     /**

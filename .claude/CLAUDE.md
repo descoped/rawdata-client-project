@@ -18,7 +18,7 @@ tool that copies topics between providers. One Maven reactor, group `io.descoped
 | `rawdata-client-provider-avro` | `io.descoped.rawdata.provider.avro` | the Avro engine (`AvroRawdataClient` on an `AvroStore`) that filesystem, gcs and s3 share; not a provider; its own tests cover the upload window's failure paths |
 | `rawdata-client-provider-filesystem` | `io.descoped.rawdata.provider.filesystem` | provider `filesystem`: the Avro engine on a local folder |
 | `rawdata-client-provider-gcs` | `io.descoped.rawdata.provider.gcs` | provider `gcs`: the Avro engine on a Google Cloud Storage bucket, through GCS's JSON API on `java.net.http` with Google's OAuth 2.0 done in-house (`GcsClient`, `GcsCredentials`); no Google libraries |
-| `rawdata-client-provider-s3` | `io.descoped.rawdata.provider.s3` | provider `s3`: the Avro engine on an Amazon S3 bucket, through the AWS SDK for Java 2 with its JDK-based `url-connection-client` (Apache, Netty and the CRT excluded and banned); the SDK's default credentials and region chains |
+| `rawdata-client-provider-s3` | `io.descoped.rawdata.provider.s3` | provider `s3`: the Avro engine on an Amazon S3 bucket, through S3's REST API on the JDK's `HttpURLConnection` (HTTP/1.1) and `java.net.http` (HTTP/2, HTTP/3), with SigV4 and AWS's credential and region chains done in-house (`S3Client`, `S3Signer`, `S3Credentials`; no SSO); no AWS SDK (test scope only) |
 | `rawdata-copy-util` | `io.descoped.rawdata.copy` | `rawdata-copy` (`RawdataCopyTool`): a command-line tool that copies topics between providers and clouds, resuming after the target's last id; distributed as `rawdata-copy-<version>.zip` (jar and `lib/`) on GitHub releases, not on Central and not in the BOM |
 
 Until 2026-11 every module was a repository of its own; their histories were imported here with `git filter-repo`
@@ -38,7 +38,7 @@ this repository.
   module's compile and runtime tree has one version of each library (enforcer `dependencyConvergence`; test and
   provided scope, which applications never get, are excluded). When two libraries bring different versions, the module
   that first needs it declares it at the newest version (a property in the root POM) and excludes it from the others:
-  slf4j-api from HikariCP, Avro and the AWS SDK, Jackson and commons-codec from Avro. Build and test locally on JDK
+  slf4j-api from HikariCP and Avro, Jackson and commons-codec from Avro. Build and test locally on JDK
   17, as CI does: a newer javac gives fewer warnings, and warnings fail the build.
 - **JPMS.** Every module is a named module, with a `module-info` (the gcs exception ended when gcs dropped Google's
   client libraries, 2026-11-18). Applications can put every module and its dependencies on the module path, or
@@ -117,7 +117,7 @@ this repository.
   (`fsouza/fake-gcs-server`) and `s3` against S3Mock (`adobe/s3mock`), both through Testcontainers. The gcs client and
   credential sources are tested against a local server (`jdk.httpserver`) playing GCS, Google's token endpoint and the
   metadata server. The s3 live tests run the same TCK against real S3 (`-Drawdata.s3.live=true`, credentials from the
-  SDK's default chain, never in CI).
+  provider's default chain, never in CI).
 - **Avro invariants** (Ove, 2026-11-18: the key nature of 2.x):
   - **The upload window.** A producer buffers on a local disk (`local-temp-folder`) and uploads one large Avro file
     per window. A file per publish is wrong: too expensive for buckets and consumers.
@@ -139,7 +139,7 @@ this repository.
     another writer: `RawdataWriterConflictException`. A create that finds its own bytes counts as created.
   - **Uploads:** a topic's uploads run one at a time, in order. An upload that fails after the store's retries
     (`retry.max-seconds`) never fails the writer: the client's circuit breaker counts it (Ove, 2026-11-28: one
-    breaker in the engine, the same for every Avro provider; the AWS SDK's own is off). After
+    breaker in the engine, the same for every Avro provider). After
     `avro-file.upload.circuit-breaker.failures` in a row it opens for `…open-seconds`, then tries one upload; the
     windows stay on disk, and a publish that would exceed `avro-file.max.pending-uploads` fails fast, writing nothing.
   - **Recovery:** a restarted writer (at its first `producer` of the topic) uploads leftover windows only right after the topic's end, a sealed one

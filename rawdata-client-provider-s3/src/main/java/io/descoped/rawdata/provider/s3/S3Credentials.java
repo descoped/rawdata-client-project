@@ -66,6 +66,9 @@ abstract class S3Credentials implements AutoCloseable {
     private static final Duration ENDPOINT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration PROCESS_TIMEOUT = Duration.ofMinutes(1);
     private static final int PROCESS_MAX_OUTPUT = 64 << 10;
+    private static final String STATIC_KIND = "static";
+    private static final String ANONYMOUS_KIND = "anonymous";
+    private static final String PROFILE_KIND = "profile";
     private static final String ACTION = "Action";
     private static final String VERSION = "Version";
     private static final String ROLE_ARN = "RoleArn";
@@ -90,7 +93,7 @@ abstract class S3Credentials implements AutoCloseable {
 
         @Override
         public String toString() {
-            return "anonymous";
+            return ANONYMOUS_KIND;
         }
     };
 
@@ -152,21 +155,32 @@ abstract class S3Credentials implements AutoCloseable {
      */
     static S3Credentials of(String kind, UnaryOperator<String> settings, AwsEnvironment environment, String region,
                             S3Http http, Clock clock) {
+        checkKind(kind);
         Sources sources = new Sources(environment, region, http, clock);
         switch (kind) {
-            case "static":
+            case STATIC_KIND:
                 return fixed(new S3Signer.Credentials(required(settings, S3RawdataClientInitializer.ACCESS_KEY_ID),
                         required(settings, S3RawdataClientInitializer.SECRET_ACCESS_KEY), null));
-            case "anonymous":
+            case ANONYMOUS_KIND:
                 return ANONYMOUS;
-            case "profile":
+            case PROFILE_KIND:
                 String profile = required(settings, S3RawdataClientInitializer.PROFILE);
                 return new Lazy("profile " + profile, () -> sources.profile(profile, new HashSet<>()));
-            case "default":
+            default: // "default", as checkKind allows no other
                 return new Lazy("the default chain", sources::chain);
-            default:
-                throw new IllegalArgumentException("Configuration '" + S3RawdataClientInitializer.CREDENTIALS
-                        + "' must be default, profile, static or anonymous: " + kind);
+        }
+    }
+
+    /**
+     * Checks a value of {@code s3.credentials}, before anything is looked up for it.
+     *
+     * @param kind the value
+     * @throws IllegalArgumentException if it is not default, profile, static or anonymous
+     */
+    static void checkKind(String kind) {
+        if (!Set.of("default", PROFILE_KIND, STATIC_KIND, ANONYMOUS_KIND).contains(kind)) {
+            throw new IllegalArgumentException("Configuration '" + S3RawdataClientInitializer.CREDENTIALS
+                    + "' must be default, profile, static or anonymous: " + kind);
         }
     }
 

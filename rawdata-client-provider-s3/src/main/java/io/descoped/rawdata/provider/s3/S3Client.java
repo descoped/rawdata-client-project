@@ -177,6 +177,15 @@ final class S3Client implements AutoCloseable {
     }
 
     /**
+     * The bucket.
+     *
+     * @return its name
+     */
+    String bucket() {
+        return bucket;
+    }
+
+    /**
      * Sets what hears of each throttled or timed-out attempt of a segment put.
      *
      * @param listener the listener

@@ -18,7 +18,8 @@ rules, and how the build keeps them.
 2. **One version of each library** in every module's compile and runtime dependencies.
 3. **Versions are properties in the root POM** (`slf4j.version`, `jackson.version`, …), not `dependencyManagement`.
    The BOM (`rawdata-client-bom`) manages the rawdata modules only.
-4. **Few dependencies.** The JDK first: `gcs` talks to GCS on `java.net.http` instead of Google's client libraries.
+4. **Few dependencies.** The JDK first: `gcs` talks to GCS on `java.net.http` instead of Google's client libraries,
+   and `s3` talks to S3 on `HttpURLConnection` and `java.net.http` instead of the AWS SDK.
 5. **SNAPSHOT dependencies only from maven.descoped.io**, the root POM's only declared repository, and never in a
    release (the `central` profile's enforcer refuses one). Modules depend on each other with `${project.version}`.
    The repository is published with the parent POM, so an application that uses rawdata also looks there for
@@ -38,16 +39,9 @@ not the newer. So:
 
 | Library | Declared in | Excluded from |
 |---|---|---|
-| `slf4j-api` | postgres, avro, s3 | HikariCP, Avro, the AWS SDK |
-| `jackson-core`, `jackson-databind` | avro (and gcs, which uses it) | Avro |
+| `slf4j-api` | postgres, avro | HikariCP, Avro |
+| `jackson-core`, `jackson-databind` | avro (and gcs and s3, which use it) | Avro |
 | `commons-codec` | avro | Avro (through commons-compress) |
-
-### The AWS SDK in `s3`
-
-The SDK brings an HTTP client of its own choosing: Apache by default, Netty for async. `s3` uses the SDK's
-`url-connection-client` (the JDK's `HttpURLConnection`) and excludes `apache-client`, `apache5-client` and
-`netty-nio-client`; the enforcer execution `aws-http-clients` bans them, the CRT, Netty and Apache HttpComponents, so
-an SDK update cannot bring them back unnoticed.
 
 To see what a module resolves: `./mvnw dependency:tree -pl <module>`.
 

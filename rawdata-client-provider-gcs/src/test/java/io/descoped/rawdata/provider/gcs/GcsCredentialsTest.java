@@ -55,7 +55,7 @@ class GcsCredentialsTest {
                 .collect(Collectors.toMap(f -> URLDecoder.decode(f[0], StandardCharsets.UTF_8), f -> URLDecoder.decode(f[1], StandardCharsets.UTF_8)));
     }
 
-    private static String pem(byte[] pkcs8) {
+    static String pem(byte[] pkcs8) {
         return "-----BEGIN PRIVATE KEY-----\n" + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(pkcs8)
                 + "\n-----END PRIVATE KEY-----\n";
     }

@@ -491,23 +491,32 @@ application-default login`, or run on Google Cloud.
 - **Workforce identity federation user** (`"type": "external_account_authorized_user"`, written by
   `gcloud auth application-default login --login-config=…`): someone who signs in through the organisation's
   identity provider (SSO with Okta, Entra ID and the like) without a Google account. The refresh token is exchanged
-  at `token_url` (default `https://sts.googleapis.com/v1/oauthtoken`), the client id and secret in HTTP Basic when
-  the file has them; GCS accepts the federated token. A new refresh token in the answer is used from then on.
+  at `token_url` (default `https://sts.googleapis.com/v1/oauthtoken`), with the client id and secret in HTTP Basic;
+  the file must have all three, as Google's libraries require. GCS accepts the federated token. A new refresh token in the answer is used from then on.
 - **Impersonated service account** (`"type": "impersonated_service_account"`, written by `gcloud auth
   application-default login --impersonate-service-account=…`): the token of the file's `source_credentials` (a
   gcloud user, a workforce user or a key) asks IAM Credentials' `generateAccessToken` at
   `service_account_impersonation_url` for the account's token, for the storage scope, for an hour, through the
-  file's `delegates`. The user needs `roles/iam.serviceAccountTokenCreator` on the account.
+  file's `delegates`. A key as the source asks for the `cloud-platform` scope, which `generateAccessToken` needs, as
+  Google's libraries do. If IAM refuses the source's token (401), the source fetches a new one and the call is tried
+  once more. The user needs `roles/iam.serviceAccountTokenCreator` on the account.
 - A user who signs in to Google through the organisation's SSO (Google Workspace or Cloud Identity with a SAML
   identity provider) gets an ordinary `authorized_user` file from `gcloud auth application-default login`.
 - A `token_uri`, `token_url` or `service_account_impersonation_url` must be https, or this machine's loopback address (`localhost`, `127.0.0.1`, `[::1]`, for a local
-  test server): a file with another `http://` one is refused when the client starts, since the request carries the
-  signed assertion, or the client secret and refresh token.
+  test server): a file with another `http://` one, or one without a host, is refused when the client starts, since
+  the request carries the signed assertion, or the client secret and refresh token. Google's libraries no longer
+  check these URLs at all, and leave checking a file from elsewhere to the application: only use credentials files
+  you trust.
+- A file whose `universe_domain` is not `googleapis.com` is refused: its tokens are not for Google's public
+  endpoints.
 - **Metadata server**: `GET /computeMetadata/v1/instance/service-accounts/default/token` with
   `Metadata-Flavor: Google` gives a token for the runtime's service account.
 
 A token is kept until five minutes before it expires, or for half its lifetime if that is shorter, and shared by all
-requests of the client. One fetch runs at a time, outside any lock, and every request that needs a token meanwhile
+requests of the client. An answer without a positive `expires_in`, or an `expireTime` already past, is a failure, as
+in Google's libraries, not a token fetched again on every request. If a fetch fails while the held token is still
+good for more than three minutes (Google's libraries' expiration margin), the held token is used and the fetch tried
+again a second later. One fetch runs at a time, outside any lock, and every request that needs a token meanwhile
 takes its outcome: the token, or its failure, which stays the answer for a second, so that while Google's token
 endpoint is down or hangs the waiting requests do not each ask it again, one after another. If the thread that fetches
 is interrupted (a client closing), that is not the endpoint's failure: nothing is kept, and a waiting request fetches

@@ -51,6 +51,15 @@ abstract class GcsCredentials {
      * The scope of the tokens: reading and writing objects.
      */
     static final String SCOPE = "https://www.googleapis.com/auth/devstorage.read_write";
+    /**
+     * The scope a service account that impersonates another asks for: IAM Credentials' generateAccessToken needs it
+     * (or the iam scope), as Google's libraries ask for it.
+     */
+    static final String CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform";
+    /** The only universe this provider's endpoints are in. */
+    static final String UNIVERSE = "googleapis.com";
+    /** The most of an endpoint's error answer a message carries. */
+    private static final int MAX_DETAIL = 300;
     static final String GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token";
     /** Google's STS, where a workforce identity federation user's refresh token is exchanged. */
     static final String GOOGLE_STS_URI = "https://sts.googleapis.com/v1/oauthtoken";
@@ -187,6 +196,7 @@ abstract class GcsCredentials {
      */
     static GcsCredentials fromFile(Path file, HttpClient http, Clock clock) throws IOException {
         JsonNode json = JSON.readTree(Files.readAllBytes(file));
+        universe(json, file);
         if (IMPERSONATED.equals(json.path("type").asText(""))) {
             JsonNode source = json.path("source_credentials");
             if (!source.isObject() || IMPERSONATED.equals(source.path("type").asText(""))) {
@@ -195,24 +205,39 @@ abstract class GcsCredentials {
             }
             List<String> delegates = new ArrayList<>();
             json.path("delegates").forEach(delegate -> delegates.add(delegate.asText()));
-            return new Impersonated(fromJson(source, file, http, clock),
+            universe(source, file);
+            return new Impersonated(fromJson(source, file, http, clock, CLOUD_PLATFORM),
                     secureUri(text(json, "service_account_impersonation_url", file), "service_account_impersonation_url", file),
                     delegates, http, clock);
         }
-        return fromJson(json, file, http, clock);
+        return fromJson(json, file, http, clock, SCOPE);
     }
 
-    private static GcsCredentials fromJson(JsonNode json, Path file, HttpClient http, Clock clock) {
+    /**
+     * Refuses a file of another universe than Google's public one: its tokens are not for this provider's endpoints.
+     */
+    private static void universe(JsonNode json, Path file) {
+        String universe = json.path("universe_domain").asText(UNIVERSE);
+        if (!UNIVERSE.equals(universe)) {
+            throw new IllegalArgumentException("Credentials file " + file + " is for the universe '" + universe
+                    + "'; the gcs provider supports " + UNIVERSE + " only");
+        }
+    }
+
+    /**
+     * Credentials from a file's JSON; a service account asks for the given scope.
+     */
+    private static GcsCredentials fromJson(JsonNode json, Path file, HttpClient http, Clock clock, String scope) {
         String type = json.path("type").asText("");
         switch (type) {
             case "service_account":
                 return new ServiceAccount(text(json, "client_email", file), privateKey(text(json, "private_key", file), file),
-                        json.path("private_key_id").asText(null), tokenUri(json, file), http, clock);
+                        json.path("private_key_id").asText(null), tokenUri(json, file), scope, http, clock);
             case "authorized_user":
                 return new AuthorizedUser(text(json, CLIENT_ID, file), text(json, CLIENT_SECRET, file),
                         text(json, REFRESH_TOKEN, file), tokenUri(json, file), http, clock);
             case "external_account_authorized_user":
-                return new WorkforceUser(json.path(CLIENT_ID).asText(""), json.path(CLIENT_SECRET).asText(""),
+                return new WorkforceUser(text(json, CLIENT_ID, file), text(json, CLIENT_SECRET, file),
                         text(json, REFRESH_TOKEN, file),
                         secureUri(json.path("token_url").asText(GOOGLE_STS_URI), "token_url", file), http, clock);
             default:
@@ -242,7 +267,7 @@ abstract class GcsCredentials {
         }
         boolean loopback = "http".equalsIgnoreCase(parsed.getScheme()) && parsed.getHost() != null
                 && (parsed.getHost().equals("localhost") || parsed.getHost().equals("127.0.0.1") || parsed.getHost().equals("[::1]"));
-        if (!"https".equalsIgnoreCase(parsed.getScheme()) && !loopback) {
+        if (!"https".equalsIgnoreCase(parsed.getScheme()) && !loopback || parsed.getHost() == null) {
             throw new IllegalArgumentException("Credentials file " + file + " has a " + field + " that is not https: " + uri
                     + "; its secrets would be sent in clear text");
         }
@@ -329,11 +354,14 @@ abstract class GcsCredentials {
 
         /** How long a failed fetch is the answer for every request, before one fetches again. */
         static final Duration FAILURE_KEPT = Duration.ofSeconds(1);
+        /** A held token is not used when it expires within this, as Google's libraries' expiration margin. */
+        static final Duration EXPIRY_MARGIN = Duration.ofMinutes(3);
 
         private final HttpClient http;
         private final Clock clock;
         private String accessToken; // guarded by this
         private Instant refreshAt = Instant.MIN; // guarded by this
+        private Instant expiresAt = Instant.MIN; // guarded by this: when the held token expires
         private CompletableFuture<String> fetching; // guarded by this: the fetch in flight
         private IOException failed; // guarded by this: the last fetch's failure
         private Instant failedUntil = Instant.MIN; // guarded by this
@@ -372,7 +400,11 @@ abstract class GcsCredentials {
             if (fetched.isEmpty()) {
                 throw new TokenException("The token response of " + this + " has no access_token");
             }
-            return new Issued(fetched, Duration.ofSeconds(Math.max(0, response.path("expires_in").asLong(0))));
+            long expiresIn = response.path("expires_in").asLong(0);
+            if (expiresIn <= 0) { // as Google's libraries: without it the token would be fetched on every request
+                throw new TokenException("The token response of " + this + " has no positive expires_in");
+            }
+            return new Issued(fetched, Duration.ofSeconds(expiresIn));
         }
 
         @Override
@@ -425,6 +457,7 @@ abstract class GcsCredentials {
                 synchronized (this) {
                     accessToken = fetched;
                     refreshAt = refresh;
+                    expiresAt = asked.plus(issued.expiresIn());
                     failed = null;
                     fetching = null;
                 }
@@ -437,6 +470,11 @@ abstract class GcsCredentials {
                 }
                 TokenException failure = e instanceof TokenException token ? token
                         : new TokenException(TOKEN_FAILED + this + " failed: " + e, e);
+                String held = held();
+                if (held != null) { // the held token is still good: used, and the fetch tried again shortly
+                    outcome.complete(held);
+                    return held;
+                }
                 end(outcome, failure, true);
                 throw failure; // the same failure the waiting requests get
             } finally {
@@ -494,6 +532,20 @@ abstract class GcsCredentials {
         }
 
         /**
+         * After a fetch failed: the held token if it is still good for longer than {@link #EXPIRY_MARGIN}, as Google's
+         * libraries use a stale token while it can be, with the next fetch {@link #FAILURE_KEPT} away; otherwise null.
+         */
+        private synchronized String held() {
+            Instant now = clock.instant();
+            fetching = null;
+            if (accessToken == null || !now.isBefore(expiresAt.minus(EXPIRY_MARGIN))) {
+                return null;
+            }
+            refreshAt = now.plus(FAILURE_KEPT);
+            return accessToken;
+        }
+
+        /**
          * How long a token with this lifetime is used: until five minutes before it expires, or until half its
          * lifetime is over if that comes first, so a token with little time left is not fetched on every call.
          */
@@ -524,8 +576,9 @@ abstract class GcsCredentials {
                 int status = response.statusCode();
                 if (status != 200) {
                     // the body of an OAuth error names the problem (invalid_grant, …) and holds no secret
+                    String body = new String(response.body(), StandardCharsets.UTF_8);
                     String message = TOKEN_FAILED + this + " failed: HTTP " + status + " "
-                            + new String(response.body(), StandardCharsets.UTF_8);
+                            + (body.length() > MAX_DETAIL ? body.substring(0, MAX_DETAIL) + "…" : body);
                     throw GcsClient.retryable(status) ? new TokenException(message) : new RefusedException(message, status);
                 }
                 return JSON.readTree(response.body());
@@ -556,13 +609,19 @@ abstract class GcsCredentials {
         private final PrivateKey key;
         private final String keyId;
         private final String tokenUri;
+        private final String scope;
 
         ServiceAccount(String email, PrivateKey key, String keyId, String tokenUri, HttpClient http, Clock clock) {
+            this(email, key, keyId, tokenUri, SCOPE, http, clock);
+        }
+
+        ServiceAccount(String email, PrivateKey key, String keyId, String tokenUri, String scope, HttpClient http, Clock clock) {
             super(http, clock);
             this.email = email;
             this.key = key;
             this.keyId = keyId;
             this.tokenUri = tokenUri;
+            this.scope = scope;
         }
 
         @Override
@@ -576,7 +635,7 @@ abstract class GcsCredentials {
             }
             Map<String, Object> claims = new LinkedHashMap<>();
             claims.put("iss", email);
-            claims.put("scope", SCOPE);
+            claims.put("scope", scope);
             claims.put("aud", tokenUri);
             claims.put("iat", now);
             claims.put("exp", now + 3600);
@@ -757,7 +816,10 @@ abstract class GcsCredentials {
             }
             try {
                 Duration lifetime = Duration.between(asked, Instant.parse(expires));
-                return new Issued(fetched, lifetime.isNegative() ? Duration.ZERO : lifetime);
+                if (lifetime.isNegative() || lifetime.isZero()) {
+                    throw new TokenException("The token of " + this + " had expired when it was issued (" + expires + ")");
+                }
+                return new Issued(fetched, lifetime);
             } catch (DateTimeParseException e) {
                 throw new TokenException("The generateAccessToken response of " + this + " has an expireTime that is"
                         + " not RFC 3339: " + expires, e);

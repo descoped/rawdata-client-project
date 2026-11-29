@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Authenticator;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -28,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -159,8 +161,9 @@ class S3HttpTest {
     @Test
     void aRefusedPutIsTheServersAnswer() {
         try (S3Client s3 = client()) {
+            RequestBody body = RequestBody.fromBytes(new byte[1024]);
             S3Exception refused = assertThrows(S3Exception.class, () -> s3.putObject(put -> put.bucket(S3Mock.BUCKET)
-                    .key("taken").ifNoneMatch("*"), RequestBody.fromBytes(new byte[1024])));
+                    .key("taken").ifNoneMatch("*"), body));
             assertEquals(412, refused.statusCode());
         }
     }
@@ -248,12 +251,11 @@ class S3HttpTest {
                 S3RawdataClientInitializer.httpSettings(Map.of("s3.http.version", "http-2", "s3.http.connections", "2")));
         assertEquals(new S3Http.Settings(HttpClient.Version.HTTP_1_1, 64),
                 S3RawdataClientInitializer.httpSettings(Map.of("s3.http.connections", "64")));
-        assertThrows(IllegalArgumentException.class,
-                () -> S3RawdataClientInitializer.httpSettings(Map.of("s3.http.connections", "65")));
-        assertThrows(IllegalArgumentException.class,
-                () -> S3RawdataClientInitializer.httpSettings(Map.of("s3.http.connections", "0")));
-        assertThrows(IllegalArgumentException.class,
-                () -> S3RawdataClientInitializer.httpSettings(Map.of("s3.http.version", "http-4")));
+        for (Map<String, String> invalid : List.of(Map.of("s3.http.connections", "65"),
+                Map.of("s3.http.connections", "0"), Map.of("s3.http.version", "http-4"))) {
+            assertThrows(IllegalArgumentException.class, () -> S3RawdataClientInitializer.httpSettings(invalid),
+                    invalid.toString());
+        }
     }
 
     /**
@@ -262,8 +264,9 @@ class S3HttpTest {
      */
     @Test
     void http2NeedsAFixedJava17() {
+        Runtime.Version flawed = Runtime.Version.parse("17.0.16");
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> S3Http.Version.HTTP_2.jdk("s3.http.version", Runtime.Version.parse("17.0.16")));
+                () -> S3Http.Version.HTTP_2.jdk("s3.http.version", flawed));
         assertTrue(refused.getMessage().contains("17.0.17"), refused.getMessage());
         assertEquals(HttpClient.Version.HTTP_2, S3Http.Version.HTTP_2.jdk("k", Runtime.Version.parse("17.0.17")));
         assertEquals(HttpClient.Version.HTTP_2, S3Http.Version.HTTP_2.jdk("k", Runtime.Version.parse("21")));
@@ -271,7 +274,41 @@ class S3HttpTest {
     }
 
     /**
-     * The provider's clients go through the proxy the JVM is configured with, as the SDK's client did.
+     * The clients answer a proxy's request for credentials through the JVM's default authenticator, as the SDK's
+     * client did.
+     */
+    @Test
+    void theJvmsAuthenticatorIsUsed() {
+        Authenticator before = Authenticator.getDefault();
+        Authenticator proxyCredentials = new Authenticator() {
+        };
+        Authenticator.setDefault(proxyCredentials);
+        try (S3Http http = S3Http.of(HttpClient.Version.HTTP_1_1, 2, Duration.ofSeconds(5))) {
+            assertEquals(Optional.of(proxyCredentials), http.client(0).authenticator());
+            assertEquals(Optional.of(proxyCredentials), http.client(1).authenticator());
+        } finally {
+            Authenticator.setDefault(before);
+        }
+    }
+
+    /**
+     * A body without a length is refused before anything is sent: the JDK would send it chunked, which S3 refuses.
+     */
+    @Test
+    void aBodyWithoutALengthIsRefused() {
+        try (S3Http http = S3Http.of(HttpClient.Version.HTTP_1_1, 1, Duration.ofSeconds(5))) {
+            HttpExecuteRequest request = HttpExecuteRequest.builder()
+                    .request(SdkHttpRequest.builder().uri(URI.create(endpoint() + "/k")).method(SdkHttpMethod.PUT).build())
+                    .contentStreamProvider(ContentStreamProvider.fromByteArray(new byte[1]))
+                    .build();
+            assertThrows(IllegalArgumentException.class, () -> http.prepareRequest(request));
+            assertNull(seen.get("method"));
+        }
+    }
+
+    /**
+     * The provider's clients go through the proxy the JVM is configured with, as the SDK's client did; the JDK's
+     * client takes it from the default proxy selector by itself.
      */
     @Test
     void theJvmsProxyIsUsed() {

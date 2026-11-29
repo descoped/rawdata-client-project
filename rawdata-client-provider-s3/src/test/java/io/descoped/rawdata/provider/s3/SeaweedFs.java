@@ -19,7 +19,6 @@ import java.security.KeyStore;
 import java.security.cert.Certificate;
 import java.time.Duration;
 import java.util.Base64;
-import java.util.concurrent.TimeUnit;
 
 /**
  * SeaweedFS's S3 API in Docker, over TLS, where it speaks HTTP/2: an S3-compatible store for the HTTP/2 path, which
@@ -54,7 +53,8 @@ final class SeaweedFs {
                     .withCommand("server", "-s3", "-s3.port=" + PORT, "-s3.cert.file=/tls/cert.pem",
                             "-s3.key.file=/tls/key.pem")
                     .withExposedPorts(PORT)
-                    .waitingFor(Wait.forLogMessage(".*Start Seaweed S3 API Server.*", 1)
+                    // the S3 API answers once its filer has joined, a moment after it starts
+                    .waitingFor(Wait.forLogMessage(".*noticed .filer.*", 1)
                             .withStartupTimeout(Duration.ofMinutes(2)));
         } catch (IOException | GeneralSecurityException e) {
             throw new IllegalStateException("Making the test certificate failed", e);
@@ -101,27 +101,11 @@ final class SeaweedFs {
     }
 
     /**
-     * The filer behind the S3 API joins a moment after the API starts, so the bucket is created once it answers.
+     * Creates the bucket; the container is ready once the filer behind the S3 API has joined it.
      */
     private static void createBucket() {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         try (S3Client s3 = client(HttpClient.Version.HTTP_2, 1)) {
-            while (true) {
-                try {
-                    s3.createBucket(create -> create.bucket(BUCKET));
-                    return;
-                } catch (RuntimeException e) {
-                    if (System.nanoTime() > deadline) {
-                        throw e;
-                    }
-                    try {
-                        TimeUnit.MILLISECONDS.sleep(500);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        throw e;
-                    }
-                }
-            }
+            s3.createBucket(create -> create.bucket(BUCKET));
         }
     }
 

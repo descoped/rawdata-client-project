@@ -16,7 +16,7 @@ import java.io.InterruptedIOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.net.ProxySelector;
+import java.net.Authenticator;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -40,11 +40,13 @@ import java.util.function.Supplier;
  * ends up on HTTP/1.1; an S3-compatible store may speak HTTP/2. The JDK's client keeps one connection per host for
  * HTTP/2 and HTTP/3, so several clients, used in turn ({@code s3.http.connections}), give several connections; for
  * HTTP/1.1 it opens a connection per concurrent request from its own pool, so one client is enough. The clients
- * follow the JVM's proxy settings ({@link ProxySelector#getDefault()}).
+ * follow the JVM's proxy settings, as the JDK's client does by itself, and answer a proxy's request for credentials
+ * through the JVM's default {@link Authenticator}, as {@code HttpURLConnection} does.
  * <p>
  * A request's body is sent with its length, as S3 refuses a put without one. {@code Expect: 100-continue}, which
  * the SDK asks for on puts, is asked for through the JDK's builder, so a refused put (a taken segment number, 412)
- * is answered before its body is sent; the JDK sets {@code Content-Length}, {@code Expect}, {@code Host} and
+ * is answered before its body is sent. The JDK's client waits for the {@code 100} with no fallback, so a store or
+ * proxy that ignores {@code Expect} holds a put until its attempt timeout; AWS S3 answers it. The JDK sets {@code Content-Length}, {@code Expect}, {@code Host} and
  * {@code Connection} itself and refuses them as headers. {@link ExecutableHttpRequest#abort()}, which the SDK calls
  * when an attempt times out, cancels the exchange and closes the response body, so a stalled attempt ends.
  */
@@ -90,7 +92,7 @@ final class S3Http implements SdkHttpClient {
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("Configuration '" + key + "' is " + name().toLowerCase(Locale.ROOT)
                         .replace('_', '-') + ", which needs a Java runtime whose HTTP client has it (Java 26 or later);"
-                        + " this is Java " + Runtime.version().feature(), e);
+                        + " this is Java " + runtime.feature(), e);
             }
         }
     }
@@ -118,15 +120,16 @@ final class S3Http implements SdkHttpClient {
      *
      * @param version         the HTTP version the clients prefer; the server may answer with a lower one
      * @param connections     how many clients, at least 1
-     * @param responseTimeout how long a request may wait for its response's headers, once its body is sent
+     * @param responseTimeout how long a request may take, from its start (sending its body included) until its
+     *                        response's headers
      */
     static S3Http of(HttpClient.Version version, int connections, Duration responseTimeout) {
+        // the JDK's client takes the JVM's proxy settings from the default proxy selector by itself; a proxy's
+        // credentials only from an authenticator it is given, where HttpURLConnection asks the default one itself
         HttpClient.Builder builder = HttpClient.newBuilder().version(version).connectTimeout(CONNECT_TIMEOUT);
-        // the JVM's proxy settings (http.proxyHost, https.proxyHost, http.nonProxyHosts), which the JDK's client
-        // follows only when given the selector, as HttpURLConnection does by itself
-        ProxySelector proxies = ProxySelector.getDefault();
-        if (proxies != null) {
-            builder.proxy(proxies);
+        Authenticator authenticator = Authenticator.getDefault();
+        if (authenticator != null) {
+            builder.authenticator(authenticator);
         }
         return of(builder, connections, responseTimeout);
     }
@@ -145,18 +148,21 @@ final class S3Http implements SdkHttpClient {
     /**
      * A builder the SDK builds the client from, so the S3 client owns it and closes it with itself.
      */
-    static SdkHttpClient.Builder<?> builder(HttpClient.Version version, int connections, Duration responseTimeout) {
+    static Builder builder(HttpClient.Version version, int connections, Duration responseTimeout) {
         return new Builder(() -> of(version, connections, responseTimeout));
     }
 
     /**
      * A builder of a client made elsewhere (the tests' own), which the S3 client then owns.
      */
-    static SdkHttpClient.Builder<?> builder(S3Http http) {
+    static Builder builder(S3Http http) {
         return new Builder(() -> http);
     }
 
-    private static final class Builder implements SdkHttpClient.Builder<Builder> {
+    /**
+     * Builds the client when the SDK builds the S3 client.
+     */
+    static final class Builder implements SdkHttpClient.Builder<Builder> {
         private final Supplier<S3Http> http;
 
         private Builder(Supplier<S3Http> http) {
@@ -171,6 +177,13 @@ final class S3Http implements SdkHttpClient {
 
     int size() {
         return clients.size();
+    }
+
+    /**
+     * One of the clients, for the tests.
+     */
+    HttpClient client(int index) {
+        return clients.get(index);
     }
 
     @Override
@@ -202,11 +215,11 @@ final class S3Http implements SdkHttpClient {
         if (content.isEmpty()) {
             body = HttpRequest.BodyPublishers.noBody();
         } else {
-            HttpRequest.BodyPublisher stream = HttpRequest.BodyPublishers.ofInputStream(content.get()::newStream);
-            Optional<String> length = sdk.firstMatchingHeader("Content-Length");
-            body = length.isPresent()
-                    ? HttpRequest.BodyPublishers.fromPublisher(stream, Long.parseLong(length.get().trim()))
-                    : stream;
+            // S3 refuses a put without a length, and the JDK would send a body of unknown length chunked
+            String length = sdk.firstMatchingHeader("Content-Length").orElseThrow(() -> new IllegalArgumentException(
+                    "A request body without Content-Length: " + sdk.method() + " " + sdk.getUri()));
+            body = HttpRequest.BodyPublishers.fromPublisher(
+                    HttpRequest.BodyPublishers.ofInputStream(content.get()::newStream), Long.parseLong(length.trim()));
         }
         return builder.method(sdk.method().name(), body).build();
     }

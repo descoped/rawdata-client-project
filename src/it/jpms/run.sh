@@ -6,7 +6,8 @@
 #   modules     everything on the module path
 #   class path  everything on the class path
 #
-# Also checks the module declarations with jdeps. Needs Docker; CI runs it after the build.
+# Also checks the module declarations with jdeps, and that the s3 provider's runtime dependencies give the AWS SDK's
+# credential providers an HTTP client (StsCheck). Needs Docker; CI runs it after the build.
 # Usage: src/it/jpms/run.sh   (from anywhere; builds the reactor without tests first)
 set -euo pipefail
 
@@ -86,5 +87,9 @@ java "${STORES[@]}" --module-path "$WORK/app:$MODULES" --module io.descoped.rawd
 
 echo "== class path"
 java "${STORES[@]}" --class-path "$WORK/app:$MODULES" io.descoped.rawdata.smoke.Smoke classpath
+
+echo "== s3 credential providers"
+javac --release 17 -d "$WORK/sts" --class-path "$MODULES" src/it/jpms/credentials/StsCheck.java
+java --class-path "$WORK/sts:$MODULES" StsCheck
 
 echo "== JPMS smoke test passed"

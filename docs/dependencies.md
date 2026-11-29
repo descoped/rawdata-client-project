@@ -40,8 +40,9 @@ not the newer. So:
 The SDK brings an HTTP client of its own choosing: Apache by default, Netty for async. `s3` gives the SDK its own
 client on the JDK's `java.net.http` (`S3Http`) and excludes `apache-client`, `apache5-client` and `netty-nio-client`;
 the enforcer execution `aws-http-clients` bans them, the CRT, Netty and Apache HttpComponents, so an SDK update cannot
-bring them back unnoticed. The SDK's `url-connection-client` is a test dependency only, for the test fixtures' own
-clients.
+bring them back unnoticed. The SDK's `url-connection-client` stays at run time for the SDK's own credential providers
+(web identity and assume-role through STS, SSO), which find an HTTP client by the service loader; the JPMS smoke
+test checks that they find one.
 
 To see what a module resolves: `./mvnw dependency:tree -pl <module>`.
 

@@ -10,7 +10,7 @@ region handling.
 | Maven | `io.descoped.rawdata:rawdata-client-provider-s3`, version managed by `rawdata-client-bom` |
 | JPMS module | `io.descoped.rawdata.provider.s3` (exports nothing; found through the service loader) |
 | Provider name | `s3` (the value of `rawdata.client.provider`) |
-| Depends on | the Avro engine and the AWS SDK's `s3` on the JDK's `java.net.http`, and at run time `sts`, `sso` and `ssooidc` |
+| Depends on | the Avro engine and the AWS SDK's `s3` on the JDK's `java.net.http`, and at run time `sts`, `sso`, `ssooidc` and `url-connection-client` for the SDK's credential providers |
 
 ## Quick start
 
@@ -167,8 +167,11 @@ harmless. A remove is a `DeleteObject`.
 ### The HTTP client: JDK only
 
 The provider gives the SDK an HTTP client of its own, `S3Http`, on the JDK's `java.net.http.HttpClient`, the client
-gcs uses. None of the SDK's HTTP clients is on the class path: Apache, Apache 5, Netty and the CRT are excluded from
-the dependencies and banned by the Maven Enforcer, so they never reach your application through this module.
+gcs uses, for every request it makes. The SDK's own credential providers (web identity and assume-role through STS,
+SSO) build their clients themselves and find an HTTP client by the service loader: for them the module brings the
+SDK's `url-connection-client` at run time, on the JDK's `HttpURLConnection`. The SDK's other HTTP clients (Apache,
+Apache 5, Netty and the CRT) are excluded from the dependencies and banned by the Maven Enforcer, so they never reach
+your application through this module.
 
 **HTTP versions.** `s3.http.version` chooses `http-1-1` (the default), `http-2`, or `http-3` on a Java 26 or later
 runtime, with the same values and checks as `gcs.http.version`. The client asks for that version and the store
@@ -186,14 +189,18 @@ number is answered.
 the JDK keeps one connection per host and client, and each client adds one.
 
 **Proxies.** The clients follow the JVM's proxy settings (`https.proxyHost`, `https.proxyPort`, `http.proxyHost`,
-`http.nonProxyHosts` and the rest, through `ProxySelector.getDefault()`), as the SDK's `HttpURLConnection` client did.
+`http.nonProxyHosts` and the rest), which the JDK's client takes from `ProxySelector.getDefault()` by itself, and
+answer a proxy's request for credentials through the JVM's default `Authenticator`, as `HttpURLConnection` does.
 
-**Requests.** A body is sent with its length, never chunked by HTTP, as S3 refuses a put without one; the SDK's own
-`aws-chunked` encoding of a body with its checksum is sent as it is. `Expect: 100-continue`, which the SDK asks for on
-puts, is honoured, so a put refused for a taken segment number (412) is answered before its body is sent.
+**Requests.** A body is sent with its length, never chunked by HTTP, as S3 refuses a put without one; a body without
+a length is refused before it is sent. The SDK's own `aws-chunked` encoding of a body with its checksum is sent as it
+is. `Expect: 100-continue`, which the SDK asks for on puts, is honoured, so a put refused for a taken segment number
+(412) is answered before its body is sent. The JDK's client waits for the `100` with no fallback, where
+`HttpURLConnection` sends the body after a few seconds: a store or proxy that ignores `Expect` would hold every put
+until its attempt timeout, which counts as throttling. AWS S3, S3Mock and SeaweedFS answer it.
 
-**Timeouts and retries.** A connection must open within 10 s. A request must have its response's headers within a
-minute more than the largest segment's attempt timeout (see [throttling feedback](#throttling-feedback)). The JDK's
+**Timeouts and retries.** A connection must open within 10 s. A request must have its response's headers, counted
+from its start and so sending its body included, within a minute more than the largest segment's attempt timeout (see [throttling feedback](#throttling-feedback)). The JDK's
 client has no read timeout, but every read takes its whole body inside the SDK's call, so the SDK's attempt timeout
 aborts a body that stalls: an attempt may take 60 s, and a segment put as long as its bytes need at 1 MiB/s (64 s for
 a 64 MiB window, 1024 s for 1 GiB), and a timed-out segment put is reported as throttling. The SDK's standard retry
@@ -451,7 +458,7 @@ packages); the JPMS smoke test (`src/it/jpms/run.sh`) covers the module path aga
 | `S3ContractTest` | the provider contract (`RawdataClientContractTest`, through `AvroClientContractTest`) against [S3Mock](https://github.com/adobe/S3Mock) (`adobe/s3mock`) in Docker |
 | `S3StoreContractTest` | the Avro store contract (`AvroStoreContractTest`) for `S3AvroStore` on the provider's own S3 client, including a missing bucket |
 | `S3Http2StoreContractTest` | the same store contract over HTTP/2 on two connections, against [SeaweedFS](https://github.com/seaweedfs/seaweedfs) (`chrislusf/seaweedfs`) over TLS with a certificate made for the run, and that it answers in HTTP/2 |
-| `S3HttpTest` | `S3Http` against a local server (`jdk.httpserver`): a put's body and length, responses and their headers, a 412, a stalled response and a stalled body ended by the attempt timeout, abort, the JVM's proxy, and the `s3.http.*` settings with the runtimes they need |
+| `S3HttpTest` | `S3Http` against a local server (`jdk.httpserver`): a put's body and length, a body without one refused, responses and their headers, a 412, a stalled response and a stalled body ended by the attempt timeout, abort, the JVM's proxy and authenticator, and the `s3.http.*` settings with the runtimes they need |
 | `S3ProviderTest` | the object layout and content types, `AES256` on every put, configuration checks, every credential kind |
 | `S3AvroStoreTest` | failures as `IOException` (`NoSuchBucket`, unreachable endpoint), the KMS key on the put, 409 retries (a stub, as S3Mock never answers 409), ETag pinning, the size and CRC32C check before a download, throttling reports |
 | `S3LiveContractTest` | the same contract against real S3, only on request |

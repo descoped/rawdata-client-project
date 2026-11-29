@@ -117,6 +117,21 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- The HTTP client of the SDK's own credential providers (web identity and assume-role through STS, SSO), which
+             find it by the service loader; the provider's requests go through its own client (S3Http). The test
+             fixtures use it too. -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>url-connection-client</artifactId>
+            <version>${aws-sdk.version}</version>
+            <scope>runtime</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-api</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <!-- The default credentials chain loads these when it finds web identity (EKS IRSA, OIDC) or SSO settings. -->
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
@@ -201,13 +216,6 @@
             <groupId>io.descoped.rawdata</groupId>
             <artifactId>rawdata-client-tck</artifactId>
             <version>${project.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <!-- The test fixtures' own S3 clients, which set up and check buckets apart from the client under test. -->
-        <dependency>
-            <groupId>software.amazon.awssdk</groupId>
-            <artifactId>url-connection-client</artifactId>
-            <version>${aws-sdk.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>

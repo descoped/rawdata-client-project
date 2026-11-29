@@ -18,10 +18,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * call: an attempt that hit its configured timeout ({@code ConfiguredTimeout}) counts too, as a request timeout does
  * in gcs; an I/O failure does not, in either. The socket timeout is longer than any segment's attempt timeout
  * ({@link S3AvroStore#socketTimeout}), so a stalled attempt always ends as {@code ConfiguredTimeout}. Only segment puts count (the store sends them, and only them, with
- * {@code If-None-Match: *}, and only they carry this publisher): a read or a metadata write says nothing about the
+ * {@code If-None-Match: *}, and only they carry {@link #timeouts()}): a read or a metadata write says nothing about the
  * bucket's upload capacity.
  */
-final class S3Throttling implements ExecutionInterceptor, MetricPublisher {
+final class S3Throttling implements ExecutionInterceptor {
 
     /** The error type the SDK gives an attempt that hit its configured timeout. */
     static final String CONFIGURED_TIMEOUT = "ConfiguredTimeout";
@@ -30,6 +30,17 @@ final class S3Throttling implements ExecutionInterceptor, MetricPublisher {
     private static final int SERVICE_UNAVAILABLE = 503;
 
     private final AtomicReference<Runnable> listener = new AtomicReference<>(() -> { });
+    private final MetricPublisher timeouts = new MetricPublisher() {
+        @Override
+        public void publish(MetricCollection call) {
+            reportTimeouts(call);
+        }
+
+        @Override
+        public void close() {
+            // nothing is held
+        }
+    };
 
     void onThrottled(Runnable listener) {
         this.listener.set(listener);
@@ -44,22 +55,24 @@ final class S3Throttling implements ExecutionInterceptor, MetricPublisher {
     }
 
     /**
-     * The metrics of one segment put: each attempt that timed out is reported. The SDK calls this once per put, when
-     * it ends, on the calling thread, whether it succeeded or failed; so a timed-out attempt is reported when its put
-     * ends, not when it timed out, as in gcs. That makes no difference to the engine's limiter.
+     * The metric publisher of segment puts, which reports each attempt that timed out. It holds nothing, so it needs
+     * no closing.
      */
-    @Override
-    public void publish(MetricCollection call) {
+    MetricPublisher timeouts() {
+        return timeouts;
+    }
+
+    /**
+     * The metrics of one segment put: each attempt that timed out is reported. The SDK publishes them once per put,
+     * when it ends, on the calling thread, whether it succeeded or failed; so a timed-out attempt is reported when its
+     * put ends, not when it timed out, as in gcs. That makes no difference to the engine's limiter.
+     */
+    private void reportTimeouts(MetricCollection call) {
         call.children().forEach(attempt -> attempt.metricValues(CoreMetric.ERROR_TYPE).forEach(type -> {
             if (CONFIGURED_TIMEOUT.equals(type)) {
                 listener.get().run();
             }
         }));
-    }
-
-    @Override
-    public void close() {
-        // nothing is held
     }
 
     private static boolean isSegmentUpload(SdkRequest request) {

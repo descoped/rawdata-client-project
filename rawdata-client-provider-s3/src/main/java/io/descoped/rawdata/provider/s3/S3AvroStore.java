@@ -139,7 +139,7 @@ final class S3AvroStore implements AvroStore {
                                 .overrideConfiguration(o -> {
                                     o.apiCallAttemptTimeout(attemptTimeout(content.length));
                                     if (throttling != null) {
-                                        o.addMetricPublisher(throttling); // each attempt that timed out is reported
+                                        o.addMetricPublisher(throttling.timeouts()); // each attempt that timed out is reported
                                     }
                                 }).build(),
                         // the engine's own array, read on each attempt and never copied: the engine reads each window into

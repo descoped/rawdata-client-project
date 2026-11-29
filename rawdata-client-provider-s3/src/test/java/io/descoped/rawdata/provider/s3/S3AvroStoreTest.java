@@ -380,7 +380,7 @@ class S3AvroStoreTest {
                     .apiCallAttemptTimeout(Duration.ofMillis(200))));
             assertEquals(0, throttled.get(), "a read is not reported");
             s3.putObject(put -> put.bucket("b").key("s").ifNoneMatch("*").overrideConfiguration(o -> o
-                    .apiCallAttemptTimeout(Duration.ofMillis(200)).addMetricPublisher(throttling)),
+                    .apiCallAttemptTimeout(Duration.ofMillis(200)).addMetricPublisher(throttling.timeouts())),
                     RequestBody.fromBytes(new byte[]{1}));
         }
         assertEquals(6, calls.get());
@@ -396,10 +396,11 @@ class S3AvroStoreTest {
         AtomicInteger throttled = new AtomicInteger();
         S3Throttling throttling = new S3Throttling();
         throttling.onThrottled(throttled::incrementAndGet);
+        RequestBody body = RequestBody.fromBytes(new byte[]{1});
         try (S3Client s3 = hangingS3(calls, call -> true, 2, throttling)) {
             assertThrows(SdkClientException.class, () -> s3.putObject(put -> put.bucket("b").key("s").ifNoneMatch("*")
-                    .overrideConfiguration(o -> o.apiCallAttemptTimeout(Duration.ofMillis(200)).addMetricPublisher(throttling)),
-                    RequestBody.fromBytes(new byte[]{1})));
+                    .overrideConfiguration(o -> o.apiCallAttemptTimeout(Duration.ofMillis(200)).addMetricPublisher(throttling.timeouts())),
+                    body));
         }
         assertEquals(2, calls.get());
         assertEquals(2, throttled.get(), "both attempts of the failed put");

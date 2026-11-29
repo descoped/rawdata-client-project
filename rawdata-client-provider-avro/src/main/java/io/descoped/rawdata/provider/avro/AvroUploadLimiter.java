@@ -3,6 +3,8 @@ package io.descoped.rawdata.provider.avro;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /**
@@ -27,11 +29,13 @@ final class AvroUploadLimiter {
 
     private final int cap;
     private final LongSupplier nanoTime;
-    private int limit; // guarded by this
-    private int running; // guarded by this
-    private int roundSuccesses; // guarded by this: successful uploads at the limit since the limit last changed
-    private long lastDecrease; // guarded by this
-    private boolean decreased; // guarded by this
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition free = lock.newCondition(); // signalled when an upload ends
+    private int limit; // guarded by lock
+    private int running; // guarded by lock
+    private int roundSuccesses; // guarded by lock: successful uploads at the limit since the limit last changed
+    private long lastDecrease; // guarded by lock
+    private boolean decreased; // guarded by lock
 
     AvroUploadLimiter(int cap) {
         this(cap, System::nanoTime);
@@ -52,10 +56,19 @@ final class AvroUploadLimiter {
      * @return true if it took the last free place: it runs at the limit, and its success counts toward a round
      * @throws InterruptedException if interrupted while waiting
      */
-    synchronized boolean acquire() throws InterruptedException {
-        while (running >= limit) {
-            wait();
+    boolean acquire() throws InterruptedException {
+        lock.lock();
+        try {
+            while (running >= limit) {
+                free.await();
+            }
+            return start();
+        } finally {
+            lock.unlock();
         }
+    }
+
+    private boolean start() {
         running++;
         return running == limit;
     }
@@ -66,13 +79,18 @@ final class AvroUploadLimiter {
      * @param succeeded true if it succeeded
      * @param atLimit   what {@link #acquire()} returned for it
      */
-    synchronized void release(boolean succeeded, boolean atLimit) {
-        running--;
-        if (succeeded && atLimit && limit < cap && ++roundSuccesses >= limit) {
-            limit++;
-            roundSuccesses = 0;
+    void release(boolean succeeded, boolean atLimit) {
+        lock.lock();
+        try {
+            running--;
+            if (succeeded && atLimit && limit < cap && ++roundSuccesses >= limit) {
+                limit++;
+                roundSuccesses = 0;
+            }
+            free.signalAll();
+        } finally {
+            lock.unlock();
         }
-        notifyAll();
     }
 
     /**
@@ -81,20 +99,16 @@ final class AvroUploadLimiter {
      *
      * @return true if it took the last free place
      */
-    synchronized boolean acquireUninterruptibly() {
-        boolean interrupted = false;
-        while (running >= limit) {
-            try {
-                wait();
-            } catch (InterruptedException e) {
-                interrupted = true;
+    boolean acquireUninterruptibly() {
+        lock.lock();
+        try {
+            while (running >= limit) {
+                free.awaitUninterruptibly(); // keeps the thread's interrupt flag
             }
+            return start();
+        } finally {
+            lock.unlock();
         }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
-        running++;
-        return running == limit;
     }
 
     /**
@@ -141,18 +155,28 @@ final class AvroUploadLimiter {
     /**
      * An upload was throttled or timed out: halves the limit, at most once a second.
      */
-    synchronized void throttled() {
-        long now = nanoTime.getAsLong();
-        if (decreased && now - lastDecrease < DECREASE_EVERY_NANOS) {
-            return;
+    void throttled() {
+        lock.lock();
+        try {
+            long now = nanoTime.getAsLong();
+            if (decreased && now - lastDecrease < DECREASE_EVERY_NANOS) {
+                return;
+            }
+            decreased = true;
+            lastDecrease = now;
+            limit = Math.max(1, limit / 2);
+            roundSuccesses = 0;
+        } finally {
+            lock.unlock();
         }
-        decreased = true;
-        lastDecrease = now;
-        limit = Math.max(1, limit / 2);
-        roundSuccesses = 0;
     }
 
-    synchronized int limit() {
-        return limit;
+    int limit() {
+        lock.lock();
+        try {
+            return limit;
+        } finally {
+            lock.unlock();
+        }
     }
 }

@@ -200,8 +200,8 @@ final class AwsSso implements S3Credentials.Source {
         for (int attempt = 1; ; attempt++) {
             try {
                 JsonNode read = JSON.readTree(Files.readAllBytes(file));
-                if (read instanceof ObjectNode) {
-                    return (ObjectNode) read;
+                if (read instanceof ObjectNode object) {
+                    return object;
                 }
             } catch (NoSuchFileException e) {
                 throw new S3Credentials.RefusedException("Profile '" + profile + "' has no SSO token in " + file + "; " + login());
@@ -277,7 +277,9 @@ final class AwsSso implements S3Credentials.Source {
             cached.put(REFRESH_TOKEN, newRefreshToken);
         }
         try {
-            if (Files.exists(file)) { // not after aws sso logout removed it: a logout stays a logout
+            // not after aws sso logout removed it: best effort, a logout between this check and the move is still
+            // undone (the SDKs write back without any check)
+            if (Files.exists(file)) {
                 write(file, cached);
             }
         } catch (IOException e) {

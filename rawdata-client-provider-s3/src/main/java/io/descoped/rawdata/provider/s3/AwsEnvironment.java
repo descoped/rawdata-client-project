@@ -1,5 +1,6 @@
 package io.descoped.rawdata.provider.s3;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Objects;
@@ -43,9 +44,14 @@ record AwsEnvironment(UnaryOperator<String> variables, UnaryOperator<String> pro
     static Path home(UnaryOperator<String> variables, UnaryOperator<String> properties) {
         String home = variables.apply("HOME");
         if (home != null && !home.isBlank()) {
-            return Path.of(home);
+            try {
+                return Path.of(home);
+            } catch (InvalidPathException e) {
+                // not a path on this platform: the next source
+            }
         }
-        if (properties.apply("os.name") != null && properties.apply("os.name").toLowerCase(Locale.ROOT).startsWith("windows")) {
+        String os = properties.apply("os.name");
+        if (os != null && os.toLowerCase(Locale.ROOT).startsWith("windows")) {
             String profile = variables.apply("USERPROFILE");
             if (profile != null && !profile.isBlank()) {
                 return Path.of(profile);

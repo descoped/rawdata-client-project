@@ -269,10 +269,11 @@ Once the token cannot be had (no login yet, expired and not refreshable, or refu
 the login to run, `aws sso login --sso-session <name>` or `aws sso login --profile <name>`. The portal and SSO-OIDC
 are called in `sso_region`, or at `AWS_ENDPOINT_URL_SSO` and `AWS_ENDPOINT_URL_SSO_OIDC`. SSO suits a developer's
 machine; on AWS, a role (container, instance, web identity) needs no login. The cache is found under the home folder as the AWS SDKs find it
-(`HOME`, then on Windows `USERPROFILE`, then the JVM's `user.home`), as are `~/.aws/config` and `~/.aws/credentials`.
-A cache file that is not JSON is refused with the login to run, and no message quotes a cache file or an answer,
-which may hold a token. After `aws sso logout`, role credentials already fetched are used until shortly before they
-expire, as in the SDKs: a logout does not end role sessions at AWS either.
+(`HOME`, then on Windows `USERPROFILE` or `HOMEDRIVE` with `HOMEPATH`, then the JVM's `user.home`), as are
+`~/.aws/config` and `~/.aws/credentials`. A cache file that is not JSON is refused with the login to run. No message
+quotes a cache file or a successful answer, which may hold a token; an error answer's text is cut at 300 characters.
+After `aws sso logout`, role credentials already fetched are used until shortly before they expire, as in the SDKs: a
+logout does not end role sessions at AWS either.
 
 Without `s3.region`, the region is `aws.region`, `AWS_REGION`, the profile's `region`, then the instance metadata's.
 It is found when the client is created, so a missing region fails `RawdataClient.create`.

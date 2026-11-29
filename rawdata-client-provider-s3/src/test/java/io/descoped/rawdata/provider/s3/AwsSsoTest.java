@@ -361,6 +361,8 @@ class AwsSsoTest {
         Map<String, String> windows = Map.of("os.name", "Windows 11", "user.home", "C:\\jvm");
         assertEquals(Path.of("/home/me"), AwsEnvironment.home(Map.of("HOME", "/home/me")::get, Map.of("user.home", "/jvm")::get));
         assertEquals(Path.of("/jvm"), AwsEnvironment.home(Map.<String, String>of()::get, Map.of("user.home", "/jvm")::get));
+        assertEquals(Path.of("/jvm"), AwsEnvironment.home(Map.of("HOME", "bad\u0000path")::get, Map.of("user.home", "/jvm")::get),
+                "a HOME that is no path falls back");
         assertEquals(Path.of("C:\\Users\\me"), AwsEnvironment.home(Map.of("USERPROFILE", "C:\\Users\\me")::get, windows::get));
         assertEquals(Path.of("D:\\me"), AwsEnvironment.home(Map.of("HOMEDRIVE", "D:", "HOMEPATH", "\\me")::get, windows::get));
         assertEquals(Path.of("C:\\jvm"), AwsEnvironment.home(Map.<String, String>of()::get, windows::get));

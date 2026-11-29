@@ -749,7 +749,8 @@ abstract class S3Credentials implements AutoCloseable {
          */
         static IOException failure(String what, S3Http.Response response) {
             S3Xml.Error error = S3Xml.error(response.body());
-            String detail = error.message().length() > MAX_DETAIL ? error.message().substring(0, MAX_DETAIL) + "…" : error.message();
+            String detail = error.message().codePointCount(0, error.message().length()) > MAX_DETAIL
+                    ? error.message().substring(0, error.message().offsetByCodePoints(0, MAX_DETAIL)) + "…" : error.message();
             String message = what + " answered " + response.status() + (error.code().isEmpty() ? "" : " " + error.code())
                     + (detail.isEmpty() ? "" : ": " + detail);
             boolean throttled = response.status() == 429 || error.code().startsWith("Throttl");

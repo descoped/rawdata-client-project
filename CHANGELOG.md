@@ -5,6 +5,12 @@
 - Avro engine (concurrency review): an upload that fails tells the circuit breaker before it wakes a waiting `flush`
   or `close`, so the waiter sees the breaker as that failure left it: open after the third failure in a row, not
   still closed.
+- gcs (design review gcs-3): the HTTP version is configurable, `gcs.http.version` (`http-1-1`, `http-2`, `http-3`),
+  and so is how many HTTP clients, each with its own connection, the provider uses in turn, `gcs.http.connections`.
+  The default is now HTTP/1.1, which gives each concurrent upload a connection of its own: measured against GCS at
+  16 uploads at once, the JDK's single HTTP/2 connection, the default before, carried less than half of HTTP/1.1's
+  throughput. `http-2` defaults to 8 connections. `http-3` needs a Java 26 or later runtime and is refused on older
+  ones; the class files stay Java 17.
 - `gcs` has opt-in live tests against a real bucket (`-Drawdata.gcs.live=true`, never in CI): the contract, and a
   token fetched again on expiry and on a 401. Both pass against Google.
 - Two guarantees in every provider, checked by the TCK (`aReturnedPublishSurvivesACrashAndLastMessageHoldsItOnceAProducerExists`,

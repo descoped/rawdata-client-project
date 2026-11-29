@@ -47,6 +47,10 @@ final class LiveGcs {
         configuration.put("gcs.listing.min-interval-seconds", "0");
         configuration.put("local-temp-folder", bufferFolder());
         configuration.put("avro-file.max.seconds", "1");
+        String httpVersion = System.getProperty("rawdata.gcs.live.http-version");
+        if (httpVersion != null) {
+            configuration.put("gcs.http.version", httpVersion); // the transport to test, the provider's default if unset
+        }
         return configuration;
     }
 

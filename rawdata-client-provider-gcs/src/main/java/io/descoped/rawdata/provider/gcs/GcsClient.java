@@ -48,7 +48,7 @@ final class GcsClient {
     static final long DEFAULT_RETRY_MILLIS = TimeUnit.SECONDS.toMillis(60);
     private static final long FIRST_BACKOFF_MILLIS = 200;
     private static final long MAX_BACKOFF_MILLIS = 5_000;
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
+    static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofMinutes(5);
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -59,7 +59,7 @@ final class GcsClient {
         void sleep(long millis) throws InterruptedException;
     }
 
-    private final HttpClient http;
+    private final GcsHttp http;
     private final String endpoint;
     private final GcsCredentials credentials;
     private final Sleeper sleeper;
@@ -85,6 +85,14 @@ final class GcsClient {
     }
 
     GcsClient(HttpClient http, String endpoint, GcsCredentials credentials, Sleeper sleeper, long retryMillis) {
+        this(GcsHttp.of(http), endpoint, credentials, sleeper, retryMillis);
+    }
+
+    GcsClient(GcsHttp http, String endpoint, GcsCredentials credentials, long retryMillis) {
+        this(http, endpoint, credentials, TimeUnit.MILLISECONDS::sleep, retryMillis);
+    }
+
+    private GcsClient(GcsHttp http, String endpoint, GcsCredentials credentials, Sleeper sleeper, long retryMillis) {
         this.http = http;
         this.endpoint = endpoint.endsWith("/") ? endpoint.substring(0, endpoint.length() - 1) : endpoint;
         this.credentials = credentials;
@@ -348,7 +356,7 @@ final class GcsClient {
         HttpRequest.Builder builder = request.get().timeout(REQUEST_TIMEOUT);
         credentials.authorization().ifPresent(value -> builder.header("Authorization", value)); // a token request is retried like the call
         try {
-            return http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+            return http.next().send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw interrupted(e);

@@ -55,6 +55,44 @@ class GcsProviderTest {
     }
 
     /**
+     * Every HTTP version this Java runtime has carries the provider's calls, on one connection or several; HTTP/3 on
+     * a runtime without it (before Java 26) is refused naming the key, and the connections are checked.
+     */
+    @Test
+    void theHttpVersionAndConnectionsAreConfigurable() {
+        for (String[] variant : new String[][]{{"http-1-1", "1"}, {"HTTP_2", "3"}, {"http-2", null}}) {
+            Map<String, String> configuration = FakeGcs.configuration(prefix());
+            configuration.put("gcs.http.version", variant[0]);
+            if (variant[1] != null) {
+                configuration.put("gcs.http.connections", variant[1]);
+            }
+            try (RawdataClient client = RawdataClient.create(configuration)) {
+                String topic = "t-" + UUID.randomUUID();
+                try (RawdataProducer producer = client.producer(topic)) {
+                    producer.publish(message("a"), message("b"));
+                }
+                assertEquals("b", client.lastMessage(topic).position(), variant[0]);
+            }
+        }
+        Map<String, String> http3 = FakeGcs.configuration(prefix());
+        http3.put("gcs.http.version", "http-3");
+        if (Runtime.version().feature() < 26) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(http3));
+            assertTrue(refused.getMessage().contains("gcs.http.version") && refused.getMessage().contains("Java 26"),
+                    refused.getMessage());
+        } else {
+            RawdataClient.create(http3).close();
+        }
+        for (String[] wrong : new String[][]{{"gcs.http.version", "http-1-0"}, {"gcs.http.connections", "0"},
+                {"gcs.http.connections", "65"}}) {
+            Map<String, String> configuration = FakeGcs.configuration(prefix());
+            configuration.put(wrong[0], wrong[1]);
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(configuration));
+            assertTrue(refused.getMessage().contains(wrong[0]), refused.getMessage());
+        }
+    }
+
+    /**
      * The bucket is required, the credentials must be a known kind, a service account needs its key file, and the
      * prefix is a relative folder.
      */

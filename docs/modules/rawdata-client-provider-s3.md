@@ -401,6 +401,7 @@ packages); the JPMS smoke test (`src/it/jpms/run.sh`) covers the module path aga
 | `S3ProviderTest` | the object layout and content types, `AES256` on every put, configuration checks, every credential kind |
 | `S3AvroStoreTest` | failures as `IOException` (`NoSuchBucket`, unreachable endpoint), the KMS key on the put, 409 retries (a stub, as S3Mock never answers 409), ETag pinning, the size and CRC32C check before a download, throttling reports |
 | `S3LiveContractTest` | the same contract against real S3, only on request |
+| `S3TransportBenchmarkTest` | segment uploads at a given concurrency through the provider's own S3 client, the throttling S3 reports meanwhile, and range reads while they run; only on request (`-Drawdata.s3.bench=true`), it reports and asserts nothing |
 
 Run them (needs Docker):
 
@@ -418,6 +419,15 @@ AWS_PROFILE=<profile> ./mvnw verify -pl rawdata-client-provider-s3 -am -Drawdata
 The bucket and region default to `descoped-rawdata-test` in `eu-north-1`; change them with
 `-Drawdata.s3.live.bucket` and `-Drawdata.s3.live.region`. A run writes under `rawdata-client-test/<random>/` and
 removes it afterwards.
+
+The **transport benchmark** runs only with `-Drawdata.s3.bench=true`, on the same bucket and credentials, and prints
+one `BENCH` line; `-Drawdata.s3.bench.segments`, `.segment-mib` and `.concurrency` choose the run (16 segments of
+4 MiB at 16 at once by default):
+
+```sh
+AWS_PROFILE=<profile> ./mvnw verify -pl rawdata-client-provider-s3 -am -Drawdata.s3.bench=true \
+    -Dtest=S3TransportBenchmarkTest -Dsurefire.failIfNoSpecifiedTests=false -Drawdata.s3.bench.concurrency=8
+```
 
 S3Mock does not apply `If-None-Match` atomically when two puts race. That does not matter for one writer per topic,
 and the contract's second-writer test is sequential.

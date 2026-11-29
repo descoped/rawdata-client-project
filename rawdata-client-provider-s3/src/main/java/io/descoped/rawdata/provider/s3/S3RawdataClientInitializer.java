@@ -114,24 +114,8 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         }
         IdentityProvider<? extends AwsCredentialsIdentity> credentials = credentials(configuration);
         S3Throttling throttling = new S3Throttling();
-        S3ClientBuilder builder = S3Client.builder()
-                .httpClientBuilder(UrlConnectionHttpClient.builder()
-                        .connectionTimeout(Duration.ofSeconds(10))
-                        // a window closes once it reaches its size, so it exceeds it by at most its last publish
-                        .socketTimeout(S3AvroStore.socketTimeout(window.maxBytes() + limits.maxPublishBytes())))
-                .credentialsProvider(credentials)
-                .overrideConfiguration(override -> override.retryStrategy(retryStrategy(AvroConfiguration.retryMaxSeconds(configuration)))
-                        .apiCallAttemptTimeout(S3AvroStore.MIN_ATTEMPT_TIMEOUT)
-                        .addExecutionInterceptor(throttling))
-                .forcePathStyle(pathStyle(configuration, bucket));
-        String region = AvroConfiguration.optional(configuration, REGION, null);
-        if (region != null) {
-            builder.region(Region.of(region));
-        }
-        String endpoint = AvroConfiguration.optional(configuration, ENDPOINT, null);
-        if (endpoint != null) {
-            builder.endpointOverride(endpoint(endpoint));
-        }
+        // a window closes once it reaches its size, so it exceeds it by at most its last publish
+        S3ClientBuilder builder = clientBuilder(configuration, window.maxBytes() + limits.maxPublishBytes(), credentials, throttling);
         SdkAutoCloseable closeable = credentials instanceof SdkAutoCloseable sdkCloseable ? sdkCloseable : null;
         S3Client s3;
         try {
@@ -148,6 +132,36 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
                     + e.getMessage(), e);
         }
         return new AvroRawdataClient(new S3AvroStore(s3, bucket, prefix, encryption, kmsKeyId, closeable, throttling), window, limits, pollInterval);
+    }
+
+    /**
+     * The S3 client the provider uses, before it is built: the JDK-based HTTP client with timeouts that outlast the
+     * largest segment's upload, the retry strategy, the attempt timeout, the throttling interceptor, the region, the
+     * endpoint and the addressing style the configuration gives. The provider and the transport benchmark build it
+     * here, so the benchmark measures what the provider runs.
+     *
+     * @param largestUpload the largest object one request uploads, in bytes
+     */
+    static S3ClientBuilder clientBuilder(Map<String, String> configuration, long largestUpload,
+                                         IdentityProvider<? extends AwsCredentialsIdentity> credentials, S3Throttling throttling) {
+        S3ClientBuilder builder = S3Client.builder()
+                .httpClientBuilder(UrlConnectionHttpClient.builder()
+                        .connectionTimeout(Duration.ofSeconds(10))
+                        .socketTimeout(S3AvroStore.socketTimeout(largestUpload)))
+                .credentialsProvider(credentials)
+                .overrideConfiguration(override -> override.retryStrategy(retryStrategy(AvroConfiguration.retryMaxSeconds(configuration)))
+                        .apiCallAttemptTimeout(S3AvroStore.MIN_ATTEMPT_TIMEOUT)
+                        .addExecutionInterceptor(throttling))
+                .forcePathStyle(pathStyle(configuration, AvroConfiguration.required(configuration, BUCKET)));
+        String region = AvroConfiguration.optional(configuration, REGION, null);
+        if (region != null) {
+            builder.region(Region.of(region));
+        }
+        String endpoint = AvroConfiguration.optional(configuration, ENDPOINT, null);
+        if (endpoint != null) {
+            builder.endpointOverride(endpoint(endpoint));
+        }
+        return builder;
     }
 
     private static URI endpoint(String value) {
@@ -216,7 +230,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         };
     }
 
-    private static IdentityProvider<? extends AwsCredentialsIdentity> credentials(Map<String, String> configuration) {
+    static IdentityProvider<? extends AwsCredentialsIdentity> credentials(Map<String, String> configuration) {
         String kind = AvroConfiguration.optional(configuration, CREDENTIALS, "default");
         return switch (kind) {
             case "default" -> DefaultCredentialsProvider.builder().build();

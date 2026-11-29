@@ -24,6 +24,7 @@ A pull request goes through these checks:
 |---|---|
 | **CI** (`.github/workflows/ci.yml`) | `./mvnw verify javadoc:javadoc` on JDK 17, then the JPMS smoke test `src/it/jpms/run.sh`; it must be green |
 | **SonarCloud** | analyses the reactor (project `descoped_rawdata-client-project`); it does not fail the CI build, but its quality gate, which needs 80% coverage of new code, shows as a check on the pull request |
+| **Documentation site** (`.github/workflows/pages.yml`) | on a pull request that changes `docs/`, `site/` or the workflow: builds the site and checks its links, without publishing; the gate for Renovate's updates of the site's npm packages |
 | **The review** | every pull request is reviewed; each finding is checked against the code and fixed, or answered with the reason it is not |
 
 A pull request that changes only Markdown files, `LICENSE`, `.claude/`, `.github/workflows/claude.yml`,

@@ -14,6 +14,16 @@
       "automerge": true
     },
     {
+      "description": "The documentation site's npm packages (site/): the site build and link check on the pull request (pages.yml) is the gate",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchFileNames": [
+        "site/**"
+      ],
+      "automerge": true
+    },
+    {
       "description": "claude-code-action changes only claude.yml, which CI does not build, so there is no check to wait for: merged without one, once a week, to the commit the action's v1 tag points to",
       "matchManagers": [
         "github-actions"

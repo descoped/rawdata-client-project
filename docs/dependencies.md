@@ -13,7 +13,8 @@ rules, and how the build keeps them.
 ## The rules
 
 1. **The latest stable version** of every library, plugin, action and engine; no milestones or release candidates.
-   Renovate opens the updates and merges them when CI passes. A new PostgreSQL major stays a pull request for the
+   Renovate opens the updates and merges them when CI passes (the site's npm packages, in `site/`, when the site's
+   build and link check pass). A new PostgreSQL major stays a pull request for the
    owner.
 2. **One version of each library** in every module's compile and runtime dependencies.
 3. **Versions are properties in the root POM** (`slf4j.version`, `jackson.version`, …), not `dependencyManagement`.

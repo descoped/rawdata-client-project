@@ -19,11 +19,11 @@ token bound to the endpoint's origin; the account and the endpoint are masked in
 
 A release is two things, in this order:
 
-1. **Maven Central**: every module except the copy tool, with sources, Javadoc and GPG signatures. Signed and
+1. **Maven Central**: every module except the copy tool and the bridge, with sources, Javadoc and GPG signatures. Signed and
    uploaded from the owner's machine; CI never publishes to Central.
 2. **The GitHub release** for the tag `v<version>`, for example `v3.0.0`: the CHANGELOG section as its notes, and
-   the copy tool, `rawdata-copy-<version>.zip`, with its SHA-256. The copy tool is a program, not a library, and is
-   left out of the Central bundle (`excludeArtifacts`). The `Release` workflow publishes it once the version is on
+   the copy tool, `rawdata-copy-<version>.zip`, and the bridge, `rawdata-bridge-<version>.zip`, each with its SHA-256.
+   They are programs, not libraries, and are left out of the Central bundle (`excludeArtifacts`). The `Release` workflow publishes it once the version is on
    Central.
 
 All modules share one version. The tag is the version with a `v`: `v3.0.0`.
@@ -81,11 +81,11 @@ gh run watch
 The `Release` workflow (`.github/workflows/release.yml`):
 
 1. checks that `3.0.0` is on Maven Central, and stops if it is not yet;
-2. checks out the tag `v3.0.0` and builds the copy tool on JDK 17. The build is reproducible, so the jars in the zip
-   are the bytes on Central;
+2. checks out the tag `v3.0.0` and builds the copy tool and the bridge on JDK 17. The build is reproducible, so the
+   jars in the zips are the bytes on Central;
 3. takes the section `## 3.0.0` of `CHANGELOG.md` as the release notes, and stops if there is none;
-4. publishes the GitHub release `v3.0.0` with those notes, `rawdata-copy-3.0.0.zip` and
-   `rawdata-copy-3.0.0.zip.sha256`.
+4. publishes the GitHub release `v3.0.0` with those notes, `rawdata-copy-3.0.0.zip`, `rawdata-bridge-3.0.0.zip` and
+   their `.sha256` files.
 
 If it stops because the version is not on Central yet, run it again later. The release is then on
 `https://github.com/descoped/rawdata-client-project/releases/tag/v3.0.0`.

@@ -36,6 +36,7 @@ failure modes, testing and a reference.
 | [`rawdata-client-provider-avro`](modules/rawdata-client-provider-avro.md) | you use `filesystem`, `gcs` or `s3`: the upload window, segments, visibility, shutdown and recovery; or you write a provider on files or objects |
 | [`rawdata-client-tck`](modules/rawdata-client-tck.md) | you test your application, or write or change a provider |
 | [`rawdata-copy-util`](modules/rawdata-copy-util.md) | you copy topics, or move a system to another store or cloud |
+| [`rawdata-bridge`](modules/rawdata-bridge.md) | you use rawdata from Rust, Go, Python or TypeScript |
 
 How `filesystem`, `gcs` and `s3` buffer and upload, the upload window, is on the
 [Avro engine](modules/rawdata-client-provider-avro.md#upload-window) page.

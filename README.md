@@ -23,6 +23,7 @@ are pulled: the application takes one message, or a batch of the size it chooses
 | [`rawdata-client-provider-gcs`](docs/modules/rawdata-client-provider-gcs.md) | provider `gcs`: Avro files in a Google Cloud Storage bucket |
 | [`rawdata-client-provider-s3`](docs/modules/rawdata-client-provider-s3.md) | provider `s3`: Avro files in an Amazon S3 bucket |
 | [`rawdata-copy-util`](docs/modules/rawdata-copy-util.md) | `rawdata-copy`, a command-line tool that copies topics between stores and clouds |
+| [`rawdata-bridge`](docs/modules/rawdata-bridge.md) | `rawdata-bridge`, the client for Rust, Go, Python and TypeScript: a process on standard input and output |
 
 Maven group `io.descoped.rawdata`, Java 17 or newer, every module a JPMS module.
 
@@ -44,6 +45,8 @@ Maven group `io.descoped.rawdata`, Java 17 or newer, every module a JPMS module.
   the build. The `gcs` provider uses the JDK's HTTP client and no Google libraries.
 - **JPMS.** Every module is a named module, and works on the module path or the class path.
 - **A copy tool.** `rawdata-copy` copies topics between providers and clouds, and resumes after the target's last id.
+- **Other languages.** `rawdata-bridge` runs the client in a process of its own for a host in another language, with a
+  protobuf protocol on its standard input and output; the contract tests run through it unchanged.
 
 ## Getting started
 
@@ -167,7 +170,9 @@ cd rawdata-client-project
 To work on one module and what it needs: `./mvnw verify -pl rawdata-client-provider-postgres -am`.
 
 The copy tool: `./mvnw -pl rawdata-copy-util -am package -DskipTests` writes
-`rawdata-copy-util/target/rawdata-copy-<version>.zip`; see [the copy tool](docs/modules/rawdata-copy-util.md).
+`rawdata-copy-util/target/rawdata-copy-<version>.zip`; see [the copy tool](docs/modules/rawdata-copy-util.md). The
+bridge: `./mvnw -pl rawdata-bridge -am package -DskipTests` writes `rawdata-bridge/target/rawdata-bridge-<version>.zip`;
+see [the bridge](docs/modules/rawdata-bridge.md).
 
 ## Test
 
@@ -216,8 +221,8 @@ SonarCloud (project `descoped_rawdata-client-project`). See [building and testin
   The id is `descoped-snapshots-public`, not `descoped-snapshots`: a server with that id holds the publishing token,
   and Maven would send it to this URL.
 - After Central, the `Release` workflow publishes the GitHub release for the tag, with the CHANGELOG section as its
-  notes and the copy tool, `rawdata-copy-<version>.zip` (the jar and `lib/`), which is not on Central and not in the
-  BOM. See [releasing](RELEASING.md).
+  notes, the copy tool, `rawdata-copy-<version>.zip` (the jar and `lib/`), and the bridge,
+  `rawdata-bridge-<version>.zip`, which are not on Central and not in the BOM. See [releasing](RELEASING.md).
 
 ## Repository layout
 
@@ -228,6 +233,7 @@ rawdata-client-bom/                  the BOM
 rawdata-client-tck/                  the provider contract tests (TCK)
 rawdata-client-provider-*/           the Avro engine and one module per provider
 rawdata-copy-util/                   the copy tool and its zip
+rawdata-bridge/                      the bridge for other languages, its protocol and its zip
 src/it/jpms/                         the JPMS smoke test (an application module and run.sh)
 docs/                                user and developer documentation
 .github/workflows/                   CI and the pull request review

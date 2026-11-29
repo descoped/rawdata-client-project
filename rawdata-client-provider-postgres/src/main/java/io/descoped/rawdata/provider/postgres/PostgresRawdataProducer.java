@@ -30,7 +30,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>
  * A publish whose commit fails as it is sent (the connection drops) may have been stored all the same: its greatest
  * id is kept as in doubt, and the topic ending with it is not taken for another writer at the next publish, which a
- * writer that recovers by repeating the publish relies on.
+ * writer that recovers by repeating the publish relies on. The topic's end it saw under the lock becomes the one
+ * this client wrote last, so a second failed commit in a row, rolled back, does not fence the writer either.
  * <p>
  * A publish that
  * waited for its turn while its producer or client closed writes nothing and throws
@@ -55,6 +56,7 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
         try {
             checkOpen(); // closed while this publish waited for its turn: write nothing
             PostgresTopics.Topic tables = client.topics().create(topic);
+            UUID[] seen = new UUID[1]; // the topic's end under the lock, once the one-writer check passed
             UUID[] committing = new UUID[1]; // the greatest id once the work is done and only the commit is left
             UUID wrote;
             try {
@@ -65,6 +67,7 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
                     if (anotherWriter(topic, last)) {
                         throw new RawdataWriterConflictException(topic); // another process published since; rolled back
                     }
+                    seen[0] = last;
                     List<RawdataMessage> messages = withIds(batch, last);
                     // only a given id can be stored already: generated ones follow the topic's greatest id
                     PostgresMessages.insert(connection, tables, given ? PostgresMessages.notStored(connection, tables, messages) : messages);
@@ -72,6 +75,11 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
                     return committing[0];
                 });
             } catch (RuntimeException e) {
+                if (seen[0] != null) {
+                    // the topic ended here, and only this client wrote since: if this publish was rolled back, it
+                    // still ends here (a commit in doubt before it is settled: it was stored)
+                    client.written(topic, seen[0]);
+                }
                 if (committing[0] != null) {
                     client.inDoubt(topic, committing[0]); // the commit failed: it may have been stored all the same
                 }

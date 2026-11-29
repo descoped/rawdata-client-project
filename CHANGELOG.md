@@ -9,8 +9,8 @@
   `s3.http.version` (`http-1-1`, `http-2`, `http-3`; HTTP/2 on the JDK's `HttpClient` from 17.0.17, HTTP/3 from Java
   26) and `s3.http.connections` (default 8 for `http-2`, 1 for `http-3`). The default credentials chain keeps the
   SDK's order (system properties, environment, web identity, profile, container, instance), with roles,
-  `web_identity_token_file` and `credential_process` in profiles; SSO profiles are refused, with the alternative
-  `credential_process = aws configure export-credentials --profile <name> --format process`. A failure's cause is now
+  `web_identity_token_file`, `credential_process` and IAM Identity Center (SSO) in profiles: the token
+  `aws sso login` cached, refreshed through SSO-OIDC and written back for `sso-session` profiles. A failure's cause is now
   the client's `IOException`, whose message names the call, the status, S3's error code and the request id.
 - A documentation site at https://rdc.descoped.io: a landing page and the pages of `docs/`, a krantho static site
   (`site/`) published to GitHub Pages by `.github/workflows/pages.yml`. Every page of `docs/` has front matter

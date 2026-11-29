@@ -17,14 +17,20 @@ import java.util.Optional;
  * them: a section {@code [profile name]} (or {@code [default]}) in the config file and {@code [name]} in the
  * credentials file, {@code key = value} lines, comments starting with {@code #} or {@code ;}, and indented
  * sub-properties, which are skipped. A key in the credentials file wins over the same key in the config file. A file
- * that does not exist has no profiles.
+ * that does not exist has no profiles. The config file's {@code [sso-session name]} sections are kept apart, for the
+ * profiles that name one.
  */
 final class AwsProfiles {
 
-    private final Map<String, Map<String, String>> profiles;
+    /** How an {@code [sso-session name]} section is keyed while a file is parsed: no profile's name starts so. */
+    private static final String SSO_SESSION = "[sso-session]";
 
-    private AwsProfiles(Map<String, Map<String, String>> profiles) {
+    private final Map<String, Map<String, String>> profiles;
+    private final Map<String, Map<String, String>> ssoSessions;
+
+    private AwsProfiles(Map<String, Map<String, String>> profiles, Map<String, Map<String, String>> ssoSessions) {
         this.profiles = profiles;
+        this.ssoSessions = ssoSessions;
     }
 
     /**
@@ -35,10 +41,19 @@ final class AwsProfiles {
      * @throws IOException if a file exists but cannot be read
      */
     static AwsProfiles read(AwsEnvironment environment) throws IOException {
+        Map<String, Map<String, String>> config = parse(lines(environment.configFile()), true);
+        Map<String, Map<String, String>> ssoSessions = new HashMap<>();
+        config.keySet().removeIf(name -> {
+            if (name.startsWith(SSO_SESSION)) {
+                ssoSessions.put(name.substring(SSO_SESSION.length()), config.get(name));
+                return true;
+            }
+            return false;
+        });
         Map<String, Map<String, String>> profiles = new HashMap<>();
-        merge(profiles, parse(lines(environment.configFile()), true));
+        merge(profiles, config);
         merge(profiles, parse(lines(environment.credentialsFile()), false));
-        return new AwsProfiles(profiles);
+        return new AwsProfiles(profiles, ssoSessions);
     }
 
     /**
@@ -49,6 +64,16 @@ final class AwsProfiles {
      */
     Optional<Map<String, String>> profile(String name) {
         return Optional.ofNullable(profiles.get(name)).map(Map::copyOf);
+    }
+
+    /**
+     * An {@code [sso-session name]} section's properties, keys in lower case.
+     *
+     * @param name the session's name
+     * @return the properties, if the config file has the section
+     */
+    Optional<Map<String, String>> ssoSession(String name) {
+        return Optional.ofNullable(ssoSessions.get(name)).map(Map::copyOf);
     }
 
     private static List<String> lines(Path file) throws IOException {
@@ -96,8 +121,8 @@ final class AwsProfiles {
     }
 
     /**
-     * The profile a section header names, or null for a section that is not a profile ({@code [sso-session x]},
-     * {@code [services x]}) or a malformed header.
+     * The profile a section header names; in the config file an {@code [sso-session x]} section as {@code x} after
+     * {@link #SSO_SESSION}; null for another section ({@code [services x]}) or a malformed header.
      */
     private static String section(String line, boolean config) {
         int end = line.indexOf(']');
@@ -110,6 +135,10 @@ final class AwsProfiles {
         }
         if (name.equals("default")) {
             return name;
+        }
+        if (name.startsWith("sso-session ") || name.startsWith("sso-session\t")) {
+            String session = name.substring("sso-session".length()).strip();
+            return session.isEmpty() ? null : SSO_SESSION + session;
         }
         if (name.startsWith("profile ") || name.startsWith("profile\t")) {
             String profile = name.substring("profile".length()).strip();

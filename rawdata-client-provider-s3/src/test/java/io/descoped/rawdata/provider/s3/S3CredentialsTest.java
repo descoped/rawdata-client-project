@@ -161,11 +161,11 @@ class S3CredentialsTest {
     }
 
     @Test
-    void anSsoProfileIsRefusedWithTheAlternative() throws IOException {
+    void anSsoProfileWithoutItsSessionIsRefusedByName() throws IOException {
         file(".aws/config", "[profile dev]\nsso_session = my\nsso_account_id = 1\n");
         S3Credentials sso = credentials("profile", Map.of("s3.profile", "dev"));
         String message = assertThrows(S3Credentials.RefusedException.class, sso::get).getMessage();
-        assertTrue(message.contains("export-credentials"), message);
+        assertTrue(message.contains("[sso-session my]"), message);
     }
 
     @Test

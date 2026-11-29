@@ -48,8 +48,8 @@ driver's `java.util.logging` there too, see [logging](logging-and-the-module-pat
 See the [`gcs` credentials](modules/rawdata-client-provider-gcs.md#credentials).
 
 **`s3` fails with "No AWS credentials found" or "No region".** The default chains found nothing: set `AWS_PROFILE`,
-or the `AWS_*` environment variables, or `s3.region`. An SSO profile is refused; give it
-`credential_process = aws configure export-credentials --profile <name> --format process`. See the [`s3`
+or the `AWS_*` environment variables, or `s3.region`. An SSO profile needs `aws sso login` first; the message names
+the login to run. See the [`s3`
 credentials](modules/rawdata-client-provider-s3.md#credentials-and-region).
 
 **`s3` fails with a TLS error on a bucket name with dots.** Virtual-hosted HTTPS cannot serve such names; don't set

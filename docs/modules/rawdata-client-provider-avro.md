@@ -305,12 +305,14 @@ reader of a long topic needs about 2 log₂(n) cheap requests the first time, an
 
 ### Graceful shutdown
 
-- `producer.close()` uploads its topic's open window and waits until every window of the topic is uploaded.
-- `client.close()` does the same for every topic, then closes the producers, consumers and the store. It always stops
+- `producer.close()` uploads its topic's open window and waits until every window of the topic sealed until then is
+  uploaded; windows that other producers of the topic seal afterwards are not waited for.
+- `client.close()` waits until every window of every topic is uploaded, then closes the producers, consumers and the store. It always stops
   its threads and closes the store, whatever failed before; it throws the first failure, with the others suppressed
   in it.
 - Neither waits longer than `avro-file.close-timeout-seconds` (30). For `client.close()` that is one limit for all
-  topics together, not one per topic.
+  topics together, not one per topic. A publish that waits for room among the pending uploads does not hold the
+  close up: once the client closes, it queues its window at once.
 - When the time runs out, `close()` throws `RawdataException` ("… timed out …"), and the windows not uploaded stay
   on disk; the next writer of the topic uploads them when it starts.
   - After a producer's close times out, the producer is closed, but its topic's uploads go on and the client can
@@ -330,8 +332,8 @@ asynchronous calls, `rawdata-avro-window-<n>` for the window timers) are daemon 
 alive: a JVM that exits without `close()` loses the open windows' last blocks and leaves the sealed windows to the
 next writer.
 
-`AvroRawdataClient.flush(topic)` closes a topic's open window and waits for its uploads, with no time limit, without
-closing anything. It does nothing for a topic this client has not published to.
+`AvroRawdataClient.flush(topic)` closes a topic's open window and waits for the uploads of the windows sealed until
+then, with no time limit, without closing anything. It does nothing for a topic this client has not published to.
 
 ## Configuration
 

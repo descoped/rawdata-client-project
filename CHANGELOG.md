@@ -16,6 +16,12 @@
   timeout is now a minute longer than the attempt timeout of the largest segment (window size plus one publish), so a
   stalled put of any size ends at its attempt timeout, which is reported; it was 5 minutes, shorter than the attempt
   timeout of a segment over 300 MiB.
+- Avro engine (concurrency review): closing a producer, or `flush`, waits for the windows sealed until then, not for
+  those other producers of the topic seal afterwards, so it no longer times out, or waits for ever, under load.
+  Closing the client is no longer held up by a publish that waits for room among the pending uploads: once the client
+  closes, the publish queues its window at once, and a flush takes the publish lock within its own time. The upload
+  thread removes an uploaded window only if the writer has not failed, checked under the same lock as the failure,
+  and a writer's folder lock is released once.
 - `gcs` has opt-in live tests against a real bucket (`-Drawdata.gcs.live=true`, never in CI): the contract, and a
   token fetched again on expiry and on a 401. Both pass against Google.
 - Two guarantees in every provider, checked by the TCK (`aReturnedPublishSurvivesACrashAndLastMessageHoldsItOnceAProducerExists`,

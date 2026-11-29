@@ -1,5 +1,6 @@
 package io.descoped.rawdata.provider.postgres;
 
+import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataWriterConflictException;
@@ -8,6 +9,7 @@ import io.descoped.rawdata.api.spi.RawdataLimits;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.List;
@@ -16,22 +18,21 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Publishes a call's messages in one transaction that holds the topic's advisory lock (keyed by its number in the
- * registry), after creating the topic's tables at its first publish: it reads the topic's greatest
- * id and gives new ids after it; given ids are stored as they are, in any order. Only one process writes a topic: if
- * the greatest id is not the greatest this client wrote (after its first publish to the topic), another process
- * wrote, and the publish fails with {@link RawdataWriterConflictException}, writing nothing.
+ * Publishes a call's messages in one transaction that holds the topic's advisory lock (keyed by the OID of its
+ * message table, unique in the database), after creating the topic's tables at its first publish: it reads the
+ * topic's greatest id and gives new ids after it; given ids are stored as they are, in any order. Only one process
+ * writes a topic: each publish records its client in the registry as the topic's writer and reads the writer before
+ * it. After this client's first publish to the topic, a writer before it that is not this client is another process,
+ * whatever ids it gave, and the publish fails with {@link RawdataWriterConflictException}, writing nothing.
  * <p>
  * An id is unique within a topic. Publishing a message again is a no-op: a message whose id is already stored, with
  * the same position, ordering fields and content, is not written twice (a writer that recovers repeats its last
  * publish). A different message under a stored id is refused with
- * {@link io.descoped.rawdata.api.RawdataDuplicateIdException}, and nothing of the call is written. A message repeated
- * is already at or below the topic's greatest id, so the one-writer check is not changed.
+ * {@link io.descoped.rawdata.api.RawdataDuplicateIdException}, and nothing of the call is written.
  * <p>
- * A publish whose commit fails as it is sent (the connection drops) may have been stored all the same: its greatest
- * id is kept as in doubt, and the topic ending with it is not taken for another writer at the next publish, which a
- * writer that recovers by repeating the publish relies on. The topic's end it saw under the lock becomes the one
- * this client wrote last, so a second failed commit in a row, rolled back, does not fence the writer either.
+ * A publish whose commit fails as it is sent (the connection drops) may have been stored all the same, or not: the
+ * topic's writer is this client either way, so the next publish goes on, which a writer that recovers by repeating
+ * the publish relies on.
  * <p>
  * A publish that
  * waited for its turn while its producer or client closed writes nothing and throws
@@ -56,57 +57,51 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
         try {
             checkOpen(); // closed while this publish waited for its turn: write nothing
             PostgresTopics.Topic tables = client.topics().create(topic);
-            UUID[] seen = new UUID[1]; // the topic's end under the lock, once the one-writer check passed
-            UUID[] committing = new UUID[1]; // the greatest id once the work is done and only the commit is left
-            UUID wrote;
             try {
-                wrote = client.jdbc().transaction("publish to topic " + topic, connection -> {
+                client.jdbc().transaction("publish to topic " + topic, connection -> {
                     lockTopic(connection, tables, client.lockTimeoutMillis());
-                    UUID stored = PostgresMessages.lastId(connection, tables);
-                    UUID last = stored == null ? RawdataIds.beginningOfTime() : stored;
-                    if (anotherWriter(topic, last)) {
+                    UUID last = claim(connection, tables);
+                    if (client.hasWritten(topic) && !client.writer().equals(last)) {
                         throw new RawdataWriterConflictException(topic); // another process published since; rolled back
                     }
-                    seen[0] = last;
-                    List<RawdataMessage> messages = withIds(batch, last);
+                    UUID stored = PostgresMessages.lastId(connection, tables);
+                    List<RawdataMessage> messages = withIds(batch, stored == null ? RawdataIds.beginningOfTime() : stored);
                     // only a given id can be stored already: generated ones follow the topic's greatest id
                     PostgresMessages.insert(connection, tables, given ? PostgresMessages.notStored(connection, tables, messages) : messages);
-                    committing[0] = greatest(last, messages);
-                    return committing[0];
+                    return null;
                 });
-            } catch (RuntimeException e) {
-                if (seen[0] != null) {
-                    // the topic ended here, and only this client wrote since: if this publish was rolled back, it
-                    // still ends here (a commit in doubt before it is settled: it was stored)
-                    client.written(topic, seen[0]);
-                }
-                if (committing[0] != null) {
-                    client.inDoubt(topic, committing[0]); // the commit failed: it may have been stored all the same
-                }
-                throw e;
+            } catch (RawdataException e) {
+                throw client.topics().publishRefused(topic, e);
             }
-            client.written(topic, wrote);
+            client.wrote(topic);
         } finally {
             lock.unlock();
         }
         client.published(topic);
     }
 
-    /**
-     * Whether the topic's greatest id shows another writer: it is neither the last this client wrote nor the last of
-     * a publish whose commit this client did not hear of. Before this client's first publish, there is none.
-     */
-    private boolean anotherWriter(String topic, UUID last) {
-        UUID known = client.written(topic);
-        return known != null && !known.equals(last) && !last.equals(client.inDoubt(topic));
-    }
-
     private static void lockTopic(Connection connection, PostgresTopics.Topic topic, int timeoutMillis) throws SQLException {
         PostgresSchema.lockTimeout(connection, timeoutMillis);
         try (PreparedStatement lock = connection.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
             lock.setInt(1, PostgresSchema.TOPIC_LOCK);
-            lock.setInt(2, topic.n());
+            lock.setInt(2, topic.lock());
             lock.execute();
+        }
+    }
+
+    /**
+     * Records this client as the topic's writer in the registry, in the publish's transaction, and returns the writer
+     * before it: null if no client of 3.2 or later has published to the topic yet.
+     */
+    private UUID claim(Connection connection, PostgresTopics.Topic topic) throws SQLException {
+        try (PreparedStatement claim = connection.prepareStatement(topic.sql().claimWriter)) {
+            claim.setObject(1, client.writer());
+            try (ResultSet rows = claim.executeQuery()) {
+                if (!rows.next()) { // nothing in the provider removes it: someone's own SQL did
+                    throw new RawdataException("Topic " + topic.name() + " is no longer in the registry of its schema");
+                }
+                return rows.getObject(1, UUID.class);
+            }
         }
     }
 

@@ -21,10 +21,11 @@ final class PostgresTopics {
      * A topic, its number and its SQL.
      *
      * @param name the topic
-     * @param n    its number in the registry, which names its tables and is the second key of its publish lock
+     * @param n    its number in the registry, which names its tables
+     * @param lock the second key of its publish lock: the OID of its message table, unique in the database
      * @param sql  the statements on its tables
      */
-    record Topic(String name, int n, PostgresTopicSql sql) {
+    record Topic(String name, int n, int lock, PostgresTopicSql sql) {
 
         /**
          * Remembers this topic, found or created and committed, for the life of the client.
@@ -82,11 +83,24 @@ final class PostgresTopics {
             if (e.getCause() instanceof SQLException sql && "42501".equals(sql.getSQLState())) {
                 throw new RawdataException("PostgreSQL role may not create topic " + topic + " in schema '" + schema.name()
                         + "' (" + sql.getMessage() + "); a writer needs: GRANT USAGE, CREATE ON SCHEMA " + schema.name()
-                        + " TO <role>, and, if another role owns the registry: GRANT SELECT, INSERT ON "
+                        + " TO <role>, and, if another role owns the registry: GRANT SELECT, INSERT, UPDATE ON "
                         + schema.table("rawdata_topic") + " TO <role>", e);
             }
             throw e;
         }
+    }
+
+    /**
+     * A publish the database refused for want of a privilege ({@code 42501}), as a failure that names the grants a
+     * writer needs where another role owns the registry or the topic's tables; any other failure as it is.
+     */
+    RawdataException publishRefused(String topic, RawdataException failure) {
+        if (failure.getCause() instanceof SQLException sql && "42501".equals(sql.getSQLState())) {
+            return new RawdataException("PostgreSQL role may not publish to topic " + topic + " in schema '" + schema.name()
+                    + "' (" + sql.getMessage() + "); where another role owns them, a writer needs: GRANT SELECT, INSERT, UPDATE ON "
+                    + schema.table("rawdata_topic") + " TO <role>, and SELECT, INSERT on the topic's tables", failure);
+        }
+        return failure;
     }
 
     /**
@@ -103,14 +117,14 @@ final class PostgresTopics {
                 n = rows.getInt(1);
             }
         }
-        Topic created = new Topic(topic, n, new PostgresTopicSql(schema, n));
+        PostgresTopicSql sql = new PostgresTopicSql(schema, n);
         try (Statement statement = connection.createStatement()) {
-            for (String ddl : created.sql().create) {
+            for (String ddl : sql.create) {
                 statement.addBatch(ddl);
             }
             statement.executeBatch();
         }
-        return created;
+        return topic(connection, topic, n, sql);
     }
 
     /**
@@ -133,7 +147,20 @@ final class PostgresTopics {
                     return null;
                 }
                 int n = rows.getInt(1);
-                return new Topic(topic, n, new PostgresTopicSql(schema, n)).remember(known);
+                return topic(connection, topic, n, new PostgresTopicSql(schema, n)).remember(known);
+            }
+        }
+    }
+
+    /**
+     * The topic, with the OID of its message table, which never changes: nothing is ever dropped.
+     */
+    private static Topic topic(Connection connection, String topic, int n, PostgresTopicSql sql) throws SQLException {
+        try (PreparedStatement select = connection.prepareStatement("SELECT ?::text::regclass::oid")) {
+            select.setString(1, sql.message);
+            try (ResultSet rows = select.executeQuery()) {
+                rows.next();
+                return new Topic(topic, n, (int) rows.getLong(1), sql); // an oid is unsigned 32 bits: kept as its bits
             }
         }
     }

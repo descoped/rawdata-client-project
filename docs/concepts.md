@@ -393,7 +393,7 @@ How each provider sees the other writer:
 
 | Provider | Check | When it shows |
 |---|---|---|
-| `postgres` | under the topic's advisory lock, the topic's last id is not the one this client wrote | that `publish`, which writes nothing |
+| `postgres` | under the topic's advisory lock, the registry names another client as the topic's last writer | that `publish`, which writes nothing |
 | `filesystem`, `gcs`, `s3` | the next segment number is already taken when a window opens or uploads | that `publish`, or a later `publish`, `flush` or `close`; the windows not uploaded are kept as `*.invalid` files |
 | `memory`, `discard` | none: nothing a second process could see | never |
 

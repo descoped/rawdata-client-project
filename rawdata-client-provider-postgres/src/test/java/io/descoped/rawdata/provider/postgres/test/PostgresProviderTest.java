@@ -181,16 +181,17 @@ class PostgresProviderTest {
     }
 
     /**
-     * Holds a topic's lock, keyed by its number in the registry, on a connection of its own, as another process's
+     * Holds a topic's lock, keyed by the OID of its message table, on a connection of its own, as another process's
      * publish would. The topic must exist.
      */
     private static Connection holdTopicLock(String topic) throws Exception {
         int n = number("public", topic);
+        long oid = count("SELECT 'public.rawdata_" + n + "_message'::regclass::oid::bigint");
         Connection holder = Postgres18.connect();
         holder.setAutoCommit(false);
         try (PreparedStatement lock = holder.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
             lock.setInt(1, TOPIC_LOCK);
-            lock.setInt(2, n);
+            lock.setInt(2, (int) oid); // an oid is unsigned 32 bits: its bits, as the provider keys the lock
             lock.execute();
         }
         return holder;
@@ -382,6 +383,35 @@ class PostgresProviderTest {
         }
         assertEquals(0, count("SELECT count(*) FROM " + schema + ".rawdata_topic WHERE topic <> '" + topic + "'"),
                 "reading and the refused publish created nothing");
+    }
+
+    /**
+     * A writer that may not update a registry another role owns is told which grant it lacks when it publishes.
+     */
+    @Test
+    void aWriterWithoutUpdateOnTheRegistryIsToldTheGrant() throws Exception {
+        Map<String, String> owner = Postgres18.configurationInNewSchema();
+        String schema = owner.get("postgres.schema");
+        String topic = topic();
+        try (RawdataClient client = RawdataClient.create(owner)) {
+            client.producer(topic).publish(RawdataMessage.builder().position("a").put("k", new byte[]{1}).build());
+        }
+        int n = number(schema, topic);
+        execute("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rdc_noupdate') THEN "
+                + "CREATE ROLE rdc_noupdate LOGIN PASSWORD 'noupdate'; END IF; END $$");
+        execute("GRANT USAGE ON SCHEMA " + schema + " TO rdc_noupdate");
+        execute("GRANT SELECT, INSERT ON " + schema + ".rawdata_topic, " + schema + ".rawdata_probe, " + schema + ".rawdata_" + n
+                + "_message, " + schema + ".rawdata_" + n + "_content TO rdc_noupdate");
+        Map<String, String> writer = new HashMap<>(owner);
+        writer.put("postgres.driver.user", "rdc_noupdate");
+        writer.put("postgres.driver.password", "noupdate");
+        try (RawdataClient client = RawdataClient.create(writer); RawdataProducer producer = client.producer(topic)) {
+            RawdataMessage message = RawdataMessage.builder().position("b").build();
+            RawdataException refused = assertThrows(RawdataException.class, () -> producer.publish(message));
+            assertTrue(refused.getMessage().contains("GRANT SELECT, INSERT, UPDATE ON \"" + schema + "\".rawdata_topic"),
+                    refused.getMessage());
+        }
+        assertEquals(1, count("SELECT count(*) FROM " + schema + ".rawdata_" + n + "_message"), "the refused publish wrote nothing");
     }
 
     /**

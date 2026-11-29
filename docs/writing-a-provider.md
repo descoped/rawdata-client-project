@@ -42,8 +42,10 @@ it with `rawdata.client.provider=mystore`.
   you open anything, so a bad value fails the start; pass them to your producer.
 - `OrderedRawdataProducer`: argument checks, the limits, `publishAsync`, closing, and `withIds(batch, lastId)`, which gives ids
   after the topic's greatest id and keeps given ones. You implement `write(batch)`: find the topic's greatest id,
-  call `withIds`, leave out the messages already in the topic, and write the rest, all or nothing. If the topic moved
-  since this client last wrote it (another process wrote), throw `RawdataWriterConflictException` and write nothing.
+  call `withIds`, leave out the messages already in the topic, and write the rest, all or nothing. If another process
+  wrote the topic since this client last did, throw `RawdataWriterConflictException` and write nothing. Find it
+  whatever ids that process gave: one that gave only ids below the topic's greatest leaves the greatest id where it
+  was, and the TCK checks this (`aSecondWriterThatGivesALowerIdIsFoundToo`).
 - `RawdataDuplicates`: the unique-id rule. `distinct` leaves out a message repeated within the call and refuses two
   different ones with one id; `same` tells whether a given message is the one stored under its id. Only an id at or
   below the topic's greatest can be taken. A different message under a taken id fails the call with
@@ -53,7 +55,8 @@ it with `rawdata.client.provider=mystore`.
 
 Only one process writes a topic, and a provider must notice when another one did (see
 [one writer per topic](contract.md#one-writer-per-topic)). The `postgres` provider holds a per-topic advisory lock
-while it reads the last id, compares it with the last it wrote, and writes; the Avro engine creates the next numbered
+while it records its client as the topic's writer, reads the writer before it (another client is another writer), and
+writes; the Avro engine creates the next numbered
 segment only if it does not exist. For a store of files or objects, implement `AvroStore` instead; see below.
 
 ## A store of files or objects: `AvroStore`

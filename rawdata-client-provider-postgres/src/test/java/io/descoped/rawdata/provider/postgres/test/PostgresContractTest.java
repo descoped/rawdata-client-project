@@ -39,30 +39,31 @@ class PostgresContractTest extends RawdataClientContractTest {
      */
     @Override
     protected PublishHold holdPublishes(RawdataClient client, String topic) throws Exception {
-        int n;
+        int key; // the second key of the topic's publish lock: the OID of its message table
         String schema = configuration().getOrDefault("postgres.schema", "public");
         try (Connection connection = Postgres18.connect();
-             PreparedStatement select = connection.prepareStatement("SELECT n FROM " + schema + ".rawdata_topic WHERE topic = ?")) {
+             PreparedStatement select = connection.prepareStatement("SELECT ('" + schema + ".rawdata_' || n || '_message')::regclass::oid"
+                     + " FROM " + schema + ".rawdata_topic WHERE topic = ?")) {
             select.setString(1, topic);
             try (ResultSet rows = select.executeQuery()) {
                 if (!rows.next()) {
                     throw new IllegalStateException("topic " + topic + " is not in the registry");
                 }
-                n = rows.getInt(1);
+                key = (int) rows.getLong(1);
             }
         }
         Connection holder = Postgres18.connect();
         holder.setAutoCommit(false);
         try (PreparedStatement lock = holder.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
             lock.setInt(1, TOPIC_LOCK);
-            lock.setInt(2, n);
+            lock.setInt(2, key);
             lock.execute();
         }
         return new PublishHold() {
             @Override
             public void awaitWaiting() throws Exception {
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-                while (!waiting(n)) {
+                while (!waiting(key)) {
                     if (System.nanoTime() > deadline) {
                         throw new IllegalStateException("no publish waits for the topic lock");
                     }
@@ -81,14 +82,14 @@ class PostgresContractTest extends RawdataClientContractTest {
         };
     }
 
-    private static boolean waiting(int n) throws Exception {
+    private static boolean waiting(int key) throws Exception {
         try (Connection connection = Postgres18.connect();
              PreparedStatement select = connection.prepareStatement("SELECT count(*) FROM pg_locks l"
                      + " JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.classid = ?"
                      + " AND l.objid = ? AND NOT l.granted AND a.application_name = 'rawdata-postgres'"
                      + " AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())")) {
             select.setInt(1, TOPIC_LOCK);
-            select.setInt(2, n);
+            select.setInt(2, key);
             try (ResultSet rows = select.executeQuery()) {
                 rows.next();
                 return rows.getLong(1) > 0;

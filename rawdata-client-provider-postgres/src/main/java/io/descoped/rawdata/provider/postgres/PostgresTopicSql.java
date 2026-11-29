@@ -16,8 +16,12 @@ final class PostgresTopicSql {
     private static final String MESSAGE_COLUMNS = "SELECT id, position, ordering_group, sequence_number FROM ";
     private static final String IN_ORDER = "ORDER BY m.id, c.ordinal";
 
+    /** The topic's message table, qualified. */
+    final String message;
     /** The topic's tables and index, created in one transaction at its first write. */
     final List<String> create;
+    /** Records the writer of a publish to the topic in the registry (bound), returning the writer before it. */
+    final String claimWriter;
     /** The topic's greatest id. */
     final String lastId;
     /** One message row. */
@@ -46,7 +50,7 @@ final class PostgresTopicSql {
     final List<String> from31;
 
     PostgresTopicSql(PostgresSchema schema, int n) {
-        String message = schema.table(TABLE_PREFIX + n + "_message");
+        message = schema.table(TABLE_PREFIX + n + "_message");
         String content = schema.table(TABLE_PREFIX + n + "_content");
         String metadata = schema.table(TABLE_PREFIX + n + "_metadata");
         // never IF NOT EXISTS: a table already there under a new number is an error, never adopted
@@ -67,6 +71,7 @@ final class PostgresTopicSql {
                 CREATE_TABLE + metadata + " ("
                         + "name varchar COLLATE \"C\" PRIMARY KEY, "
                         + "data bytea NOT NULL)");
+        claimWriter = "UPDATE " + schema.table("rawdata_topic") + " SET writer = ? WHERE n = " + n + " RETURNING old.writer";
         lastId = "SELECT id FROM " + message + " ORDER BY id DESC LIMIT 1";
         insertMessage = INSERT_INTO + message + " (id, position, ordering_group, sequence_number) VALUES (?, ?, ?, ?)";
         insertContent = INSERT_INTO + content + " (id, ordinal, name, data) VALUES (?, ?, ?, ?)";

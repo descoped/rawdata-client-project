@@ -48,9 +48,8 @@ import java.util.function.UnaryOperator;
  *     {@code AWS_CONTAINER_AUTHORIZATION_TOKEN};</li>
  *     <li>the EC2 instance metadata service, IMDSv2, unless {@code AWS_EC2_METADATA_DISABLED} is {@code true}.</li>
  * </ol>
- * The chain looks at its first request, takes the first source that applies, and keeps it. SSO profiles are not
- * supported; {@code credential_process = aws configure export-credentials --profile <name> --format process} gives
- * a profile SSO's credentials.
+ * The chain looks at its first request, takes the first source that applies, and keeps it. A profile that signs in
+ * with IAM Identity Center (SSO) uses the token {@code aws sso login} cached, see {@link AwsSso}.
  * <p>
  * Temporary credentials are kept until five minutes before they expire, and fetched again under a lock, so the
  * requests waiting meanwhile get the same ones; if fetching fails while the kept ones are still valid, they are used.
@@ -569,7 +568,8 @@ abstract class S3Credentials implements AutoCloseable {
             if (!visiting.add(name)) {
                 throw new RefusedException("Profile '" + name + "' is its own source_profile, through " + visiting);
             }
-            Map<String, String> profile = AwsProfiles.read(environment).profile(name).orElseThrow(() -> new RefusedException(
+            AwsProfiles profiles = AwsProfiles.read(environment);
+            Map<String, String> profile = profiles.profile(name).orElseThrow(() -> new RefusedException(
                     "No profile '" + name + "' in " + environment.credentialsFile() + " or " + environment.configFile()));
             String role = profile.get("role_arn");
             if (role != null) {
@@ -590,10 +590,9 @@ abstract class S3Credentials implements AutoCloseable {
                 }
                 return assumeRole(source, role, sessionName, profile.get("external_id"), profile.get("duration_seconds"));
             }
-            if (profile.containsKey("sso_start_url") || profile.containsKey("sso_session")) {
-                throw new RefusedException("Profile '" + name + "' uses SSO, which the s3 provider does not support;"
-                        + " give it credential_process = aws configure export-credentials --profile " + name
-                        + " --format process");
+            if (AwsSso.uses(profile)) {
+                AwsSso sso = AwsSso.of(name, profile, profiles, environment, http, clock);
+                return new Refreshing(sso.toString(), sso, clock);
             }
             if (profile.containsKey(CREDENTIAL_PROCESS)) {
                 return process(profile.get(CREDENTIAL_PROCESS));
@@ -606,7 +605,7 @@ abstract class S3Credentials implements AutoCloseable {
             String secret = profile.get("aws_secret_access_key");
             if (id == null || id.isEmpty() || secret == null || secret.isEmpty()) {
                 throw new RefusedException("Profile '" + name + "' has no credentials (aws_access_key_id and"
-                        + " aws_secret_access_key, role_arn or credential_process)");
+                        + " aws_secret_access_key, role_arn, credential_process or SSO)");
             }
             String token = profile.get("aws_session_token");
             return fixed(new S3Signer.Credentials(id, secret, token == null || token.isEmpty() ? null : token));
@@ -744,7 +743,7 @@ abstract class S3Credentials implements AutoCloseable {
          * A failed answer of a credentials endpoint: a 4xx is refused (retrying does not help, except a throttled
          * request), anything else may pass.
          */
-        private static IOException failure(String what, S3Http.Response response) {
+        static IOException failure(String what, S3Http.Response response) {
             S3Xml.Error error = S3Xml.error(response.body());
             String message = what + " answered " + response.status() + (error.code().isEmpty() ? "" : " " + error.code())
                     + (error.message().isEmpty() ? "" : ": " + error.message());

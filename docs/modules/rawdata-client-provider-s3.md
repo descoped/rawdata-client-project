@@ -243,7 +243,7 @@ their order:
    STS `AssumeRoleWithWebIdentity`;
 4. the profile in `aws.profile` or `AWS_PROFILE` (or `default`) in `~/.aws/credentials` and `~/.aws/config`, if it has
    credentials: keys, a role to assume (`role_arn` with `source_profile` or `credential_source`), a
-   `web_identity_token_file`, or a `credential_process`;
+   `web_identity_token_file`, a `credential_process`, or IAM Identity Center (SSO, see below);
 5. container credentials (ECS, EKS Pod Identity: `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` or
    `AWS_CONTAINER_CREDENTIALS_FULL_URI`, with `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` or
    `AWS_CONTAINER_AUTHORIZATION_TOKEN`);
@@ -251,9 +251,22 @@ their order:
 
 The chain looks on the first request, takes the first source that applies, and keeps it. Temporary credentials are
 kept until five minutes before they expire, then fetched again. STS is called in the bucket's region, or at
-`AWS_ENDPOINT_URL_STS`. **SSO profiles are not supported**: give the profile
-`credential_process = aws configure export-credentials --profile <name> --format process` instead, which hands it
-the SSO session's credentials (after `aws sso login`).
+`AWS_ENDPOINT_URL_STS`.
+
+**SSO (IAM Identity Center).** A profile that signs in with SSO uses the token `aws sso login` keeps in
+`~/.aws/sso/cache`, exchanged for the role's credentials with the SSO portal's `GetRoleCredentials`, as the AWS
+SDKs do. Both forms of profile work:
+
+- `sso_session = <name>` with `sso_account_id` and `sso_role_name`, and a section `[sso-session <name>]` with
+  `sso_start_url` and `sso_region` (what `aws configure sso` writes). Within five minutes of expiring, the token is
+  refreshed with SSO-OIDC's `CreateToken` and written back to the cache, so the CLI and the provider share it. If
+  SSO-OIDC is down, a token still valid is used.
+- the older form, `sso_start_url` and `sso_region` in the profile itself: its token cannot be refreshed.
+
+Once the token cannot be had (no login yet, expired and not refreshable, or refused), the profile is refused with
+the login to run, `aws sso login --sso-session <name>` or `aws sso login --profile <name>`. The portal and SSO-OIDC
+are called in `sso_region`, or at `AWS_ENDPOINT_URL_SSO` and `AWS_ENDPOINT_URL_SSO_OIDC`. SSO suits a developer's
+machine; on AWS, a role (container, instance, web identity) needs no login.
 
 Without `s3.region`, the region is `aws.region`, `AWS_REGION`, the profile's `region`, then the instance metadata's.
 It is found when the client is created, so a missing region fails `RawdataClient.create`.
@@ -438,7 +451,8 @@ configuration.put("s3.sse-kms-key-id", "alias/rawdata");
 | `IllegalArgumentException` naming `s3.credentials`, `s3.path-style-access`, `s3.sse`, `s3.http.version` or `s3.http.connections` | a value outside the allowed set; they are case-sensitive | use exactly the values in the table |
 | `RawdataException: Starting the s3 client failed (set 's3.region'): No region: …` from `RawdataClient.create` | no `s3.region`, and the region chain found nothing | set `s3.region` or `AWS_REGION` |
 | `No AWS credentials found; tried …` on the first call | the default chain found nothing | set `AWS_PROFILE`, the `AWS_*` variables, or use a role |
-| `Profile '…' uses SSO, which the s3 provider does not support` | the profile is an SSO profile | give it `credential_process = aws configure export-credentials --profile <name> --format process` |
+| `Profile '…' has no SSO token in …` or `…'s SSO token expired at …` | no `aws sso login` yet, or the token expired and could not be refreshed | run the `aws sso login` the message names |
+| `The SSO portal refused profile '…''s token …` | the token was revoked, or the role is not assigned to you in that account | `aws sso login` again; check `sso_account_id` and `sso_role_name` |
 | `IllegalArgumentException` naming `s3.http.version` on Java 17 | `http-2` before 17.0.17, or `http-3` before Java 26 | use `http-1-1`, or a newer runtime |
 | a `RawdataException` whose cause is `NoSuchBucket` | the bucket name is wrong, or the bucket is in another account | fix `s3.bucket-name`; the provider never creates a bucket |
 | `AccessDenied` | the role lacks a permission in the table above, or the KMS key's | grant it |
@@ -470,6 +484,7 @@ packages); the JPMS smoke test (`src/it/jpms/run.sh`) covers the module path aga
 | `S3AvroStoreTest` | failures as `IOException` (`NoSuchBucket`, unreachable endpoint), the KMS key on the put, metadata, 409 retries, ETag pinning, the size and CRC32C check before a download, throttling reports, attempt timeouts (a transport that answers as the test says, for what S3Mock never does) |
 | `S3ClientTest` | each call's request and answers, virtual-hosted and path-style URIs, the retry budget as attempts, interrupts, expired credentials fetched again, throttling reports |
 | `S3CredentialsTest` | every credential source of the chain, profiles, refreshing before expiry, against the JDK's HTTP server playing STS, the container endpoint and IMDS |
+| `AwsSsoTest` | SSO profiles of both forms: the cached token, its refresh and write-back, the exchange for role credentials, and each refusal, against the JDK's HTTP server playing the SSO portal and SSO-OIDC |
 | `S3HttpTest` | both transports: bodies, errors, redirects not followed, deadlines, interrupts, HTTP versions |
 | `S3SignerTest` | SigV4 against AWS's S3 examples and the AWS SDK's signer |
 | `S3XmlTest` | S3's errors, listings and STS answers; document types refused |
@@ -541,7 +556,8 @@ name through `RawdataClientInitializer`, registered with `provides` in `module-i
 | [`S3Signer`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/S3Signer.java) | package-private SigV4 signer, for S3 and STS. |
 | [`S3Credentials`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/S3Credentials.java) | package-private credential kinds and the default chain. |
 | [`S3Endpoints`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/S3Endpoints.java) | package-private: the regional endpoint and the region chain. |
-| [`AwsEnvironment`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/AwsEnvironment.java), [`AwsProfiles`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/AwsProfiles.java) | package-private: the AWS settings of the environment and system properties, and the shared config and credentials files, read as the AWS CLI reads them. |
+| [`AwsEnvironment`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/AwsEnvironment.java), [`AwsProfiles`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/AwsProfiles.java) | package-private: the AWS settings of the environment and system properties, and the shared config and credentials files with their `[sso-session]` sections, read as the AWS CLI reads them. |
+| [`AwsSso`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/AwsSso.java) | package-private: an SSO profile's credentials, from the token `aws sso login` cached, refreshed through SSO-OIDC, exchanged with the portal's `GetRoleCredentials`. |
 | [`S3Xml`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/S3Xml.java) | package-private: S3's error and listing answers and STS's, read with the JDK's parser, document types refused. |
 | [`module-info.java`](../../rawdata-client-provider-s3/src/main/java/module-info.java) | requires the Avro engine, `java.net.http`, `java.xml` and `com.fasterxml.jackson.databind`; `provides RawdataClientInitializer`. The name ends in a digit, as the service's name does, so the module warning is suppressed. |
 | [`pom.xml`](../../rawdata-client-provider-s3/pom.xml) | the engine and Jackson; the AWS SDK at test scope; the tests compiled with `jdk.httpserver`. |

@@ -466,6 +466,11 @@ returns), it looks at the windows the crash left, in segment order:
 - A window that no longer belongs, because another writer went on in the meantime, is set aside as `*.invalid` and
   never uploaded, and so is every window after it. The writer fails fast once with `RawdataWriterConflictException`;
   the next publish starts a writer again, from the topic's end. 2.x left its temporary files on disk the same way.
+- Recovery's uploads are uploads like any other: they go through the client's circuit breaker and take a place
+  among its uploads at once (`avro-file.upload.max-concurrency`). While the breaker is open, `producer` fails fast
+  with "the store is unavailable: the circuit breaker is open" and uploads nothing; the windows stay in the folder,
+  and the topic's next `producer` after the breaker's pause recovers them. A recovery upload that fails counts
+  toward the breaker, and one that succeeds closes it.
 
 Recovery logs each window it uploads at INFO, and each it sets aside at ERROR, through `System.Logger` (see
 [logging](../logging-and-the-module-path.md#logging)).
@@ -526,7 +531,7 @@ The module has three test classes of its own, in the engine's package on the cla
 
 | Test | Covers |
 |---|---|
-| [`AvroTopicWriterTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroTopicWriterTest.java) | the window's failure paths, with an in-memory store whose uploads can be held back, failed or refused: a failed upload keeps every window sealed, a taken segment sets every window aside, back-pressure, the close timeout and recovery by the next writer, leftovers without messages, interrupted publishers and an interrupted writer start |
+| [`AvroTopicWriterTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroTopicWriterTest.java) | the window's failure paths, with an in-memory store whose uploads can be held back, failed or refused: a failed upload keeps every window sealed, a taken segment sets every window aside, back-pressure, the close timeout and recovery by the next writer (through the breaker and the limiter), leftovers without messages, interrupted publishers and an interrupted writer start |
 | [`AvroRangedReadTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroRangedReadTest.java) | the header summary, `lastMessage` reading only the last block, a seek reading only headers, a consumer going on after a failed read, malformed ranges |
 | [`AvroUploadLimiterTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroUploadLimiterTest.java) | AIMD: start at 4, one more per round at the limit up to the cap, halving at most once a second, never below 1 |
 

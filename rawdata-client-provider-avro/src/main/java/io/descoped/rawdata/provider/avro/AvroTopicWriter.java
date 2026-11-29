@@ -816,21 +816,7 @@ final class AvroTopicWriter {
      * @return false if the segment was taken
      */
     private boolean upload(Sealed sealed, byte[] content) throws IOException {
-        AvroUploadLimiter limiter = client.limiter();
-        boolean atLimit;
-        try {
-            atLimit = limiter.acquire();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new InterruptedIOException("Interrupted while waiting to upload segment " + sealed.segment());
-        }
-        boolean created = false;
-        try {
-            created = store.create(topic, sealed.segment(), content);
-            return created;
-        } finally {
-            limiter.release(created, atLimit);
-        }
+        return client.limiter().create(store, topic, sealed.segment(), content);
     }
 
     /**

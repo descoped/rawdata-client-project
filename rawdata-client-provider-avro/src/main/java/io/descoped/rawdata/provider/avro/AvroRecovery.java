@@ -5,6 +5,7 @@ import io.descoped.rawdata.api.RawdataWriterConflictException;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -18,7 +19,8 @@ import java.util.stream.Stream;
  * Recovers a topic's buffer folder when its writer starts, under the folder's lock and the topic's publish lock: the
  * windows a crash left are uploaded right after the topic's end (a sealed one unchanged, an open one cut back to its
  * complete blocks), removed if the store already has them, or set aside as {@code .invalid}. Runs once, before the
- * writer takes publishes, and uses nothing of the open window.
+ * writer takes publishes, and uses nothing of the open window. Its uploads go through the client's circuit breaker
+ * and upload limiter, as the writer's do.
  */
 final class AvroRecovery {
 
@@ -103,7 +105,7 @@ final class AvroRecovery {
                 Files.delete(file); // uploaded before the crash; only its removal was lost
                 return true;
             }
-        } else if (follows && store.create(topic, leftover.segment(), content)) {
+        } else if (follows && upload(leftover.segment(), content)) {
             recovered(file, leftover);
             return true;
         }
@@ -111,6 +113,38 @@ final class AvroRecovery {
                 + "follow the topic's end (another process wrote the topic); it is kept as " + file.getFileName() + AvroTopicWriter.INVALID_SUFFIX);
         AvroTopicWriter.invalidate(file);
         return false;
+    }
+
+    /**
+     * Uploads a leftover window as any window is uploaded: if the client's circuit breaker lets it, as one of the
+     * client's uploads at once ({@link AvroUploadLimiter}), telling the breaker how it went. While the breaker is
+     * open, the writer does not start; the window stays in the folder for the topic's next producer.
+     *
+     * @return false if the segment was taken
+     */
+    private boolean upload(long segment, byte[] content) throws IOException {
+        AvroCircuitBreaker breaker = client.breaker();
+        if (!breaker.tryStart()) {
+            throw new IOException("the store is unavailable: the circuit breaker is open after uploads failed. The window of"
+                    + " segment " + segment + " stays in " + folder + " and is uploaded when the topic's next producer starts");
+        }
+        boolean reported = false;
+        try {
+            boolean created = client.limiter().create(store, topic, segment, content);
+            breaker.succeeded(); // the store answered, also for a segment another writer took
+            reported = true;
+            return created;
+        } catch (IOException e) {
+            if (!(e instanceof InterruptedIOException)) {
+                breaker.failed(e); // the store's retries are spent
+                reported = true;
+            }
+            throw e;
+        } finally {
+            if (!reported) {
+                breaker.abandoned(); // no outcome: another upload may be the trial
+            }
+        }
     }
 
     /**

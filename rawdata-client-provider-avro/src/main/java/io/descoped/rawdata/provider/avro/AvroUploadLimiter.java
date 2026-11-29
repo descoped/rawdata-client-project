@@ -1,5 +1,7 @@
 package io.descoped.rawdata.provider.avro;
 
+import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
@@ -71,6 +73,31 @@ final class AvroUploadLimiter {
             roundSuccesses = 0;
         }
         notifyAll();
+    }
+
+    /**
+     * Creates a segment as one of the uploads that may run at once: waits for a place, and gives it back after,
+     * counting a success toward the next round. The writer's uploads and recovery's both come through here.
+     *
+     * @return what {@link AvroStore#create} returned: false if the segment was taken
+     * @throws InterruptedIOException if interrupted while waiting for a place
+     * @throws IOException            if the store fails
+     */
+    boolean create(AvroStore store, String topic, long segment, byte[] content) throws IOException {
+        boolean atLimit;
+        try {
+            atLimit = acquire();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Interrupted while waiting to upload segment " + segment + " of topic " + topic);
+        }
+        boolean created = false;
+        try {
+            created = store.create(topic, segment, content);
+            return created;
+        } finally {
+            release(created, atLimit);
+        }
     }
 
     /**

@@ -1047,6 +1047,97 @@ class AvroTopicWriterTest {
         }
     }
 
+    private Path leaveAWindow(String position) throws IOException {
+        Path topic = Files.createDirectories(folder.resolve("t"));
+        RawdataMessage left = RawdataMessage.builder().id(RawdataIds.generate()).position(position).build();
+        return Files.write(topic.resolve("0000000000000000000.sealed.avro"),
+                AvroSegments.encode(List.of(left), 0, RawdataIds.beginningOfTime(), 64));
+    }
+
+    /**
+     * While the circuit breaker is open, recovery uploads nothing: the producer fails fast, the window stays in the
+     * folder, and the topic's next producer, once the breaker's pause is over, uploads it.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void recoveryWhileTheBreakerIsOpenUploadsNothingAndKeepsTheWindow() throws Exception {
+        leaveAWindow("left");
+        GatedStore store = new GatedStore();
+        try (AvroRawdataClient client = client(store, 1 << 20, 4, 1, 1)) {
+            client.breaker().failed(new IOException("test: another topic's upload failed"));
+            assertEquals(AvroCircuitBreaker.State.OPEN, client.breaker().state());
+            RawdataException refused = assertThrows(RawdataException.class, () -> client.producer("t"));
+            assertTrue(refused.getMessage().contains("circuit breaker is open"), refused.getMessage());
+            assertEquals(1, store.uploading.getCount(), "nothing was uploaded");
+            assertEquals(List.of("0000000000000000000.sealed.avro"), files(), "the window waits");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            RawdataProducer producer = null;
+            while (producer == null) {
+                assertTrue(System.nanoTime() < deadline, "after the pause, the next producer recovers");
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+                try {
+                    producer = client.producer("t");
+                } catch (RawdataException e) {
+                    // still open
+                }
+            }
+            assertEquals(AvroCircuitBreaker.State.CLOSED, client.breaker().state(), "the trial was recovery's upload");
+            assertEquals("left", client.lastMessage("t").position());
+        }
+        assertEquals(List.of(), files());
+    }
+
+    /**
+     * A recovery upload that fails after the store's retries counts toward the circuit breaker, as any upload does.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aFailedRecoveryUploadCountsTowardTheBreaker() throws Exception {
+        leaveAWindow("left");
+        GatedStore store = new GatedStore();
+        store.outcome = GatedStore.Outcome.FAIL;
+        try (AvroRawdataClient client = client(store, 1 << 20, 4, 1, 30)) {
+            assertThrows(RawdataException.class, () -> client.producer("t"));
+            assertEquals(AvroCircuitBreaker.State.OPEN, client.breaker().state());
+        }
+        assertEquals(List.of("0000000000000000000.sealed.avro"), files(), "the window waits for the next writer");
+    }
+
+    /**
+     * A recovery upload is one of the client's uploads at once: with every place taken, it waits for one.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aRecoveryUploadWaitsForAPlaceAmongTheClientsUploads() throws Exception {
+        leaveAWindow("left");
+        GatedStore store = new GatedStore();
+        try (AvroRawdataClient client = client(store, 1 << 20, 4)) {
+            AvroUploadLimiter limiter = client.limiter();
+            int places = limiter.limit();
+            for (int i = 0; i < places; i++) {
+                limiter.acquire();
+            }
+            Thread recovering = new Thread(() -> client.producer("t"));
+            recovering.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (recovering.getState() != Thread.State.WAITING) {
+                assertTrue(System.nanoTime() < deadline, "recovery waits for a place");
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+            assertEquals(1, store.uploading.getCount(), "nothing was uploaded while every place was taken");
+            limiter.release(false, false);
+            recovering.join(TimeUnit.SECONDS.toMillis(30));
+            assertFalse(recovering.isAlive());
+            assertEquals(Set.of("t/0"), store.segments.keySet());
+            for (int i = 1; i < places; i++) {
+                limiter.release(false, false);
+            }
+        }
+    }
+
     /**
      * A thread with its interrupt flag set gets a producer like any other: the writer takes the folder's lock and
      * uploads what a crash left. The flag is kept.

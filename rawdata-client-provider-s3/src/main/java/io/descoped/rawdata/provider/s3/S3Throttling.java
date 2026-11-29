@@ -31,9 +31,18 @@ final class S3Throttling implements ExecutionInterceptor {
 
     private final AtomicReference<Runnable> listener = new AtomicReference<>(() -> { });
     private final MetricPublisher timeouts = new MetricPublisher() {
+        /**
+         * The metrics of one segment put: each attempt that timed out is reported. The SDK publishes them once per
+         * put, when it ends, on the calling thread, whether it succeeded or failed; so a timed-out attempt is reported
+         * when its put ends, not when it timed out, as in gcs. That makes no difference to the engine's limiter.
+         */
         @Override
         public void publish(MetricCollection call) {
-            reportTimeouts(call);
+            call.children().forEach(attempt -> attempt.metricValues(CoreMetric.ERROR_TYPE).forEach(type -> {
+                if (CONFIGURED_TIMEOUT.equals(type)) {
+                    listener.get().run();
+                }
+            }));
         }
 
         @Override
@@ -60,19 +69,6 @@ final class S3Throttling implements ExecutionInterceptor {
      */
     MetricPublisher timeouts() {
         return timeouts;
-    }
-
-    /**
-     * The metrics of one segment put: each attempt that timed out is reported. The SDK publishes them once per put,
-     * when it ends, on the calling thread, whether it succeeded or failed; so a timed-out attempt is reported when its
-     * put ends, not when it timed out, as in gcs. That makes no difference to the engine's limiter.
-     */
-    private void reportTimeouts(MetricCollection call) {
-        call.children().forEach(attempt -> attempt.metricValues(CoreMetric.ERROR_TYPE).forEach(type -> {
-            if (CONFIGURED_TIMEOUT.equals(type)) {
-                listener.get().run();
-            }
-        }));
     }
 
     private static boolean isSegmentUpload(SdkRequest request) {

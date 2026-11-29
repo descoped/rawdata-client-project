@@ -160,12 +160,13 @@ This is why every request can be retried safely: a retried upload never overwrit
 
 ### Generation pinning
 
-When a consumer opens a segment, the store reads the object's generation, size and CRC32C once, and reads every
-range of the segment from that generation (`generation=<n>` on each download). A segment is large (up to
-`avro-file.max.bytes`), so it is read in ranges: a seek reads only its header, `lastMessage` only its last block.
-Pinning makes sure all those ranges come from the same object. The engine never replaces a segment, but if one is
-replaced by hand, reads of the old generation fail with an `IOException` ("Generation … is gone") instead of
-mixing the bytes of two objects.
+When a consumer opens a segment, the store downloads its first 8 KiB, which hold the header, and learns the object's
+generation and size from that response (`x-goog-generation`, and the total in `Content-Range`). It reads every later
+range from that generation (`generation=<n>` on each download), and a read within the first 8 KiB costs no request.
+A segment is large (up to `avro-file.max.bytes`), so it is read in ranges: a seek reads only its header, which is the
+open itself, one request; `lastMessage` adds its last block. Pinning makes sure all those ranges come from the same
+object. The engine never replaces a segment, but if one is replaced by hand, reads beyond the first 8 KiB fail with an
+`IOException` ("Generation … is gone") instead of mixing the bytes of two objects.
 
 ### The CRC32C upload hash
 
@@ -231,6 +232,7 @@ The JSON API calls it makes:
 |---|---|
 | upload | `POST /upload/storage/v1/b/<bucket>/o?uploadType=media&name=<object>&ifGenerationMatch=<n>`, one request with the whole object |
 | download | `GET /storage/v1/b/<bucket>/o/<object>?alt=media` |
+| open a segment | the same with a `Range: bytes=0-8191` header; the generation from `x-goog-generation`, the size from `Content-Range` (a smaller object comes whole with 200; an empty one is 416, then object info) |
 | download a range | the same with `&generation=<n>` and a `Range: bytes=<from>-<to>` header; expects 206 |
 | object info | `GET /storage/v1/b/<bucket>/o/<object>?fields=generation,size,crc32c` |
 | list | `GET /storage/v1/b/<bucket>/o?prefix=<folder>&delimiter=/`, following `nextPageToken` |
@@ -519,9 +521,9 @@ Things to keep in mind:
 | Test | What it checks | Against |
 |---|---|---|
 | `GcsContractTest` | the provider contract (`AvroClientContractTest`, which extends `RawdataClientContractTest`), unchanged, with a missing bucket declared | `fsouza/fake-gcs-server` in Docker (Testcontainers) |
-| `GcsStoreContractTest` | the Avro store contract (`AvroStoreContractTest`), and generation pinning | the fake GCS server |
+| `GcsStoreContractTest` | the Avro store contract (`AvroStoreContractTest`), and generation pinning beyond the start that open read | the fake GCS server |
 | `GcsProviderTest` | the objects in the bucket and the configuration checks | the fake GCS server |
-| `GcsClientTest` | retries, statuses, the CRC32C header, name encoding, paging, token retries and the 401 refresh | a local `jdk.httpserver` playing GCS |
+| `GcsClientTest` | retries, statuses, the CRC32C header, name encoding, paging, token retries and the 401 refresh, and the start of an object (its generation and size from the headers, a missing, empty or undescribed one) | a local `jdk.httpserver` playing GCS |
 | `GcsIntegrityTest` | the lost-response check by size and CRC32C, timeouts reported as throttling, a token endpoint's timeout not reported, an interrupted request not retried | a local server, and an HTTP client that always times out |
 | `GcsCredentialsTest` | the JWT, refresh tokens, the metadata server, token lifetimes, one fetch for requests refused together, a fetch that fails or is interrupted, Application Default Credentials in Google's order, refused file types | a local server playing Google's token endpoint and the metadata server |
 | `GcsHttpTest` | requests spread over the HTTP clients in turn | nothing |

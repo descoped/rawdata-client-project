@@ -43,6 +43,7 @@ final class GcsClient {
     private static final int PARTIAL_CONTENT = 206;
     private static final int UNAUTHORIZED = 401;
     private static final int NOT_FOUND = 404;
+    private static final int RANGE_NOT_SATISFIABLE = 416;
     private static final int PRECONDITION_FAILED = 412;
     private static final int TOO_MANY_REQUESTS = 429;
     private static final int SERVICE_UNAVAILABLE = 503;
@@ -157,6 +158,16 @@ final class GcsClient {
     }
 
     /**
+     * The first bytes of an object, with the generation and the size the response named.
+     *
+     * @param generation the generation the bytes are of
+     * @param size       the object's size in bytes
+     * @param start      its first bytes: as many as were asked for, or all of a smaller object
+     */
+    record ObjectStart(long generation, long size, byte[] start) {
+    }
+
+    /**
      * Registers what to do when GCS throttles a segment upload (429, 503) or it times out, on any attempt. Other
      * requests are not reported: they say nothing about the bucket's upload capacity.
      */
@@ -188,6 +199,60 @@ final class GcsClient {
             throw new IOException("GCS returned no " + field + " for " + object);
         }
         return value.isNumber() ? value.asLong() : Long.parseLong(value.asText()); // GCS sends int64 as a string
+    }
+
+    /**
+     * Downloads the first bytes of the object's current generation, and learns which generation and size that is from
+     * the response's {@code x-goog-generation} and {@code Content-Range}: one request instead of a metadata read and a
+     * ranged one.
+     *
+     * @param length how many bytes to read at most
+     * @return the start, or empty if there is no such object
+     */
+    Optional<ObjectStart> downloadStart(String bucket, String object, int length) throws IOException {
+        URI uri = URI.create(objectUri(bucket, object) + "?alt=media");
+        String range = "bytes=0-" + (length - 1);
+        HttpResponse<byte[]> response = send(() -> HttpRequest.newBuilder(uri).header("Range", range).GET());
+        int status = response.statusCode();
+        if (status == NOT_FOUND) {
+            return Optional.empty();
+        }
+        if (status == RANGE_NOT_SATISFIABLE) { // an empty object has no first byte
+            return info(bucket, object).map(info -> new ObjectStart(info.generation(), info.size(), new byte[0]));
+        }
+        if (status != PARTIAL_CONTENT && status != OK) {
+            expect(response, "Downloading " + range + " of " + object);
+        }
+        byte[] body = response.body();
+        long generation = header(response, "x-goog-generation", object);
+        long size;
+        if (status == PARTIAL_CONTENT) {
+            String contentRange = response.headers().firstValue("Content-Range").orElse("");
+            int slash = contentRange.lastIndexOf('/');
+            try {
+                size = Long.parseLong(contentRange.substring(slash + 1).trim());
+            } catch (RuntimeException e) {
+                throw new IOException("GCS sent no object size for " + range + " of " + object + ": Content-Range '"
+                        + contentRange + "'", e);
+            }
+        } else if (body.length <= length) { // the whole object, smaller than the range
+            size = body.length;
+        } else {
+            throw new IOException("GCS sent the whole of " + object + " for " + range); // the Range header was ignored
+        }
+        if (body.length != Math.min(length, size)) {
+            throw new IOException("GCS sent " + body.length + " bytes of " + object + " for " + range + " of " + size);
+        }
+        return Optional.of(new ObjectStart(generation, size, body));
+    }
+
+    private static long header(HttpResponse<?> response, String name, String object) throws IOException {
+        String value = response.headers().firstValue(name).orElseThrow(() -> new IOException("GCS sent no " + name + " for " + object));
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            throw new IOException("GCS sent " + name + " '" + value + "' for " + object, e);
+        }
     }
 
     /**

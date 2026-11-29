@@ -3,8 +3,12 @@ package io.descoped.rawdata.provider.gcs;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -90,6 +94,70 @@ class GcsClientTest {
             IOException denied = assertThrows(IOException.class, () -> client.delete("b", "o"));
             assertTrue(denied.getMessage().contains("HTTP 403") && denied.getMessage().contains("robot has no access"), denied.getMessage());
             assertEquals(4, gcs.requests.size(), "nothing was retried");
+        }
+    }
+
+    /**
+     * The start of an object names its generation and size: from Content-Range when GCS sends a part, from the body
+     * when it sends a small object whole; one request, with the Range header.
+     */
+    @Test
+    void theStartOfAnObjectNamesItsGenerationAndSize() throws Exception {
+        try (LocalHttp gcs = new LocalHttp(request -> request.path().endsWith("/part")
+                ? new LocalHttp.Response(206, "abcd", Map.of("x-goog-generation", "17", "Content-Range", "bytes 0-3/100"))
+                : new LocalHttp.Response(200, "ab", Map.of("x-goog-generation", "18")))) {
+            GcsClient client = new GcsClient(gcs.root(), GcsCredentials.NONE);
+            GcsClient.ObjectStart part = client.downloadStart("b", "part", 4).orElseThrow();
+            assertEquals(17, part.generation());
+            assertEquals(100, part.size());
+            assertArrayEquals("abcd".getBytes(StandardCharsets.UTF_8), part.start());
+            GcsClient.ObjectStart whole = client.downloadStart("b", "whole", 4).orElseThrow();
+            assertEquals(18, whole.generation());
+            assertEquals(2, whole.size());
+            assertEquals("bytes=0-3", gcs.requests.get(0).header("Range"));
+            assertEquals(2, gcs.requests.size());
+        }
+    }
+
+    /**
+     * No object is empty; an empty object (416, no first byte) is read from its metadata.
+     */
+    @Test
+    void theStartOfAMissingOrEmptyObject() throws Exception {
+        try (LocalHttp gcs = new LocalHttp(request -> {
+            if (request.path().endsWith("/missing")) {
+                return LocalHttp.Response.json(404, "{}");
+            }
+            return request.query().contains("alt=media")
+                    ? LocalHttp.Response.json(416, "{}")
+                    : LocalHttp.Response.json(200, "{\"generation\":\"5\",\"size\":\"0\"}");
+        })) {
+            GcsClient client = new GcsClient(gcs.root(), GcsCredentials.NONE);
+            assertTrue(client.downloadStart("b", "missing", 4).isEmpty());
+            GcsClient.ObjectStart empty = client.downloadStart("b", "empty", 4).orElseThrow();
+            assertEquals(5, empty.generation());
+            assertEquals(0, empty.size());
+            assertEquals(0, empty.start().length);
+        }
+    }
+
+    /**
+     * A start GCS does not describe, or sends wrong, fails instead of being guessed at.
+     */
+    @Test
+    void aStartThatIsNotDescribedFails() throws Exception {
+        try (LocalHttp gcs = new LocalHttp(request -> switch (request.path().substring(request.path().lastIndexOf('/') + 1)) {
+            case "nogeneration" -> new LocalHttp.Response(206, "abcd", Map.of("Content-Range", "bytes 0-3/100"));
+            case "badgeneration" -> new LocalHttp.Response(206, "abcd", Map.of("x-goog-generation", "x", "Content-Range", "bytes 0-3/100"));
+            case "norange" -> new LocalHttp.Response(206, "abcd", Map.of("x-goog-generation", "1"));
+            case "short" -> new LocalHttp.Response(206, "ab", Map.of("x-goog-generation", "1", "Content-Range", "bytes 0-1/100"));
+            case "ignored" -> new LocalHttp.Response(200, "abcdef", Map.of("x-goog-generation", "1"));
+            default -> LocalHttp.Response.json(403, "{}");
+        })) {
+            GcsClient client = new GcsClient(gcs.root(), GcsCredentials.NONE);
+            for (String object : List.of("nogeneration", "badgeneration", "norange", "short", "ignored", "denied")) {
+                assertThrows(IOException.class, () -> client.downloadStart("b", object, 4), object);
+            }
         }
     }
 

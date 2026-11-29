@@ -169,13 +169,37 @@ harmless. A remove is a `DeleteObject`.
 The provider builds its `S3Client` on the SDK's `url-connection-client`, which runs on the JDK's
 `HttpURLConnection`. The SDK's other HTTP clients (Apache, Apache 5, Netty, the CRT) are excluded from the
 dependencies and banned by the Maven Enforcer, so they never reach your application through this module. The client
-uses a 10-second connection timeout and a 5-minute socket timeout, and the SDK's standard retry strategy (throttling,
+uses a 10-second connection timeout, a socket timeout a minute longer than the largest segment's attempt timeout (see
+[throttling feedback](#throttling-feedback)), and the SDK's standard retry strategy (throttling,
 5xx and I/O errors) with gcs's backoff: 200 ms doubling to 5 s, half jitter, and as many attempts as fit the retry
 budget (`retry.max-seconds`, 60: 16 attempts). The SDK's own circuit breaker, a token bucket that stops retries for
 the whole client after about 100 failed attempts without a word, is turned off; the engine's
 [circuit breaker](rawdata-client-provider-avro.md#failures) holds uploads back instead, the same in every provider.
 An attempt may take 60 s, and a segment put as long as its bytes need at 1 MiB/s (64 s for a 64 MiB window, 1024 s
 for 1 GiB), so a stalled request is given up and retried, and the timeout is reported as throttling.
+
+### Upload concurrency, measured
+
+The engine runs up to `avro-file.upload.max-concurrency` uploads of a client at once (16), starting at 4 and growing
+while uploads succeed. Measured with `S3TransportBenchmarkTest` against a bucket in eu-north-1: 8 MiB segments,
+4 times as many as run at once, each setting three times, interleaved; upload throughput as the mean (range), and
+64 KiB range reads by the same client while the uploads run:
+
+| Uploads at once | From a client in Norway (32 segments) | Read p95 | From inside eu-north-1 (Fargate, 4 vCPU) | Read p95 |
+|---|---|---|---|---|
+| 4 | 31 MiB/s (29–34) | 43 ms | 252 MiB/s (238–266) | 130 ms |
+| 8 | 44 MiB/s (40–46) | 43 ms | 450 MiB/s (433–483) | 199 ms |
+| 16 (the default) | 59 MiB/s (57–60) | 43 ms | 522 MiB/s (480–573) | 302 ms |
+| 32 | 71 MiB/s or more (69–72) | 45–113 ms | 789 MiB/s (691–920) | 631 ms |
+
+S3 throttled none of these uploads. Throughput grows with every step, within the region about half again from 16 to
+32, but a client's own reads wait longer while its uploads run, and each upload holds its window on the heap, so 32
+at once holds twice the memory (2 GiB at the default 64 MiB windows). From the client in Norway, 32 at once ran as a
+single wave, so its figure is a lower bound. One at a time, a lookup (`HeadObject`) took 23 ms from Norway and 14 ms
+within the region, a small upload 42 and 34 ms.
+
+The default stays 16. Raise `avro-file.upload.max-concurrency` where uploads must go faster, the heap holds the
+windows, and reads during uploads may wait longer.
 
 ### Credentials and region come from the SDK
 

@@ -306,6 +306,67 @@ class AwsSsoTest {
     }
 
     /**
+     * Hardening as the SDKs do: a profile's sso_region must be its session's; a cache or an answer that is not JSON is
+     * refused or failed without quoting it (it may hold a token); a long error answer is cut short in the message.
+     */
+    @Test
+    void whatTheSdksCheckIsChecked() throws IOException {
+        file(".aws/config", SESSION_CONFIG.replace("[profile dev]\n", "[profile dev]\nsso_region = us-east-1\n"));
+        String message = assertThrows(S3Credentials.RefusedException.class, () -> profile("dev").get()).getMessage();
+        assertTrue(message.contains("sso_region other than"), message);
+        file(".aws/config", SESSION_CONFIG.replace("[profile dev]\n", "[profile dev]\nsso_region = EU-WEST-1\n"));
+        cache("my-sso", token("t", NOW.plus(Duration.ofHours(4)), true));
+        assertEquals("ASIASSO", profile("dev").get().orElseThrow().accessKeyId(), "the same region in another case");
+
+        file(".aws/config", SESSION_CONFIG);
+        cache("my-sso", "{\"accessToken\": aoaSECRETTOKENVALUE123}");
+        message = assertThrows(S3Credentials.RefusedException.class, () -> profile("dev").get()).getMessage();
+        assertTrue(message.contains("aws sso login") && !message.contains("SECRET"), message);
+
+        cache("my-sso", token("t", NOW.plus(Duration.ofHours(4)), true));
+        server.handler(r -> FakeServer.Answer.of(200, "roleCredentials: SECRETVALUE"));
+        message = assertThrows(IOException.class, () -> profile("dev").get()).getMessage();
+        assertTrue(message.contains("no JSON") && !message.contains("SECRET"), message);
+
+        server.handler(r -> FakeServer.Answer.of(500, "x".repeat(5_000)));
+        message = assertThrows(IOException.class, () -> profile("dev").get()).getMessage();
+        assertTrue(message.length() < 600, "cut short: " + message.length());
+    }
+
+    /**
+     * A refresh that finds the cache gone (aws sso logout removed it meanwhile) does not write it back.
+     */
+    @Test
+    void aLogoutIsNotUndoneByARefresh() throws IOException {
+        file(".aws/config", SESSION_CONFIG);
+        Path cache = cache("my-sso", token("old", NOW.plus(Duration.ofMinutes(2)), true));
+        server.handler(r -> {
+            if (r.path().equals("/oidc/token")) {
+                try {
+                    Files.delete(cache); // the logout, while the refresh is in flight
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+                return FakeServer.Answer.of(200, "{\"accessToken\":\"new\",\"expiresIn\":3600}");
+            }
+            return FakeServer.Answer.of(200, "{\"roleCredentials\":{\"accessKeyId\":\"A\",\"secretAccessKey\":\"s\","
+                    + "\"expiration\":" + ROLE_EXPIRES.toEpochMilli() + "}}");
+        });
+        assertEquals("A", profile("dev").get().orElseThrow().accessKeyId());
+        assertFalse(Files.exists(cache), "the logout stands");
+    }
+
+    @Test
+    void theHomeFolderIsFoundAsTheSdksFindIt() {
+        Map<String, String> windows = Map.of("os.name", "Windows 11", "user.home", "C:\\jvm");
+        assertEquals(Path.of("/home/me"), AwsEnvironment.home(Map.of("HOME", "/home/me")::get, Map.of("user.home", "/jvm")::get));
+        assertEquals(Path.of("/jvm"), AwsEnvironment.home(Map.<String, String>of()::get, Map.of("user.home", "/jvm")::get));
+        assertEquals(Path.of("C:\\Users\\me"), AwsEnvironment.home(Map.of("USERPROFILE", "C:\\Users\\me")::get, windows::get));
+        assertEquals(Path.of("D:\\me"), AwsEnvironment.home(Map.of("HOMEDRIVE", "D:", "HOMEPATH", "\\me")::get, windows::get));
+        assertEquals(Path.of("C:\\jvm"), AwsEnvironment.home(Map.<String, String>of()::get, windows::get));
+    }
+
+    /**
      * {@code [sso-session]} sections are read from the config file only, apart from the profiles.
      */
     @Test

@@ -118,13 +118,30 @@ final class S3AvroStore implements AvroStore {
         return needed.compareTo(MIN_ATTEMPT_TIMEOUT) > 0 ? needed : MIN_ATTEMPT_TIMEOUT;
     }
 
+    /**
+     * The HTTP client's socket timeout: a minute longer than the attempt timeout of the largest segment, so a stalled
+     * attempt of every request, a segment put included, ends at its attempt timeout ({@code ConfiguredTimeout}, which
+     * {@link S3Throttling} reports), never at the socket's.
+     *
+     * @param largestSegment the most bytes a segment can hold: a window's size plus one publish call
+     * @return the timeout
+     */
+    static Duration socketTimeout(long largestSegment) {
+        return attemptTimeout(largestSegment).plusMinutes(1);
+    }
+
     @Override
     public boolean create(String topic, long segment, byte[] content) throws IOException {
         String key = segment(topic, segment);
         for (int conflicts = 0; ; conflicts++) {
             try {
                 s3.putObject(put(key, "avro/binary").ifNoneMatch("*").checksumCRC32C(AvroChecksums.crc32c(content))
-                                .overrideConfiguration(o -> o.apiCallAttemptTimeout(attemptTimeout(content.length))).build(),
+                                .overrideConfiguration(o -> {
+                                    o.apiCallAttemptTimeout(attemptTimeout(content.length));
+                                    if (throttling != null) {
+                                        o.addMetricPublisher(throttling.timeouts()); // each attempt that timed out is reported
+                                    }
+                                }).build(),
                         // the engine's own array, read on each attempt and never copied: the engine reads each window into
                         // a new array and never changes it during its upload; S3 refuses the put if the bytes it got differ
                         RequestBody.fromContentProvider(ContentStreamProvider.fromByteArrayUnsafe(content), content.length,

@@ -117,7 +117,8 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         S3ClientBuilder builder = S3Client.builder()
                 .httpClientBuilder(UrlConnectionHttpClient.builder()
                         .connectionTimeout(Duration.ofSeconds(10))
-                        .socketTimeout(Duration.ofMinutes(5)))
+                        // a window closes once it reaches its size, so it exceeds it by at most its last publish
+                        .socketTimeout(S3AvroStore.socketTimeout(window.maxBytes() + limits.maxPublishBytes())))
                 .credentialsProvider(credentials)
                 .overrideConfiguration(override -> override.retryStrategy(retryStrategy(AvroConfiguration.retryMaxSeconds(configuration)))
                         .apiCallAttemptTimeout(S3AvroStore.MIN_ATTEMPT_TIMEOUT)

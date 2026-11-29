@@ -11,6 +11,11 @@
   16 uploads at once, the JDK's single HTTP/2 connection, the default before, carried less than half of HTTP/1.1's
   throughput. `http-2` defaults to 8 connections. `http-3` needs a Java 26 or later runtime and is refused on older
   ones; the class files stay Java 17.
+- s3 (concurrency review): each attempt of a segment upload that hits its timeout is reported as throttling, also one a
+  retry then saves, as gcs reports it; before, a timeout counted only when the whole put failed. The HTTP socket
+  timeout is now a minute longer than the attempt timeout of the largest segment (window size plus one publish), so a
+  stalled put of any size ends at its attempt timeout, which is reported; it was 5 minutes, shorter than the attempt
+  timeout of a segment over 300 MiB.
 - `gcs` has opt-in live tests against a real bucket (`-Drawdata.gcs.live=true`, never in CI): the contract, and a
   token fetched again on expiry and on a 401. Both pass against Google.
 - Two guarantees in every provider, checked by the TCK (`aReturnedPublishSurvivesACrashAndLastMessageHoldsItOnceAProducerExists`,

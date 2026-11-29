@@ -12,6 +12,7 @@ module io.descoped.rawdata.provider.s3 {
     requires software.amazon.awssdk.services.s3;
     requires software.amazon.awssdk.http.urlconnection;
     requires software.amazon.awssdk.core;
+    requires software.amazon.awssdk.metrics;
     requires software.amazon.awssdk.awscore;
     requires software.amazon.awssdk.auth;
     requires software.amazon.awssdk.regions;

@@ -12,7 +12,8 @@ pnpm check-links   # every link of out/ leads to a page, a heading or a file of 
 ```
 
 The build reads the Markdown files as they are in the working tree. `.github/workflows/pages.yml` builds the site and
-publishes it when `docs/`, `site/` or the workflow changes on `master`.
+publishes it when `docs/`, `site/` or the workflow changes on `master`; on a pull request that changes them, it builds
+the site and checks its links without publishing.
 
 ## Where the pages come from
 

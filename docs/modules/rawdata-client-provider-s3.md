@@ -141,7 +141,9 @@ put** (a `PutObject` with `If-None-Match: *`) that, also when a retry then saves
 
 - got a 503 or a 429 (it sees each response as an SDK execution interceptor), or
 - hit its attempt timeout (it reads each attempt's error type as the put's metric publisher, which only segment puts
-  carry). The socket timeout (5 minutes) is longer than any attempt timeout, so a stalled put always ends this way.
+  carry), when the put ends, whether a retry saved it or not. The HTTP client's socket timeout is a minute longer
+  than the attempt timeout of the largest segment (`avro-file.max.bytes` plus `rawdata.limits.max-publish-bytes`, at
+  1 MiB a second), so a stalled put always ends this way.
 
 Reads and metadata writes are not reported: they say nothing about the bucket's upload capacity. The engine halves
 its upload concurrency on a report, at most once a second, and grows it again after uploads succeed (AIMD, see

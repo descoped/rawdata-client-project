@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * the SDK makes, also one a retry then saves, as gcs reports. As an interceptor it sees each attempt's response: 503
  * (S3's {@code SlowDown}) and 429. As the metric publisher of segment puts it sees each attempt's error type, after the
  * call: an attempt that hit its configured timeout ({@code ConfiguredTimeout}) counts too, as a request timeout does
- * in gcs; an I/O failure does not, in either. Only segment puts count (the store sends them, and only them, with
+ * in gcs; an I/O failure does not, in either. The socket timeout is longer than any segment's attempt timeout
+ * ({@link S3AvroStore#socketTimeout}), so a stalled attempt always ends as {@code ConfiguredTimeout}. Only segment puts count (the store sends them, and only them, with
  * {@code If-None-Match: *}, and only they carry this publisher): a read or a metadata write says nothing about the
  * bucket's upload capacity.
  */
@@ -43,7 +44,9 @@ final class S3Throttling implements ExecutionInterceptor, MetricPublisher {
     }
 
     /**
-     * The metrics of one segment put: each attempt that timed out is reported.
+     * The metrics of one segment put: each attempt that timed out is reported. The SDK calls this once per put, when
+     * it ends, on the calling thread, whether it succeeded or failed; so a timed-out attempt is reported when its put
+     * ends, not when it timed out, as in gcs. That makes no difference to the engine's limiter.
      */
     @Override
     public void publish(MetricCollection call) {

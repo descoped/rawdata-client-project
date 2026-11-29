@@ -1,22 +1,21 @@
 package io.descoped.rawdata.provider.s3;
 
 import io.descoped.rawdata.provider.avro.AvroChecksums;
+import io.descoped.rawdata.api.spi.RawdataLimits;
 import io.descoped.rawdata.provider.avro.AvroStore;
+import io.descoped.rawdata.provider.avro.AvroUploadWindow;
 import io.descoped.rawdata.provider.s3.test.S3Mock;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.ResponseBytes;
-
-import software.amazon.awssdk.core.SdkResponse;
-
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.ExecutableHttpRequest;
 import software.amazon.awssdk.http.HttpExecuteRequest;
 import software.amazon.awssdk.http.HttpExecuteResponse;
 import software.amazon.awssdk.http.SdkHttpClient;
-
 import software.amazon.awssdk.http.SdkHttpResponse;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
@@ -37,12 +36,12 @@ import java.io.InterruptedIOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Arrays;
-
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -372,13 +371,63 @@ class S3AvroStoreTest {
     void eachTimedOutAttemptOfASegmentUploadIsReported() {
         AtomicInteger calls = new AtomicInteger();
         AtomicInteger throttled = new AtomicInteger();
+        S3Throttling throttling = new S3Throttling();
+        throttling.onThrottled(throttled::incrementAndGet);
+        // two attempts in three hang until their timeout ends them
+        try (S3Client s3 = hangingS3(calls, call -> call % 3 != 0, 5, throttling)) {
+            // the store gives only segment puts the publisher; the interceptor sees every request
+            s3.headObject(head -> head.bucket("b").key("k").overrideConfiguration(o -> o
+                    .apiCallAttemptTimeout(Duration.ofMillis(200))));
+            assertEquals(0, throttled.get(), "a read is not reported");
+            s3.putObject(put -> put.bucket("b").key("s").ifNoneMatch("*").overrideConfiguration(o -> o
+                    .apiCallAttemptTimeout(Duration.ofMillis(200)).addMetricPublisher(throttling)),
+                    RequestBody.fromBytes(new byte[]{1}));
+        }
+        assertEquals(6, calls.get());
+        assertEquals(2, throttled.get(), "the segment put's two timed-out attempts, though its third succeeded");
+    }
+
+    /**
+     * A segment put whose every attempt times out fails, and each of its attempts is reported all the same.
+     */
+    @Test
+    void aSegmentUploadThatOnlyTimesOutReportsEachAttempt() {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicInteger throttled = new AtomicInteger();
+        S3Throttling throttling = new S3Throttling();
+        throttling.onThrottled(throttled::incrementAndGet);
+        try (S3Client s3 = hangingS3(calls, call -> true, 2, throttling)) {
+            assertThrows(SdkClientException.class, () -> s3.putObject(put -> put.bucket("b").key("s").ifNoneMatch("*")
+                    .overrideConfiguration(o -> o.apiCallAttemptTimeout(Duration.ofMillis(200)).addMetricPublisher(throttling)),
+                    RequestBody.fromBytes(new byte[]{1})));
+        }
+        assertEquals(2, calls.get());
+        assertEquals(2, throttled.get(), "both attempts of the failed put");
+    }
+
+    /**
+     * The socket timeout outlasts the attempt timeout of the largest segment the limits allow, so a stalled segment
+     * put ends at its attempt timeout, which is reported, and never at the socket's, which is not.
+     */
+    @Test
+    void theSocketTimeoutOutlastsEveryAttemptTimeout() {
+        long largest = AvroUploadWindow.MAX_BYTES_LIMIT + (long) RawdataLimits.MAX_PUBLISH_BYTES_CEILING;
+        assertTrue(S3AvroStore.socketTimeout(largest).compareTo(S3AvroStore.attemptTimeout(largest)) > 0);
+        assertTrue(S3AvroStore.socketTimeout(1).compareTo(S3AvroStore.MIN_ATTEMPT_TIMEOUT) > 0);
+    }
+
+    /**
+     * A client whose HTTP calls hang, when {@code hangs} says so, until the attempt timeout interrupts them, and
+     * otherwise answer 200.
+     */
+    private static S3Client hangingS3(AtomicInteger calls, IntPredicate hangs, int maxAttempts, S3Throttling throttling) {
         SdkHttpClient http = new SdkHttpClient() {
             @Override
             public ExecutableHttpRequest prepareRequest(HttpExecuteRequest request) {
                 return new ExecutableHttpRequest() {
                     @Override
                     public HttpExecuteResponse call() throws IOException {
-                        if (calls.incrementAndGet() % 3 != 0) { // two attempts hang until their timeout ends them
+                        if (hangs.test(calls.incrementAndGet())) {
                             try {
                                 new CountDownLatch(1).await();
                             } catch (InterruptedException e) {
@@ -403,23 +452,11 @@ class S3AvroStoreTest {
                 // nothing to close
             }
         };
-        S3Throttling throttling = new S3Throttling();
-        throttling.onThrottled(throttled::incrementAndGet);
-        try (S3Client s3 = S3Client.builder().httpClient(http).region(Region.US_EAST_1)
+        return S3Client.builder().httpClient(http).region(Region.US_EAST_1)
                 .credentialsProvider(AnonymousCredentialsProvider.create())
                 .endpointOverride(URI.create("http://127.0.0.1:1")).forcePathStyle(true)
                 .overrideConfiguration(override -> override.addExecutionInterceptor(throttling)
-                        .retryStrategy(retry -> retry.maxAttempts(5).backoffStrategy(BackoffStrategy.retryImmediately())))
-                .build()) {
-            // the store gives only segment puts the publisher; the interceptor sees every request
-            s3.headObject(head -> head.bucket("b").key("k").overrideConfiguration(o -> o
-                    .apiCallAttemptTimeout(Duration.ofMillis(200))));
-            assertEquals(0, throttled.get(), "a read is not reported");
-            s3.putObject(put -> put.bucket("b").key("s").ifNoneMatch("*").overrideConfiguration(o -> o
-                    .apiCallAttemptTimeout(Duration.ofMillis(200)).addMetricPublisher(throttling)),
-                    RequestBody.fromBytes(new byte[]{1}));
-        }
-        assertEquals(6, calls.get());
-        assertEquals(2, throttled.get(), "the segment put's two timed-out attempts, though its third succeeded");
+                        .retryStrategy(retry -> retry.maxAttempts(maxAttempts).backoffStrategy(BackoffStrategy.retryImmediately())))
+                .build();
     }
 }

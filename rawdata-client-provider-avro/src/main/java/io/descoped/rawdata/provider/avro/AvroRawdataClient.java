@@ -299,14 +299,22 @@ public final class AvroRawdataClient implements RawdataClient {
         // Started outside the map's compute: recovery reads and uploads, and must not hold other topics' map entries.
         // The publish lock makes this thread the topic's only starter.
         AvroTopicWriter writer = writers.get(topic);
+        boolean started = false;
         if (writer == null) {
             checkOpen();
             writer = AvroTopicWriter.start(this, topic, window);
             writers.put(topic, writer);
+            started = true;
         }
-        if (isClosed()) { // close() may have gone over the writers before this one was added
-            writers.remove(topic, writer);
-            writer.close(closeTimeoutNanos());
+        if (isClosed()) {
+            if (started) {
+                // close() may have gone over the writers, or cleared them, without this one: close it here (it has no
+                // publishes yet, so nothing to wait for; closing it twice is a no-op)
+                writers.remove(topic, writer);
+                writer.close(closeTimeoutNanos());
+            }
+            // a writer close() found is closed by close(): closing it here too would run its uploads under the
+            // publish lock, and close() would wait for them twice
             throw new RawdataClosedException("client is closed");
         }
         return writer;

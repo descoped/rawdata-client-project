@@ -2,6 +2,7 @@ package io.descoped.rawdata.provider.avro;
 
 import io.descoped.rawdata.api.RawdataDuplicateIdException;
 import io.descoped.rawdata.api.RawdataConsumer;
+import io.descoped.rawdata.api.RawdataClosedException;
 import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
@@ -867,6 +868,35 @@ class AvroTopicWriterTest {
             }
             slow.get(10, TimeUnit.SECONDS).publish(message("b", 1));
         } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * A writer that starts while the client closes is closed by its own producer call, which throws
+     * RawdataClosedException: the buffer folder's lock is released, so the next client takes the topic.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aWriterStartedWhileTheClientClosesIsClosedAndReleasesItsFolder() throws Exception {
+        GatedStore store = new GatedStore();
+        store.slowTopic = "t";
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            AvroRawdataClient client = client(store, 1 << 20, 4);
+            Future<RawdataProducer> starting = executor.submit(() -> client.producer("t"));
+            assertTrue(store.slowEntered.await(10, TimeUnit.SECONDS)); // the writer is starting
+            client.close(); // goes over the writers without this one
+            store.slowRelease.countDown();
+            ExecutionException failed = assertThrows(ExecutionException.class, () -> starting.get(10, TimeUnit.SECONDS));
+            assertInstanceOf(RawdataClosedException.class, failed.getCause());
+            store.slowTopic = null;
+            try (AvroRawdataClient next = client(store, 1 << 20, 4); RawdataProducer producer = next.producer("t")) {
+                producer.publish(message("a", 1)); // the folder's lock was released
+            }
+        } finally {
+            store.slowRelease.countDown();
             executor.shutdownNow();
         }
     }

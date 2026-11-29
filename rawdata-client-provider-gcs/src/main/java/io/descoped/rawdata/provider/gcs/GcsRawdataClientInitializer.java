@@ -55,6 +55,27 @@ public final class GcsRawdataClientInitializer implements RawdataClientInitializ
     static final String KEY_FILE = "gcs.service-account.key-file";
     static final String ENDPOINT = "gcs.endpoint";
     static final String POLL_INTERVAL = "gcs.listing.min-interval-seconds";
+    static final String HTTP_VERSION = "gcs.http.version";
+    static final String HTTP_CONNECTIONS = "gcs.http.connections";
+
+    /**
+     * The HTTP version by default: HTTP/1.1, whose connection pool gives each concurrent upload a connection of its
+     * own. Measured against GCS (design review gcs-3): one HTTP/2 connection carried half of HTTP/1.1's upload
+     * throughput at 16 concurrent uploads.
+     */
+    static final GcsHttp.Version DEFAULT_HTTP_VERSION = GcsHttp.Version.HTTP_1_1;
+
+    /**
+     * The connections of HTTP/2 by default, which the JDK's client keeps one of per host and client. Measured, 8
+     * connections carried about three quarters of HTTP/1.1's upload throughput, 1 connection less than half. HTTP/3
+     * needs one: its streams do not hold each other up, and 4 connections were no faster than 1.
+     */
+    static final int DEFAULT_HTTP2_CONNECTIONS = 8;
+
+    /**
+     * The most HTTP clients of one gcs client, a fixed ceiling: each holds its own connections and selector thread.
+     */
+    static final int MAX_HTTP_CONNECTIONS = 64;
 
     /**
      * The values of {@code gcs.credential-provider}.
@@ -95,10 +116,26 @@ public final class GcsRawdataClientInitializer implements RawdataClientInitializ
             throw new IllegalArgumentException("Configuration '" + ENDPOINT + "' is plain http (" + endpoint
                     + "): it would carry an access token in clear text; use https, or '" + CREDENTIALS + "' none for an emulator");
         }
-        HttpClient http = GcsClient.defaultHttp();
+        GcsHttp http = http(configuration);
         long retryMillis = TimeUnit.SECONDS.toMillis(AvroConfiguration.retryMaxSeconds(configuration));
-        GcsClient client = new GcsClient(http, endpoint, loadCredentials(configuration, http), retryMillis);
+        GcsClient client = new GcsClient(http, endpoint, loadCredentials(configuration, http.first()), retryMillis);
         return new AvroRawdataClient(new GcsAvroStore(client, bucket, prefix), window, limits, pollInterval);
+    }
+
+    /**
+     * The HTTP clients of {@code gcs.http.version} and {@code gcs.http.connections}.
+     */
+    static GcsHttp http(Map<String, String> configuration) {
+        GcsHttp.Version version = AvroConfiguration.enumValue(configuration, HTTP_VERSION, GcsHttp.Version.class,
+                DEFAULT_HTTP_VERSION);
+        HttpClient.Version jdk = version.jdk(HTTP_VERSION);
+        long connections = AvroConfiguration.positive(configuration, HTTP_CONNECTIONS,
+                version == GcsHttp.Version.HTTP_2 ? DEFAULT_HTTP2_CONNECTIONS : 1);
+        if (connections > MAX_HTTP_CONNECTIONS) {
+            throw new IllegalArgumentException("Configuration '" + HTTP_CONNECTIONS + "' is at most "
+                    + MAX_HTTP_CONNECTIONS + ": " + connections);
+        }
+        return GcsHttp.of(jdk, (int) connections, GcsClient.CONNECT_TIMEOUT);
     }
 
     static GcsCredentials loadCredentials(Map<String, String> configuration, HttpClient http) {

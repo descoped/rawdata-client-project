@@ -217,7 +217,8 @@ RawdataClient (AvroRawdataClient, the engine)
 GcsAvroStore     object names, preconditions, the lost-response check, the bucket check
    │  upload, download, downloadRange, info, generation, list, checkBucket, delete
    ▼
-GcsClient        GCS JSON API v1 on java.net.http: retries, backoff, 401 refresh, CRC32C header
+GcsClient        GCS JSON API v1: retries, backoff, 401 refresh, CRC32C header
+   │  each request on the next of the client's java.net.http clients (GcsHttp)
    │  Authorization: Bearer <token>
    ▼
 GcsCredentials   service account JWT, gcloud refresh token, metadata server, or none
@@ -237,6 +238,48 @@ The JSON API calls it makes:
 
 Object names and query values are percent-encoded byte by byte, everything but the unreserved characters of RFC
 3986, so `/` in an object name is sent as `%2F` as GCS requires.
+
+### HTTP versions
+
+The JDK's HTTP client keeps one connection per host for HTTP/2 and HTTP/3, and carries every request of the client
+as a stream on it; for HTTP/1.1 it opens a connection per concurrent request, from a pool it keeps. So the HTTP
+version decides how many connections the uploads share. `gcs.http.version` chooses it, and `gcs.http.connections`
+how many HTTP clients the provider keeps, used in turn, each with its own connection.
+
+Measured against a real bucket (us-central1, from a client in Europe; 32 segments of 4 MiB at 16 uploads at once,
+the upload limiter's cap):
+
+| `gcs.http.version` | Connections | Upload throughput |
+|---|---|---|
+| `http-1-1` (the default) | 1 client, a connection per upload | 36 MiB/s |
+| `http-2` | 1 | 14 MiB/s |
+| `http-2` | 4 | 22 MiB/s |
+| `http-2` (its default) | 8 | 26 MiB/s |
+| `http-3` (Java 27) | 1 (its default) | 27 MiB/s |
+| `http-3` (Java 27) | 4 | 28 MiB/s |
+
+Requests one after another (a consumer reading, a producer that closes after each publish) take the same time on
+every version, about 155 ms for a small call from the same client, since each is one round trip on a connection kept
+open: the version matters only when requests run at once.
+
+On one HTTP/2 connection, all uploads share one TCP congestion window, and one lost packet stalls every stream;
+more connections take that back. HTTP/3 runs on QUIC, whose streams do not hold each other up, so it needs one.
+
+- **`http-1-1`** is the default: it was the fastest, and it works on every Java runtime and every emulator.
+- **`http-2`** is for an environment that wants it, for example a proxy that speaks only HTTP/2, or fewer TLS
+  connections. Its default is 8 connections. Over a plain `http://` endpoint (an emulator) the JDK asks to upgrade
+  (h2c), and a server that does not answers in HTTP/1.1.
+- **`http-3`** needs a Java runtime whose HTTP client has it: Java 26 and later. The provider's class files stay Java
+  17, so the same jar runs on 17; on a runtime before 26, `http-3` is refused when the client starts, naming the
+  key. The JDK's client starts on HTTP/2 and moves to HTTP/3 once GCS advertises it (`Alt-Svc`), after the first
+  request. CI builds and tests on Java 17, so `http-3` is tested only by hand, with the live tests on a newer
+  runtime; on Java 26 and later the provider's tests round-trip it over the fake's `http://` (in HTTP/1.1).
+
+Closing the client shuts its HTTP clients down on Java 21 and later (`HttpClient.shutdown()`, without waiting for
+requests in flight), so their connections and selector threads end; on Java 17 to 20 they end when collected.
+
+The benchmark is `GcsTransportBenchmarkTest`, run by hand (see [testing](#testing)); measure in the environment the
+client runs in, since a Compute Engine VM next to the bucket has far more bandwidth than the numbers above.
 
 ### Publishing
 
@@ -328,6 +371,8 @@ Pass the keys to `RawdataClient.create(Map<String, String>)`. The provider's own
 | `gcs.credential-provider` | `service-account` | `service-account`, `compute-engine`, `application-default` or `none`; see [credentials](#credentials) |
 | `gcs.service-account.key-file` | | the service account's JSON key file; required with `service-account` |
 | `gcs.endpoint` | `https://storage.googleapis.com` | another API root, for example an emulator's `http://localhost:4443`; a trailing `/` is removed. A plain `http://` endpoint is refused unless `gcs.credential-provider` is `none`: it would carry an access token in clear text |
+| `gcs.http.version` | `http-1-1` | `http-1-1`, `http-2`, or `http-3` (Java 26 and later); see [HTTP versions](#http-versions) |
+| `gcs.http.connections` | `8` with `http-2`, else `1` | how many HTTP clients the provider keeps, used in turn, each with a connection of its own for HTTP/2 and HTTP/3; 1 to 64 |
 | `gcs.listing.min-interval-seconds` | `1` | how often a waiting consumer looks for new messages, in whole seconds; `0` as often as it asks (at least 10 ms apart) |
 
 The Avro engine's upload window keys, the same in `filesystem`, `gcs` and `s3`; the
@@ -477,7 +522,9 @@ Things to keep in mind:
 | `GcsClientTest` | retries, statuses, the CRC32C header, name encoding, paging, token retries and the 401 refresh | a local `jdk.httpserver` playing GCS |
 | `GcsIntegrityTest` | the lost-response check by size and CRC32C, and timeouts reported as throttling | a local server, and an HTTP client that always times out |
 | `GcsCredentialsTest` | the JWT, refresh tokens, the metadata server, token lifetimes, Application Default Credentials in Google's order, refused file types | a local server playing Google's token endpoint and the metadata server |
-| `GcsLiveContractTest` | the provider contract, unchanged | a real bucket, only with `-Drawdata.gcs.live=true` |
+| `GcsHttpTest` | requests spread over the HTTP clients in turn | nothing |
+| `GcsLiveContractTest` | the provider contract, unchanged, on the default HTTP version or `-Drawdata.gcs.live.http-version` | a real bucket, only with `-Drawdata.gcs.live=true` |
+| `GcsTransportBenchmarkTest` | upload throughput and range-read latency of an HTTP version and number of connections; reports, asserts nothing | a real bucket, only with `-Drawdata.gcs.bench=true` |
 | `GcsLiveCredentialsTest` | a token fetched again when GCS refuses it (401), for the credentials file of the run (a gcloud user or a service account key); a gcloud user's token fetched again when it expires | Google, only with `-Drawdata.gcs.live=true` |
 
 The tests run on the class path, because Testcontainers' dependencies are automatic modules with split packages; the
@@ -500,7 +547,19 @@ GOOGLE_APPLICATION_CREDENTIALS=<file> ./mvnw verify -pl rawdata-client-provider-
     -Drawdata.gcs.live=true -Drawdata.gcs.live.bucket=<bucket>
 ```
 
-A run writes under `rawdata-client-test/<random>/` and removes it afterwards.
+A run writes under `rawdata-client-test/<random>/` and removes it afterwards. To run the contract on another HTTP
+version, add `-Drawdata.gcs.live.http-version=http-2`; for `http-3`, also run the tests on a Java 26 or later
+runtime, keeping the build on 17: `-Djvm=<path to java>`.
+
+The **benchmark** prints one line per run. It takes the live tests' bucket and key file, and
+`-Drawdata.gcs.bench.version` (`HTTP_1_1`, `HTTP_2`, `HTTP_3`), `.clients`, `.segments`, `.segment-mib` and
+`.concurrency`:
+
+```sh
+./mvnw test -pl rawdata-client-provider-gcs -Dtest=GcsTransportBenchmarkTest -Drawdata.gcs.bench=true \
+    -Drawdata.gcs.live.bucket=<bucket> -Drawdata.gcs.live.key-file=<key file> \
+    -Drawdata.gcs.bench.version=HTTP_2 -Drawdata.gcs.bench.clients=8 -Drawdata.gcs.bench.segments=32
+```
 
 ### Testing code that uses the provider
 

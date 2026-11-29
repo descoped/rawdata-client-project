@@ -183,7 +183,7 @@ final class GcsAvroStore implements AvroStore {
 
     @Override
     public void close() {
-        // the JDK's HttpClient holds nothing that needs closing on Java 17
+        client.close();
     }
 
     private String segment(String topic, long segment) {

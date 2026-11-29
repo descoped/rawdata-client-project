@@ -6,6 +6,10 @@
   takes the generation and size from that response (`x-goog-generation`, `Content-Range`) instead of reading the
   object's metadata first. A seek costs one request per segment instead of two, `lastMessage` two instead of three.
   Every later range is still pinned to that generation.
+- Avro engine: recovery's uploads go through the client's circuit breaker and upload limiter, as every other upload
+  does. While the breaker is open, a writer's first `producer` fails fast and uploads nothing, its leftover windows
+  waiting in the folder for the next `producer`. A failed recovery upload counts toward the breaker, and a recovery
+  upload waits for a free place within the client's upload concurrency (`avro-file.upload.max-concurrency`).
 - Avro engine (concurrency review): an upload that fails tells the circuit breaker before it wakes a waiting `flush`
   or `close`, so the waiter sees the breaker as that failure left it: open after the third failure in a row, not
   still closed.

@@ -142,8 +142,9 @@ this repository.
     `avro-file.upload.circuit-breaker.failures` in a row it opens for `…open-seconds`, then tries one upload; the
     windows stay on disk, and a publish that would exceed `avro-file.max.pending-uploads` fails fast, writing nothing.
   - **Recovery:** a restarted writer (at its first `producer` of the topic) uploads leftover windows only right after the topic's end, a sealed one
-    unchanged and an open one cut back to its complete blocks. Anything else is kept as `*.invalid` and never
-    uploaded or deleted.
+    unchanged and an open one cut back to its complete blocks, through the breaker and the limiter as any upload
+    (`producer` fails fast while the breaker is open). Anything else is kept as `*.invalid` and never uploaded or
+    deleted.
   - **The schema** is 2.x's (`id`, `orderingGroup`, `sequenceNumber` default 0, `position`, `data` as a map), with the
     id's fixed type named `uuid`.
   - **Reads in ranges** (Ove, 2026-11-18): a segment is never read whole by a reader. Its header's summary (the

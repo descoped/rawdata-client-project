@@ -32,6 +32,8 @@
   waiting asynchronous receive; `receiveWaitsForAMessage` publishes once the receive waits, instead of after a sleep.
 - Avro engine: recovery compares a window uploaded before a crash with the stored segment in ranges, as a consumer
   reads it, instead of reading the whole segment (up to 1 GiB) into memory beside the window's own bytes.
+  `AvroStore.read(topic, segment)`, a whole-segment read that nothing in the engine calls any more, is removed; stores
+  are read through `open` in ranges only.
 - `gcs` has opt-in live tests against a real bucket (`-Drawdata.gcs.live=true`, never in CI): the contract, and a
   token fetched again on expiry and on a 401. Both pass against Google.
 - Two guarantees in every provider, checked by the TCK (`aReturnedPublishSurvivesACrashAndLastMessageHoldsItOnceAProducerExists`,

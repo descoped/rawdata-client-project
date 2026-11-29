@@ -44,23 +44,6 @@ public interface AvroStore extends AutoCloseable {
     Optional<Segment> open(String topic, long segment) throws IOException;
 
     /**
-     * Reads a whole segment.
-     *
-     * @param topic   the topic
-     * @param segment the segment number
-     * @return the Avro file, or empty if there is no such segment
-     * @throws IOException if the store fails
-     */
-    default Optional<byte[]> read(String topic, long segment) throws IOException {
-        Optional<Segment> opened = open(topic, segment);
-        if (opened.isEmpty()) {
-            return Optional.empty();
-        }
-        Segment found = opened.get();
-        return Optional.of(found.read(0, Math.toIntExact(found.size())));
-    }
-
-    /**
      * A segment opened for reading: its size, and its bytes in ranges.
      */
     interface Segment {

@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -56,15 +58,15 @@ class AwsSsoTest {
     @BeforeEach
     void start() {
         server = new FakeServer(r -> {
-            if (r.path().equals("/token")) {
+            if (r.path().equals("/oidc/token")) {
                 return FakeServer.Answer.of(200, "{\"accessToken\":\"" + issued.get() + "\",\"expiresIn\":28800,"
                         + "\"refreshToken\":\"rotated-refresh\",\"tokenType\":\"Bearer\"}");
             }
             return FakeServer.Answer.of(200, "{\"roleCredentials\":{\"accessKeyId\":\"ASIASSO\",\"secretAccessKey\":\"s\","
                     + "\"sessionToken\":\"t\",\"expiration\":" + ROLE_EXPIRES.toEpochMilli() + "}}");
         });
-        variables.put("AWS_ENDPOINT_URL_SSO", server.uri().toString());
-        variables.put("AWS_ENDPOINT_URL_SSO_OIDC", server.uri() + "/");
+        variables.put("AWS_ENDPOINT_URL_SSO", server.uri() + "/sso");
+        variables.put("AWS_ENDPOINT_URL_SSO_OIDC", server.uri() + "/oidc/");
     }
 
     @AfterEach
@@ -119,7 +121,7 @@ class AwsSsoTest {
         assertEquals(new S3Signer.Credentials("ASIASSO", "s", "t"), sso.get().orElseThrow());
         FakeServer.Received exchange = server.last();
         assertEquals("GET", exchange.method());
-        assertEquals("/federation/credentials", exchange.path());
+        assertEquals("/sso/federation/credentials", exchange.path(), "an endpoint's path is kept");
         assertTrue(exchange.query().contains("account_id=111122223333") && exchange.query().contains("role_name=Reader"),
                 exchange.query());
         assertEquals("cached-token", exchange.header("x-amz-sso_bearer_token"));
@@ -138,7 +140,7 @@ class AwsSsoTest {
         Path cache = cache("my-sso", token("old-token", NOW.plus(Duration.ofMinutes(2)), true));
         assertEquals("ASIASSO", profile("dev").get().orElseThrow().accessKeyId());
         List<FakeServer.Received> received = server.received();
-        assertEquals("/token", received.get(0).path());
+        assertEquals("/oidc/token", received.get(0).path());
         JsonNode request = JSON.readTree(received.get(0).body());
         assertEquals("refresh_token", request.path("grantType").asText());
         assertEquals("r1", request.path("refreshToken").asText());
@@ -151,6 +153,10 @@ class AwsSsoTest {
         assertEquals("https://d-abc.awsapps.com/start", written.path("startUrl").asText(), "the other fields are kept");
         try (var files = Files.list(cache.getParent())) {
             assertEquals(1, files.count(), "no temporary file left");
+        }
+        if (Files.getFileStore(cache).supportsFileAttributeView(PosixFileAttributeView.class)) {
+            assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(cache),
+                    "the refresh token and client secret stay the owner's");
         }
     }
 
@@ -259,11 +265,14 @@ class AwsSsoTest {
         server.handler(r -> FakeServer.Answer.of(500, "{}"));
         IOException failed = assertThrows(IOException.class, () -> profile("dev").get());
         assertFalse(failed instanceof S3Credentials.RefusedException, "a server error is retried, not refused");
-        server.handler(r -> FakeServer.Answer.of(200, r.path().equals("/token") ? "{\"tokenType\":\"Bearer\"}" : "{}"));
+        server.handler(r -> FakeServer.Answer.of(429, "{}"));
+        failed = assertThrows(IOException.class, () -> profile("dev").get());
+        assertFalse(failed instanceof S3Credentials.RefusedException, "a throttled refresh is retried, not a login");
+        server.handler(r -> FakeServer.Answer.of(200, r.path().equals("/oidc/token") ? "{\"tokenType\":\"Bearer\"}" : "{}"));
         assertThrows(S3Credentials.RefusedException.class, () -> profile("dev").get(), "no token in the answer: a login");
 
         cache("my-sso", token("soon", NOW.plus(Duration.ofMinutes(2)), true));
-        server.handler(r -> r.path().equals("/token") ? FakeServer.Answer.of(500, "{}")
+        server.handler(r -> r.path().equals("/oidc/token") ? FakeServer.Answer.of(500, "{}")
                 : FakeServer.Answer.of(200, "{\"roleCredentials\":{\"accessKeyId\":\"B\",\"secretAccessKey\":\"s\",\"expiration\":"
                 + ROLE_EXPIRES.toEpochMilli() + "}}"));
         assertEquals("B", profile("dev").get().orElseThrow().accessKeyId(), "SSO-OIDC down: the valid token is used");
@@ -278,6 +287,22 @@ class AwsSsoTest {
         server.handler(r -> FakeServer.Answer.of(200, "{\"roleCredentials\":{\"accessKeyId\":\"A\",\"secretAccessKey\":\"s\","
                 + "\"expiration\":" + ROLE_EXPIRES.toEpochMilli() + "}}"));
         assertEquals(new S3Signer.Credentials("A", "s", null), profile("dev").get().orElseThrow());
+    }
+
+    /**
+     * A refreshed token is used even when the cache cannot be written back (a read-only home).
+     */
+    @Test
+    void aRefreshedTokenIsUsedWhenTheCacheCannotBeWritten() throws IOException {
+        file(".aws/config", SESSION_CONFIG);
+        Path cache = cache("my-sso", token("old", NOW, true));
+        org.junit.jupiter.api.Assumptions.assumeTrue(cache.getParent().toFile().setWritable(false), "a read-only folder");
+        try {
+            assertEquals("ASIASSO", profile("dev").get().orElseThrow().accessKeyId());
+            assertEquals("fresh-token", server.last().header("x-amz-sso_bearer_token"));
+        } finally {
+            cache.getParent().toFile().setWritable(true);
+        }
     }
 
     /**

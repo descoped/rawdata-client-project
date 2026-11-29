@@ -127,7 +127,7 @@ final class AwsSso implements S3Credentials.Source {
     @Override
     public S3Credentials.Fetched fetch() throws IOException {
         String token = token();
-        URI uri = endpoint("AWS_ENDPOINT_URL_SSO", "portal.sso.").resolve("/federation/credentials?account_id="
+        URI uri = endpoint("AWS_ENDPOINT_URL_SSO", "portal.sso.").resolve("federation/credentials?account_id="
                 + S3Signer.encode(accountId, false) + "&role_name=" + S3Signer.encode(roleName, false));
         S3Http.Response response = http.send(new S3Http.Request("GET", uri, Map.of("x-amz-sso_bearer_token", token),
                 null, TIMEOUT));
@@ -208,11 +208,11 @@ final class AwsSso implements S3Credentials.Source {
         }
         ObjectNode request = JSON.createObjectNode().put("clientId", clientId).put("clientSecret", clientSecret)
                 .put("grantType", "refresh_token").put(REFRESH_TOKEN, refreshToken);
-        URI uri = endpoint("AWS_ENDPOINT_URL_SSO_OIDC", "oidc.").resolve("/token");
+        URI uri = endpoint("AWS_ENDPOINT_URL_SSO_OIDC", "oidc.").resolve("token");
         S3Http.Response response = http.send(new S3Http.Request("POST", uri, Map.of("content-type", "application/json"),
                 JSON.writeValueAsBytes(request), TIMEOUT));
         if (response.status() != 200) {
-            if (response.status() >= 400 && response.status() < 500) {
+            if (response.status() >= 400 && response.status() < 500 && response.status() != 429) {
                 return Optional.empty(); // refused: the refresh token is spent or revoked
             }
             throw S3Credentials.Sources.failure("SSO-OIDC's CreateToken for sso-session '" + session + "'", response);
@@ -229,20 +229,31 @@ final class AwsSso implements S3Credentials.Source {
         if (!newRefreshToken.isEmpty()) {
             cached.put(REFRESH_TOKEN, newRefreshToken);
         }
-        write(file, cached);
+        try {
+            write(file, cached);
+        } catch (IOException e) {
+            // the new token is valid all the same; the CLI's next refresh or login writes the cache. Nothing is
+            // logged: the module has no logger, and the message could only name the file
+        }
         return Optional.of(token);
     }
 
     /**
-     * Writes the cache file whole, through a temporary file moved over it, so a reader never sees half of it.
+     * Writes the cache file whole, through a temporary file of this writer's own moved over it, so a reader never sees
+     * half of it and two writers never mix theirs. The temporary file is created readable by its owner only (on
+     * POSIX), as the CLI creates the cache, since it holds the refresh token and the client's secret.
      */
     private static void write(Path file, ObjectNode cached) throws IOException {
-        Path temporary = file.resolveSibling(file.getFileName() + ".rawdata-tmp");
-        Files.write(temporary, JSON.writeValueAsBytes(cached));
+        Path temporary = Files.createTempFile(file.getParent(), file.getFileName() + ".", ".tmp");
         try {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            Files.write(temporary, JSON.writeValueAsBytes(cached));
+            try {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
         }
     }
 

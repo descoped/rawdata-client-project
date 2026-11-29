@@ -34,6 +34,14 @@ import java.util.TreeSet;
 final class GcsAvroStore implements AvroStore {
 
     /**
+     * How much of a segment {@link #open} reads: its header, which is a few hundred bytes of schema and the
+     * summary, with room to spare. The same as the engine's first header range ({@code AvroSegmentReader.HEADER_RANGE},
+     * not visible here), so a seek's header read is the open itself; change both together. A read that starts within
+     * it takes those bytes and downloads only the rest, so nothing is downloaded twice.
+     */
+    static final int START = 8 * 1024;
+
+    /**
      * The range a taken segment is compared in.
      */
     private static final int COMPARE_RANGE = 8 * 1024 * 1024;
@@ -90,28 +98,46 @@ final class GcsAvroStore implements AvroStore {
     }
 
     /**
-     * Opens a segment, pinned to its generation: every range is read from that generation ({@code generation=}).
+     * Opens a segment by reading its first {@link #START} bytes, which name its generation and size, and pins it to
+     * that generation: every later range is read from it ({@code generation=}). A read within those bytes costs no
+     * request, so a reader that needs only the header makes one request, not two. The bytes are all it keeps.
      */
     @Override
     public Optional<Segment> open(String topic, long segment) throws IOException {
         String name = segment(topic, segment);
-        Optional<GcsClient.ObjectInfo> found = client.info(bucket, name);
+        Optional<GcsClient.ObjectStart> found = client.downloadStart(bucket, name, START);
         if (found.isEmpty()) {
             checkBucket(); // a 404 is a missing object or a missing bucket
             return Optional.empty();
         }
         bucketSeen = true;
-        GcsClient.ObjectInfo info = found.get();
+        GcsClient.ObjectStart opened = found.get();
+        byte[] start = opened.start();
         return Optional.of(new Segment() {
             @Override
             public long size() {
-                return info.size();
+                return opened.size();
             }
 
             @Override
             public byte[] read(long offset, int length) throws IOException {
-                int available = (int) Math.max(0, Math.min(length, info.size() - offset));
-                return available == 0 ? new byte[0] : client.downloadRange(bucket, name, info.generation(), offset, available);
+                int available = (int) Math.max(0, Math.min(length, opened.size() - offset));
+                if (available == 0) {
+                    return new byte[0];
+                }
+                if (offset + available <= start.length) {
+                    return Arrays.copyOfRange(start, (int) offset, (int) offset + available);
+                }
+                if (offset >= start.length) {
+                    return client.downloadRange(bucket, name, opened.generation(), offset, available);
+                }
+                // the start that open read, then the rest from the same generation
+                int kept = start.length - (int) offset;
+                byte[] rest = client.downloadRange(bucket, name, opened.generation(), start.length,
+                        available - kept);
+                byte[] range = Arrays.copyOfRange(start, (int) offset, (int) offset + available);
+                System.arraycopy(rest, 0, range, kept, rest.length);
+                return range;
             }
         });
     }

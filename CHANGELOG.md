@@ -2,6 +2,10 @@
 
 ## 3.2.0
 
+- gcs: opening a segment is one request, not two. It downloads the segment's first 8 KiB, which hold the header, and
+  takes the generation and size from that response (`x-goog-generation`, `Content-Range`) instead of reading the
+  object's metadata first. A seek costs one request per segment instead of two, `lastMessage` two instead of three.
+  Every later range is still pinned to that generation.
 - Avro engine (concurrency review): an upload that fails tells the circuit breaker before it wakes a waiting `flush`
   or `close`, so the waiter sees the breaker as that failure left it: open after the third failure in a row, not
   still closed.

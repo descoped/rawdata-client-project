@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Arrays;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.OptionalLong;
@@ -38,11 +40,13 @@ final class GcsClient {
     static final String DEFAULT_ENDPOINT = "https://storage.googleapis.com";
 
     private static final String AUTHORIZATION = "Authorization";
+    private static final String DOWNLOADING = "Downloading ";
     private static final int OK = 200;
     private static final int NO_CONTENT = 204;
     private static final int PARTIAL_CONTENT = 206;
     private static final int UNAUTHORIZED = 401;
     private static final int NOT_FOUND = 404;
+    private static final int RANGE_NOT_SATISFIABLE = 416;
     private static final int PRECONDITION_FAILED = 412;
     private static final int TOO_MANY_REQUESTS = 429;
     private static final int SERVICE_UNAVAILABLE = 503;
@@ -142,7 +146,7 @@ final class GcsClient {
         if (response.statusCode() == NOT_FOUND) {
             return Optional.empty();
         }
-        expect(response, "Downloading " + object);
+        expect(response, DOWNLOADING + object);
         return Optional.of(response.body());
     }
 
@@ -154,6 +158,28 @@ final class GcsClient {
      * @param crc32c     the CRC32C as GCS gives it (base64 of the 4 bytes, big-endian), or null if it gave none
      */
     record ObjectInfo(long generation, long size, String crc32c) {
+    }
+
+    /**
+     * The first bytes of an object (as many as were asked for, or all of a smaller object), with the generation they
+     * are of and the object's size, as the response named them; equal by the bytes' content.
+     */
+    record ObjectStart(long generation, long size, byte[] start) {
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof ObjectStart that && generation == that.generation && size == that.size
+                    && Arrays.equals(start, that.start);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Objects.hash(generation, size) + Arrays.hashCode(start);
+        }
+
+        @Override
+        public String toString() {
+            return "ObjectStart[generation=" + generation + ", size=" + size + ", start=" + start.length + " bytes]";
+        }
     }
 
     /**
@@ -191,6 +217,60 @@ final class GcsClient {
     }
 
     /**
+     * Downloads the first bytes of the object's current generation, and learns which generation and size that is from
+     * the response's {@code x-goog-generation} and {@code Content-Range}: one request instead of a metadata read and a
+     * ranged one.
+     *
+     * @param length how many bytes to read at most
+     * @return the start, or empty if there is no such object
+     */
+    Optional<ObjectStart> downloadStart(String bucket, String object, int length) throws IOException {
+        URI uri = URI.create(objectUri(bucket, object) + "?alt=media");
+        String range = "bytes=0-" + (length - 1);
+        HttpResponse<byte[]> response = send(() -> HttpRequest.newBuilder(uri).header("Range", range).GET());
+        int status = response.statusCode();
+        if (status == NOT_FOUND) {
+            return Optional.empty();
+        }
+        if (status == RANGE_NOT_SATISFIABLE) { // an empty object has no first byte
+            return info(bucket, object).map(info -> new ObjectStart(info.generation(), info.size(), new byte[0]));
+        }
+        if (status != PARTIAL_CONTENT && status != OK) {
+            expect(response, DOWNLOADING + range + " of " + object);
+        }
+        byte[] body = response.body();
+        long generation = header(response, "x-goog-generation", object);
+        long size;
+        if (status == PARTIAL_CONTENT) {
+            String contentRange = response.headers().firstValue("Content-Range").orElse("");
+            int slash = contentRange.lastIndexOf('/');
+            try {
+                size = Long.parseLong(contentRange.substring(slash + 1).trim());
+            } catch (RuntimeException e) {
+                throw new IOException("GCS sent no object size for " + range + " of " + object + ": Content-Range '"
+                        + contentRange + "'", e);
+            }
+        } else if (body.length <= length) { // the whole object, smaller than the range
+            size = body.length;
+        } else {
+            throw new IOException("GCS sent the whole of " + object + " for " + range); // the Range header was ignored
+        }
+        if (body.length != Math.min(length, size)) {
+            throw new IOException("GCS sent " + body.length + " bytes of " + object + " for " + range + " of " + size);
+        }
+        return Optional.of(new ObjectStart(generation, size, body));
+    }
+
+    private static long header(HttpResponse<?> response, String name, String object) throws IOException {
+        String value = response.headers().firstValue(name).orElseThrow(() -> new IOException("GCS sent no " + name + " for " + object));
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            throw new IOException("GCS sent " + name + " '" + value + "' for " + object, e);
+        }
+    }
+
+    /**
      * Downloads a range of one generation of an object.
      *
      * @param generation the generation; another one, or none, fails
@@ -207,7 +287,7 @@ final class GcsClient {
             throw new IOException("Generation " + generation + " of " + object + " is gone: it was replaced or deleted");
         }
         if (response.statusCode() != PARTIAL_CONTENT) {
-            expect(response, "Downloading " + range + " of " + object);
+            expect(response, DOWNLOADING + range + " of " + object);
         }
         byte[] body = response.body();
         if (response.statusCode() == OK && (offset > 0 || body.length > length)) {

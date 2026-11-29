@@ -2,6 +2,12 @@
 
 ## 3.2.0
 
+- s3: a transport benchmark (`S3TransportBenchmarkTest`, `-Drawdata.s3.bench=true`) through the provider's own S3
+  client. Measured against eu-north-1, S3 throttled no upload at up to 32 at once, and throughput grew with every
+  step: within the region 252, 450, 522 and 789 MiB/s at 4, 8, 16 and 32, from a client in Norway 31 to 71 MiB/s.
+  The default `avro-file.upload.max-concurrency` stays 16: 32 holds twice the windows on the heap and doubles a
+  client's read latency while uploads run. The s3 docs give the numbers, and no longer say the socket timeout is 5
+  minutes.
 - gcs docs: the HTTP versions measured from inside the bucket's region (Cloud Run, us-central1). There `http-2` on one
   connection uploads fastest (67 MiB/s against 54 for `http-1-1`) with the steadiest reads; from far away it is the
   slowest. The defaults stay: `http-1-1`, and 8 connections for `http-2`.

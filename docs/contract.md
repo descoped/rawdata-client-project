@@ -1,3 +1,10 @@
+---
+title: "The contract"
+description: "What every provider guarantees, the same in all of them, checked by the TCK: topics, ids and order, reading, metadata and closing."
+order: 4
+section: "Reference"
+---
+
 # The contract
 
 Every provider keeps this contract, and the shared contract tests (`RawdataClientContractTest` in `rawdata-client-tck`)
@@ -29,7 +36,7 @@ writing), and finds more after that.
 When the failure shows depends on when the provider writes:
 - `postgres` writes in `publish`, so that `publish` throws and writes nothing.
 - `filesystem`, `gcs` and `s3` buffer in an [upload window](modules/rawdata-client-provider-avro.md#upload-window). The
-  conflict is found when a window opens or uploads, so it is thrown by that `publish`, or by a later `publish`, `flush`
+  conflict is found when a window opens or uploads, so it is thrown by that `publish`, or by a later `publish`, `AvroRawdataClient.flush(topic)`
   or `close`. Messages already accepted into windows that were not uploaded are never written to the topic; they are
   kept on disk as `*.invalid` files.
 

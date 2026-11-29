@@ -1,3 +1,10 @@
+---
+title: "Building and testing"
+description: "JDK 17, the build, the test suites and the TCK, the JPMS smoke test, CI and the IDE."
+order: 7
+section: "Developing"
+---
+
 # Building and testing
 
 ## Requirements
@@ -49,20 +56,12 @@ dependencies, so this doesn't affect what is published.
 
 `RawdataClientContractTest` is the contract every provider keeps: topics, ids and order, one writer per topic,
 reading from every starting point, metadata, a missing store, and closing. A provider is compliant when it passes it
-unchanged; `AvroStoreContractTest` does the same for the stores of the Avro engine. A provider's test only supplies
-the configuration and its limits (see [writing a provider](writing-a-provider.md#the-contract-tests)):
+unchanged; `AvroStoreContractTest` does the same for the stores of the Avro engine. A provider's test supplies three
+hooks, `configuration()`, `missingStoreConfiguration()` and `holdPublishes(client, topic)`, and may override others
+(see [writing a provider](writing-a-provider.md#the-contract-tests)).
 
-```java
-class PostgresContractTest extends RawdataClientContractTest {
-    @Override
-    protected Map<String, String> configuration() {
-        return Postgres18.configuration();
-    }
-}
-```
-
-Each test gets a new client and its own topic. Behaviour the contract can't see, such as several clients writing one
-topic or the layout in the store, goes in the provider's own test class (`*ProviderTest`).
+Each test gets a new client and its own topic. A provider's own tests check only what the contract can't see: its
+internals, such as the SQL it runs, the files and objects it writes, its configuration and its credentials.
 
 ### The JPMS smoke test
 
@@ -89,7 +88,7 @@ docs-only pull request gets the review, but no build.
 latest stable versions.
 
 CI publishes nothing to Maven Central. `.github/workflows/release.yml`, run by the owner after a release is on
-Central, publishes its GitHub release (see [releasing](releasing.md)).
+Central, publishes its GitHub release (see [releasing](../RELEASING.md)).
 
 ## Running against real stores
 
@@ -102,7 +101,7 @@ Central, publishes its GitHub release (see [releasing](releasing.md)).
 
 ## The IDE
 
-**IntelliJ IDEA** imports the Maven project as is. It runs the postgres, filesystem, gcs, s3 and copy-util tests on
+**IntelliJ IDEA** imports the Maven project as is. It runs the avro, postgres, filesystem, gcs, s3 and copy-util tests on
 the module path, even though Surefire uses the class path. The `intellij` profile in those POMs gives those runs the
 `--add-reads`, `--add-opens` and `--add-exports` they need. IntelliJ activates the profile itself
 (`idea.maven.embedder.version`), and Maven never does. After changing a POM, reload the Maven project.

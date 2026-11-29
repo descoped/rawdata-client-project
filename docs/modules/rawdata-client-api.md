@@ -1,3 +1,10 @@
+---
+title: "rawdata-client-api"
+description: "The API: RawdataClient, producers, consumers, metadata, UUIDv7 ids, the provider service, and the memory and discard providers."
+order: 1
+section: "Core"
+---
+
 # rawdata-client-api
 
 The API every application codes against: `RawdataClient` and the producers, consumers, messages, cursors and metadata
@@ -26,7 +33,7 @@ You always need this module. Your code depends on it alone; the provider that do
         <dependency>
             <groupId>io.descoped.rawdata</groupId>
             <artifactId>rawdata-client-bom</artifactId>
-            <version>3.0.1</version>
+            <version>3.1.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -332,8 +339,8 @@ messages in order. For a message without an id it calls `RawdataIds.next(previou
 - otherwise (same millisecond and a smaller random part, or a clock that moved back) it uses `previous` plus one,
   carrying from `rand_b` into `rand_a` and then into the timestamp.
 
-A message with an id keeps it if it is greater than `previous`, and the whole call fails otherwise. Each id becomes
-`previous` for the next message. So ids in a topic are strictly increasing even when the clock is not, which is what
+A message with an id keeps it as it is, in any order, and `previous` becomes the greater of the two. Each new id
+then comes after `previous`. So ids in a topic are strictly increasing even when the clock is not, which is what
 PostgreSQL 18 does for its own `uuidv7()`. A consequence: after the clock moves back, new ids carry the last time
 seen until the clock catches up, so `timestamp()` is "no earlier than the previous message", not a precise wall
 clock.
@@ -415,7 +422,7 @@ RawdataClient client = RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "
   producers of one client stay in one order.
 - A receive waits on the topic and wakes on the next publish; there is no poll interval.
 - Asynchronous publishes and receives run on daemon threads named `rawdata-memory-<n>`, shut down at `close`.
-- `keys()` returns a snapshot in no particular order.
+- `keys()` returns a snapshot, sorted in `String` order, as every provider's.
 - It keeps the whole contract except the parts that need a second client on the same store (the TCK runs it with
   `clientsShareTheStore()` false). It never throws `RawdataWriterConflictException`. So code tested against `memory`
   holds for the other providers, except for what involves another process.
@@ -426,7 +433,7 @@ RawdataClient client = RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "
 RawdataClient client = RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "discard"));
 ```
 
-- `publish` and `publishAsync` accept anything and keep nothing. Given ids are not checked.
+- `publish` and `publishAsync` accept anything within the limits and keep nothing. Given ids are not checked.
 - Every topic is empty: `lastMessage` returns null, `receive` waits out its timeout and returns null, `receiveAsync`
   returns a future that completes only when the consumer or client closes (with `RawdataClosedException`), and
   `seek` does nothing.
@@ -445,7 +452,9 @@ This module reads one key. Everything else in the map is passed to the provider 
 |---|---|---|
 | `rawdata.client.provider` (`RawdataClient.PROVIDER_KEY`) | none, required | the `@ProviderName` of the provider to use: `memory`, `discard`, `postgres`, `filesystem`, `gcs` or `s3` |
 
-`memory` and `discard` read no other key and ignore any they are given. The keys of the other providers are on their
+`memory` and `discard` read only the limits besides it, `rawdata.limits.max-position-bytes` and
+`rawdata.limits.max-publish-bytes` (see [the contract](../contract.md)); a bad value fails `create`. They ignore any
+other key. The keys of the other providers are on their
 module pages.
 
 ## Failure modes and troubleshooting

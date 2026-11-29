@@ -1,3 +1,9 @@
+---
+title: "Overview"
+description: "Every page of the rawdata client documentation, by what you want to do."
+order: 0
+---
+
 # Rawdata client documentation
 
 The rawdata client writes and reads ordered streams of raw data messages, with one API over PostgreSQL, a local
@@ -53,5 +59,5 @@ How `filesystem`, `gcs` and `s3` buffer and upload, the upload window, is on the
   library.
 - [Writing a provider](writing-a-provider.md): the provider service, the base classes, `AvroStore`, the contract
   tests.
-- [Releasing](releasing.md): what a release involves. Releases are made only by the owner.
+- [Releasing](../RELEASING.md): what a release involves. Releases are made only by the owner.
 - [Contributing](../CONTRIBUTING.md): issues, pull requests and the rules a change must keep.

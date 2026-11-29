@@ -1,3 +1,10 @@
+---
+title: "postgres"
+description: "The postgres provider: topics in PostgreSQL 18 tables of their own, visible when publish returns."
+order: 3
+section: "Providers"
+---
+
 # The `postgres` provider
 
 `rawdata-client-provider-postgres` stores topics in PostgreSQL 18, the only version it supports and is tested
@@ -45,7 +52,7 @@ durable the moment `publish` returns, or when you want to look at the data with 
            <dependency>
                <groupId>io.descoped.rawdata</groupId>
                <artifactId>rawdata-client-bom</artifactId>
-               <version>3.0.1</version>
+               <version>3.1.0</version>
                <type>pom</type>
                <scope>import</scope>
            </dependency>
@@ -306,7 +313,7 @@ different one is refused with `RawdataDuplicateIdException`, and nothing of the 
 messages only records its writer too, so the one-writer check is the same for it. A call without given ids skips
 the read.
 
-This depends on the read in step 3 seeing every commit made before the lock was granted. Under READ COMMITTED each
+This depends on the read in step 4 seeing every commit made before the lock was granted. Under READ COMMITTED each
 statement takes a fresh snapshot, so it does. Under REPEATABLE READ the snapshot would be taken by the lock statement,
 before the wait, and the read could miss the previous holder's commit. That is why the pool sets READ COMMITTED on
 every connection, whatever `default_transaction_isolation` the database or role has. The tests set the role's default
@@ -587,6 +594,11 @@ and each test uses topics of its own. They run on the class path, where the prov
 - [`PostgresContractTest`][PostgresContractTest.java]
   runs the provider contract, `RawdataClientContractTest` from [the TCK](rawdata-client-tck.md), unchanged, with a
   configuration whose database does not exist.
+- [`PostgresPublishTest`][PostgresPublishTest.java]
+  checks a publish's transaction with a pool whose commit answers can be lost: a commit stored though its answer was
+  lost, or one rolled back after it, is not taken for another writer, and a rolled-back commit does not hide one; the
+  lock timeout also bounds a first publish's wait to create the topic; topics with the same number in two schemas do
+  not share the publish lock.
 - [`PostgresMigrationTest`][PostgresMigrationTest.java]
   moves tables made by 3.1's own DDL: a start without the key is refused and changes nothing; every topic is moved
   with its ids, order, content in key order and metadata, a seek finds a moved message, and a publish continues
@@ -698,5 +710,6 @@ The API methods the provider implements, with their real signatures, are on the
 [PostgresTopics.java]: ../../rawdata-client-provider-postgres/src/main/java/io/descoped/rawdata/provider/postgres/PostgresTopics.java
 [PostgresTopicSql.java]: ../../rawdata-client-provider-postgres/src/main/java/io/descoped/rawdata/provider/postgres/PostgresTopicSql.java
 [PostgresMigration31.java]: ../../rawdata-client-provider-postgres/src/main/java/io/descoped/rawdata/provider/postgres/PostgresMigration31.java
+[PostgresPublishTest.java]: ../../rawdata-client-provider-postgres/src/test/java/io/descoped/rawdata/provider/postgres/PostgresPublishTest.java
 [PostgresMigrationTest.java]: ../../rawdata-client-provider-postgres/src/test/java/io/descoped/rawdata/provider/postgres/test/PostgresMigrationTest.java
 [module-info.java]: ../../rawdata-client-provider-postgres/src/main/java/module-info.java

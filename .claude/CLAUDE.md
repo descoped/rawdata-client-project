@@ -82,7 +82,7 @@ this repository.
 - **Releases only with the owner's go-ahead.** A release (`release:prepare`/`release:perform`, an upload to the
   Central Portal) is made by the owner or on his explicit word.
 - **Publishing.** Releases go only to Maven Central, SNAPSHOTs only to `https://maven.descoped.io/`. The copy tool is
-  not on Central; its zip goes on the GitHub release. How it is done: [releasing](../docs/releasing.md).
+  not on Central; its zip goes on the GitHub release. How it is done: [releasing](../RELEASING.md).
 - **SonarCloud**: one project, `descoped_rawdata-client-project`, for the whole reactor.
 
 ## Testing

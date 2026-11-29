@@ -1,3 +1,10 @@
+---
+title: "Dependencies"
+description: "The rules that keep the modules' dependencies predictable: latest versions, one version of each library, exclusions and bans."
+order: 8
+section: "Developing"
+---
+
 # Dependencies
 
 Applications add these modules next to their own libraries, so what the modules bring must be predictable. The

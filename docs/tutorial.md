@@ -1,3 +1,10 @@
+---
+title: "Tutorial"
+description: "From nothing to a producer and a consumer on a real store, step by step, with a reader that resumes."
+order: 1
+section: "Start here"
+---
+
 # Tutorial: from zero to a resumable reader
 
 This tutorial builds a small program that writes invoices to a topic and reads them back, step by step. It runs on
@@ -49,7 +56,7 @@ Create `pom.xml`:
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <rawdata.version>3.0.1</rawdata.version>
+        <rawdata.version>3.1.0</rawdata.version>
     </properties>
 
     <dependencyManagement>
@@ -813,7 +820,7 @@ so `first` failed and wrote nothing. `second` can go on writing; a new client ma
 the topic's end.
 
 When the conflict shows depends on the provider. In `postgres` it is the `publish` that finds it. In `filesystem`,
-`gcs` and `s3` it is found when a window opens or uploads, so it may also come from a later `publish`, from `flush` or
+`gcs` and `s3` it is found when a window opens or uploads, so it may also come from a later `publish`, from `AvroRawdataClient.flush(topic)` or
 from `close`. Two clients that share one buffer folder fail even earlier, with "The buffer folder … is in use by
 another client": give each writing process its own `local-temp-folder`.
 

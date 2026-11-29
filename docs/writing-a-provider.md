@@ -1,3 +1,10 @@
+---
+title: "Writing a provider"
+description: "The provider service, the base classes, the AvroStore and the contract tests a new provider passes."
+order: 9
+section: "Developing"
+---
+
 # Writing a provider
 
 A provider is a `RawdataClientInitializer` that the service loader finds, named with `@ProviderName`:

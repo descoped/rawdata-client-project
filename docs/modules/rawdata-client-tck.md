@@ -1,3 +1,10 @@
+---
+title: "rawdata-client-tck"
+description: "The contract every provider passes, as JUnit 6 tests to extend, for your application or a provider."
+order: 8
+section: "Tools"
+---
+
 # rawdata-client-tck
 
 The TCK (technology compatibility kit) is the provider contract written as abstract JUnit 6 tests. A provider's test
@@ -72,6 +79,16 @@ class MemoryContractTest extends RawdataClientContractTest {
     protected boolean clientsShareTheStore() {
         return false;
     }
+
+    @Override
+    protected Map<String, String> missingStoreConfiguration() {
+        return null; // the memory provider has no store that can be missing
+    }
+
+    @Override
+    protected PublishHold holdPublishes(RawdataClient client, String topic) {
+        return null; // a publish to memory waits on nothing a test can hold
+    }
 }
 ```
 
@@ -80,13 +97,14 @@ For a provider of your own:
 1. Add `rawdata-client-tck` and `junit-jupiter` as test dependencies.
 2. Create a test class that extends `RawdataClientContractTest` (or `AvroClientContractTest` for a provider on the
    Avro engine).
-3. Implement `configuration()`: return the keys that create a client of your provider on a test store, including
-   `rawdata.client.provider` (`RawdataClient.PROVIDER_KEY`).
-4. Override the other hooks your provider needs: a store that does not exist, and so on
-   (see [Hooks](#hooks)).
+3. Implement the three abstract hooks: `configuration()`, the keys that create a client of your provider on a test
+   store, including `rawdata.client.provider` (`RawdataClient.PROVIDER_KEY`); `missingStoreConfiguration()`, a
+   store that does not exist; and `holdPublishes(client, topic)`, a way to make a publish wait (`null` where none
+   exists). See [Hooks](#hooks).
+4. Override the other hooks your provider needs.
 5. Run `./mvnw verify`. Every inherited test must pass, unchanged.
 
-A typical store-backed provider looks like the postgres one
+A typical store-backed provider looks like the postgres one (abridged: `holdPublishes` in full is in the file)
 ([`PostgresContractTest`](../../rawdata-client-provider-postgres/src/test/java/io/descoped/rawdata/provider/postgres/test/PostgresContractTest.java)):
 
 ```java
@@ -102,6 +120,12 @@ class PostgresContractTest extends RawdataClientContractTest {
         Map<String, String> configuration = Postgres18.configuration();
         configuration.put("postgres.driver.database", "no_such_database");
         return configuration;
+    }
+
+    @Override
+    protected PublishHold holdPublishes(RawdataClient client, String topic) throws Exception {
+        // takes the topic's publish lock from another connection; closing the hold releases it
+        // (the whole method is in PostgresContractTest)
     }
 }
 ```
@@ -138,7 +162,8 @@ nothing needs to be cleaned up between tests. `AvroStoreContractTest` does the s
 named `store-` followed by a UUID.
 
 Every test class has `@Timeout(60)`: a test that hangs, for example a `receive` that is never woken, fails after 60
-seconds instead of blocking the build.
+seconds instead of blocking the build. A subclass may set its own, as `GcsLiveContractTest` does (`@Timeout(300)`)
+for a real bucket's round trips.
 
 ### One call of `configuration()` is one process
 
@@ -155,9 +180,10 @@ happens when a second process writes anyway, the TCK creates a second client fro
 
 `clientsShareTheStore()` says whether two clients made from `configuration()` see the same data. It is true for
 every provider that keeps data outside the client. It is false only for `memory`, whose topics live in the client
-and are gone when it closes. Where it is false, the five tests that need a second client on the same store are
-skipped with a JUnit assumption: the crash test, a second writer, a writer that restarts, a consumer in another
-client, and `anInterruptedThreadReadsAndWritesAndKeepsTheFlag`; the test of publishing a message again leaves out its step after a restart.
+and are gone when it closes. Where it is false, the seven tests that need a second client on the same store are
+skipped with a JUnit assumption: the crash test, a second writer, a second writer that gives a lower id, a writer
+that restarts, a consumer in another client, `anInterruptedThreadReadsAndWritesAndKeepsTheFlag` and
+`closingTheClientDuringAPublishReportsItClosedAndWritesNothing`; the test of publishing a message again leaves out its step after a restart.
 
 ### One set of limits
 
@@ -351,7 +377,7 @@ On `RawdataClientContractTest` (and so on `AvroClientContractTest`):
 | Hook | Default | Meaning |
 |---|---|---|
 | `Map<String, String> configuration()` | none, abstract | a client of the provider on the test store, including `rawdata.client.provider`. Each call is another process: the same store, its own local state |
-| `boolean clientsShareTheStore()` | `true` | whether two clients from `configuration()` see the same data; false only when each client has its own store (`memory`), and the five tests with a second client are then skipped |
+| `boolean clientsShareTheStore()` | `true` | whether two clients from `configuration()` see the same data; false only when each client has its own store (`memory`), and the seven tests with a second client are then skipped |
 | `Map<String, String> missingStoreConfiguration()` | none, abstract; null skips the test | a client on a store that does not exist |
 | `PublishHold holdPublishes(RawdataClient client, String topic)` | none, abstract (`AvroClientContractTest` returns null); null skips the two tests | holds the topic's publishes until the hold is closed; `awaitWaiting()` returns once a publish waits behind it |
 | `Map<String, String> crashingConfiguration()` | `configuration()` | the configuration of the process that crashes in the crash test; it must keep what it publishes until the crash. `AvroClientContractTest` sets `avro-file.max.seconds=3600`, so its timer never uploads during the test and recovery from disk is what is checked |
@@ -387,7 +413,7 @@ configuration](rawdata-client-provider-avro.md#configuration) and in
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Every test fails in `createClient` with no provider found | the provider is not registered, or not on the test's class or module path | register it with `provides` in `module-info.java` and in `META-INF/services/io.descoped.rawdata.api.RawdataClientInitializer` |
-| The five tests with a second client are skipped | `clientsShareTheStore()` returns false | return false only if each client really has its own store |
+| The seven tests with a second client are skipped | `clientsShareTheStore()` returns false | return false only if each client really has its own store |
 | `aStoreThatDoesNotExistFails` is skipped | `missingStoreConfiguration()` returns null | give a store that cannot exist; if the provider creates missing folders, point it at a folder inside a regular file |
 | `aStoreThatDoesNotExistFails` fails on an assertion | a missing store reads as empty | throw `RawdataException` (or `IOException` from an `AvroStore`) when the database, bucket or folder is missing |
 | `aMetadataKeyOverTheLimitIsRefused` or `aLongPositionAndContentKeyAreStoredAndFound` fails | the store cannot hold a long key or position | store it so that it can: the limits are the same for every provider |

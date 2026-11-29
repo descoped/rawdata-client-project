@@ -58,7 +58,7 @@ enough:
         <dependency>
             <groupId>io.descoped.rawdata</groupId>
             <artifactId>rawdata-client-bom</artifactId>
-            <version>3.0.1</version>
+            <version>3.1.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -123,7 +123,7 @@ no `requires`: the API's `uses` finds them.
 
 | Provider | Artifact | Store | Required keys | A message is visible |
 |---|---|---|---|---|
-| `postgres` | `rawdata-client-provider-postgres` | PostgreSQL 18 tables shared by every topic | `postgres.driver.user`, `postgres.driver.password`, `postgres.driver.database` | when `publish` returns |
+| `postgres` | `rawdata-client-provider-postgres` | PostgreSQL 18, tables of its own for each topic | `postgres.driver.user`, `postgres.driver.password`, `postgres.driver.database` | when `publish` returns |
 | `filesystem` | `rawdata-client-provider-filesystem` | Avro files in a local folder | `filesystem.storage-folder`, `local-temp-folder` | when its upload window is uploaded |
 | `gcs` | `rawdata-client-provider-gcs` | Avro files in a Google Cloud Storage bucket | `gcs.bucket-name`, `local-temp-folder`, and credentials | when its upload window is uploaded |
 | `s3` | `rawdata-client-provider-s3` | Avro files in an Amazon S3 bucket | `s3.bucket-name`, `local-temp-folder` | when its upload window is uploaded |
@@ -135,6 +135,8 @@ messages on a local disk and uploads them as one large Avro file per window, so 
 size, or on `close()`. Each provider's page lists every key and default.
 
 ## Documentation
+
+The documentation is also published at <https://rdc.descoped.io>.
 
 - [The documentation index](docs/README.md): every page, by what you want to do.
 - [Tutorial](docs/tutorial.md): from nothing to a working producer and consumer on a real store.
@@ -215,7 +217,7 @@ SonarCloud (project `descoped_rawdata-client-project`). See [building and testin
   and Maven would send it to this URL.
 - After Central, the `Release` workflow publishes the GitHub release for the tag, with the CHANGELOG section as its
   notes and the copy tool, `rawdata-copy-<version>.zip` (the jar and `lib/`), which is not on Central and not in the
-  BOM. See [releasing](docs/releasing.md).
+  BOM. See [releasing](RELEASING.md).
 
 ## Repository layout
 

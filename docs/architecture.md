@@ -1,3 +1,10 @@
+---
+title: "Architecture"
+description: "How the modules fit together, and how each provider keeps a topic in order with one writer."
+order: 6
+section: "Developing"
+---
+
 # Architecture
 
 How the modules fit together, and how each provider keeps the [contract](contract.md), in particular the order of a
@@ -6,7 +13,8 @@ topic and its one writer.
 ## Modules and their dependencies
 
 ```
-                         rawdata-client-api  ◄── rawdata-client-tck (tests; also the store TCK)
+                         rawdata-client-api  ◄── rawdata-client-tck (tests; also the store TCK, so it
+                                                  requires rawdata-client-provider-avro too)
                          (API, spi, memory, discard)
                         ▲                     ▲
         rawdata-client-provider-postgres   rawdata-client-provider-avro
@@ -61,9 +69,11 @@ An id is a UUIDv7 (`RawdataIds`), with the layout PostgreSQL 18's `uuidv7()` use
 is signed, and is never used for ids.
 
 Only one process writes a topic. A provider must keep the producers of its client in
-order, and must notice when another process wrote: a client remembers where it last wrote a topic (before its first
-publish, where the topic ended), and a publish that finds more after that throws `RawdataWriterConflictException`
-and writes nothing. The providers do it in two ways.
+order, and must notice when another process wrote; a publish that finds another writer throws
+`RawdataWriterConflictException` and writes nothing. The providers do it in two ways: `postgres` records the topic's
+writing client in its registry, so another writer is found whatever ids it gave; the Avro providers remember where
+they last wrote the topic (before the first write, where the topic ended) and find what another writer added after
+it.
 
 ### `postgres`: an advisory lock per topic
 
@@ -122,8 +132,8 @@ A segment can be as large as `avro-file.max.bytes` (64 MiB by default), so nothi
 - **The header's summary.** Each segment's Avro header holds its lowest id, the topic's greatest id up to and with
   it, its count and the offset of its last block (`rawdata.first-id`, `rawdata.last-id`, `rawdata.count`, `rawdata.last-block`), as 2.x's file name did. A
   window's header is written when it opens, so these are fixed-width placeholders, filled in place when it is sealed.
-- **Seek** reads one header per step of its binary search: a metadata request (the size and the pin) and one range
-  of 8 KiB.
+- **Seek** reads one header per step of its binary search: on `gcs` one ranged request, whose answer also names
+  the object's generation and size; on `s3` and `filesystem` the size and the pin, then one range of 8 KiB.
 - **`lastMessage`** reads the last segment's header and its last block, which `AvroSegments.decodeBlock` decodes. The
   block must fill the rest of the segment exactly and end with the last id the header names.
 - **A consumer** streams a segment through `AvroSegmentReader`, 4 MiB at a time, and buffers at most 1000 messages.
@@ -154,7 +164,8 @@ Writes replace the whole value atomically.
 
 ## Closing
 
-A client owns everything it creates. `close()` closes its producers, consumers and metadata clients, stops its
+A client owns everything it creates. `close()` closes its producers and consumers, makes its metadata clients refuse
+further calls with `RawdataClosedException`, stops its
 executor (which fails pending asynchronous calls), and closes the store or the connection pool. Every method of a
 closed object throws `RawdataClosedException`, except `isClosed` and `close`.
 

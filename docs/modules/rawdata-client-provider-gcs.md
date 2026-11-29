@@ -1,3 +1,10 @@
+---
+title: "gcs"
+description: "The gcs provider: topics as Avro segments in a Google Cloud Storage bucket, on the JDK's HTTP client."
+order: 5
+section: "Providers"
+---
+
 # rawdata-client-provider-gcs: the `gcs` provider
 
 The `gcs` provider keeps topics as Avro files in a Google Cloud Storage bucket. It is the Avro engine of
@@ -39,7 +46,7 @@ Import the BOM and add the provider as a runtime dependency. Your code depends o
         <dependency>
             <groupId>io.descoped.rawdata</groupId>
             <artifactId>rawdata-client-bom</artifactId>
-            <version>3.0.1</version>
+            <version>3.1.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>

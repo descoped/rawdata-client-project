@@ -4,7 +4,7 @@ name: CI
 # JDK, and 17 is the oldest runtime users have. Every run: build, tests and Javadoc of every module, and the JPMS
 # smoke test. Pushes to master and release tags, and pull requests from this repository, add coverage and
 # the SonarCloud analysis (not gating; pull requests from forks get no token). CI publishes nothing to Maven Central:
-# releases are signed and uploaded by hand (see docs/releasing.md). After a green build, a push to master, or a run
+# releases are signed and uploaded by hand (see RELEASING.md). After a green build, a push to master, or a run
 # by hand on a branch, publishes SNAPSHOTs to maven.descoped.io (job snapshot), never a release.
 on:
   push:
@@ -15,8 +15,10 @@ on:
       - 'LICENSE'
       - '.claude/**'
       - '.github/workflows/claude.yml'
+      - '.github/workflows/pages.yml'
       - '.github/renovate.json'
       - '.gitignore'
+      - 'site/**'
   pull_request:
     branches: [master]
     paths-ignore:
@@ -24,8 +26,10 @@ on:
       - 'LICENSE'
       - '.claude/**'
       - '.github/workflows/claude.yml'
+      - '.github/workflows/pages.yml'
       - '.github/renovate.json'
       - '.gitignore'
+      - 'site/**'
   # To run it on any branch by hand.
   workflow_dispatch:
 

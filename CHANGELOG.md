@@ -183,6 +183,9 @@
     configuration stays 2.
   - Keys with neither `source.` nor `target.` are refused; target limits below the source's are warned about; a
     `--from-time` outside what an id holds is refused; a source topic with no messages is said so on its report line.
+- Avro engine (design review avro-6): crash recovery of a topic's buffer folder is its own class, `AvroRecovery`, which
+  returns the topic's end for the writer to start after; `AvroTopicWriter` keeps the window and the upload queue. No
+  change in behaviour; recovery's log lines now come from the logger `io.descoped.rawdata.provider.avro.AvroRecovery`.
 - postgres: a publish that waited for its turn while its producer closed writes nothing and throws
   `RawdataClosedException`; a publish under way when the client closes is reported as `RawdataClosedException` (it
   was a plain `RawdataException`) and writes nothing.

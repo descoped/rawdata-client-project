@@ -1,0 +1,154 @@
+package io.descoped.rawdata.provider.avro;
+
+import io.descoped.rawdata.api.RawdataMessage;
+import io.descoped.rawdata.api.RawdataWriterConflictException;
+
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.stream.Stream;
+
+/**
+ * Recovers a topic's buffer folder when its writer starts, under the folder's lock and the topic's publish lock: the
+ * windows a crash left are uploaded right after the topic's end (a sealed one unchanged, an open one cut back to its
+ * complete blocks), removed if the store already has them, or set aside as {@code .invalid}. Runs once, before the
+ * writer takes publishes, and uses nothing of the open window.
+ */
+final class AvroRecovery {
+
+    private static final System.Logger LOG = System.getLogger(AvroRecovery.class.getName());
+
+    private final AvroRawdataClient client;
+    private final AvroStore store;
+    private final String topic;
+    private final Path folder;
+    private final int syncInterval;
+    private AvroRawdataClient.Tail tail; // the topic's end, as far as recovery has come
+
+    AvroRecovery(AvroRawdataClient client, String topic, Path folder, int syncInterval) {
+        this.client = client;
+        this.store = client.store();
+        this.topic = topic;
+        this.folder = folder;
+        this.syncInterval = syncInterval;
+    }
+
+    /**
+     * Uploads or sets aside what a crash left in the folder.
+     *
+     * @return the topic's end after it: where the writer starts
+     * @throws IOException                     if the disk or the store fails
+     * @throws RawdataWriterConflictException if a leftover does not follow the topic's end
+     */
+    AvroRawdataClient.Tail recover() throws IOException {
+        tail = client.tail(topic);
+        try (Stream<Path> files = Files.list(folder)) {
+            for (Path file : files.filter(file -> file.getFileName().toString().endsWith(AvroTopicWriter.RESEAL_SUFFIX)).toList()) {
+                Files.delete(file); // a reseal cut short: the window it was made from is still there
+            }
+        }
+        List<Path> leftovers;
+        try (Stream<Path> files = Files.list(folder)) {
+            leftovers = files.filter(file -> {
+                String name = file.getFileName().toString();
+                return name.endsWith(AvroTopicWriter.OPEN_SUFFIX) || name.endsWith(AvroTopicWriter.SEALED_SUFFIX);
+            }).sorted().toList(); // the name starts with the segment number in 19 digits
+        }
+        boolean conflict = false;
+        for (Path file : leftovers) {
+            if (conflict) {
+                AvroTopicWriter.invalidate(file);
+            } else {
+                conflict = !recover(file);
+            }
+        }
+        if (conflict) {
+            throw new RawdataWriterConflictException(topic);
+        }
+        return tail;
+    }
+
+    /**
+     * Uploads or removes one leftover window.
+     *
+     * @return false if it does not belong after the topic's end, and was set aside
+     */
+    private boolean recover(Path file) throws IOException {
+        boolean sealed = file.getFileName().toString().endsWith(AvroTopicWriter.SEALED_SUFFIX);
+        AvroSegments.Leftover leftover = AvroSegments.readLeftover(file);
+        if (leftover == null || leftover.messages().isEmpty()) {
+            Files.delete(file); // nothing was appended, or nothing of it reached the disk
+            return true;
+        }
+        boolean unchanged = sealed && leftover.complete();
+        byte[] content = unchanged
+                ? Files.readAllBytes(file)
+                : AvroSegments.encode(leftover.messages(), leftover.segment(), leftover.previousId(), syncInterval);
+        boolean follows = leftover.segment() == tail.segment() + 1 && leftover.previousId().equals(tail.lastId());
+        if (follows && !unchanged) {
+            // Kept as the sealed window before it is uploaded: after a crash between the upload and the file's removal,
+            // the next start finds these bytes in the store and only removes the file. A window that does not follow
+            // keeps its own bytes; one whose segment turns out taken is kept as resealed.
+            file = reseal(file, leftover.segment(), content);
+            sealed = true;
+        }
+        if (leftover.segment() <= tail.segment()) {
+            if (sealed && storedAlready(leftover.segment(), content)) {
+                Files.delete(file); // uploaded before the crash; only its removal was lost
+                return true;
+            }
+        } else if (follows && store.create(topic, leftover.segment(), content)) {
+            recovered(file, leftover);
+            return true;
+        }
+        LOG.log(System.Logger.Level.ERROR, "The window " + file + AvroTopicWriter.OF_TOPIC + topic + " that a crash left does not "
+                + "follow the topic's end (another process wrote the topic); it is kept as " + file.getFileName() + AvroTopicWriter.INVALID_SUFFIX);
+        AvroTopicWriter.invalidate(file);
+        return false;
+    }
+
+    private boolean storedAlready(long segment, byte[] content) throws IOException {
+        Optional<byte[]> stored = store.read(topic, segment);
+        return stored.isPresent() && Arrays.equals(stored.get(), content);
+    }
+
+    /**
+     * A leftover window is uploaded as the topic's next segment: its file is removed and the tail moves to it.
+     */
+    private void recovered(Path file, AvroSegments.Leftover leftover) throws IOException {
+        LOG.log(System.Logger.Level.INFO, "Uploaded segment " + leftover.segment() + AvroTopicWriter.OF_TOPIC + topic
+                + " that a crash left in " + file + " (" + leftover.messages().size() + " messages"
+                + (leftover.complete() ? "" : ", a torn last block left out") + ")");
+        Files.delete(file);
+        UUID lastId = leftover.previousId();
+        for (RawdataMessage message : leftover.messages()) {
+            lastId = AvroSegments.greatest(lastId, message.id());
+        }
+        tail = new AvroRawdataClient.Tail(leftover.segment(), lastId);
+        client.uploaded(topic, tail);
+    }
+
+    /**
+     * Replaces a leftover window with the given bytes, sealed, forced to disk. Each step is an atomic rename, so the
+     * folder holds the old window or the new, never both and never a part.
+     */
+    private Path reseal(Path file, long segment, byte[] content) throws IOException {
+        Path temporary = folder.resolve(AvroTopicWriter.name(segment) + AvroTopicWriter.RESEAL_SUFFIX);
+        try (FileOutputStream out = new FileOutputStream(temporary.toFile())) {
+            out.write(content);
+            out.getFD().sync();
+        }
+        Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE); // replaces the window
+        Path sealed = folder.resolve(AvroTopicWriter.name(segment) + AvroTopicWriter.SEALED_SUFFIX);
+        if (!sealed.equals(file)) {
+            Files.move(file, sealed, StandardCopyOption.ATOMIC_MOVE);
+        }
+        return sealed;
+    }
+}

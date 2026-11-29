@@ -32,6 +32,7 @@
         <module>rawdata-client-provider-gcs</module>
         <module>rawdata-client-provider-s3</module>
         <module>rawdata-copy-util</module>
+        <module>rawdata-bridge</module>
     </modules>
 
     <properties>
@@ -59,6 +60,8 @@
         <aws-sdk.version>2.59.10</aws-sdk.version>
         <junit.version>6.1.3</junit.version>
         <testcontainers.version>2.0.5</testcontainers.version>
+        <!-- Test scope only: the bridge's tests check its own protobuf codec against Google's. -->
+        <protobuf.version>4.36.2</protobuf.version>
     </properties>
 
     <licenses>
@@ -184,6 +187,7 @@
                             <!-- The copy tool is a program, distributed as a zip on GitHub releases. -->
                             <excludeArtifacts>
                                 <excludeArtifact>rawdata-copy-util</excludeArtifact>
+                                <excludeArtifact>rawdata-bridge</excludeArtifact>
                             </excludeArtifacts>
                         </configuration>
                     </plugin>

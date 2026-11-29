@@ -1,0 +1,206 @@
+// The rawdata bridge protocol: a host in another language (Rust, Go, Python, TypeScript) runs the rawdata client in a
+// child process, rawdata-bridge, and talks to it over the child's standard input and output.
+//
+// Framing: every Request (host to bridge, on the bridge's stdin) and every Response (bridge to host, on its stdout) is
+// written length-delimited: a varint byte count, then the message (protobuf's "delimited" form: Rust prost
+// encode_length_delimited, Go protodelim, Java writeDelimitedTo). A frame is at most 513 MiB. The bridge logs on
+// stderr, never on stdout.
+//
+// Lifetime: the first Request is Open. The bridge closes the client and exits after answering Close, or when its
+// stdin ends (the host exited): it closes the client then as well, so the Avro providers upload their open windows.
+//
+// Order: a Response carries the id of the Request it answers, and Responses come in any order. A host may send the
+// next Request before the last is answered. The Publish, Receive and Seek requests of one handle run one at a time,
+// in the order sent; CloseHandle never waits behind them, so closing a consumer wakes its receive.
+//
+// Strings are UTF-8. A field marked optional is absent where the Java API has null. Ids are UUIDv7, 16 bytes big
+// endian, ordered as unsigned bytes (RawdataIds.ORDER), never as signed numbers.
+syntax = "proto3";
+
+package descoped.rawdata.bridge.v1;
+
+message Request {
+  // Chosen by the host, unique among its unanswered requests; the Response carries it back.
+  uint64 id = 1;
+  oneof call {
+    Open open = 2;
+    Close close = 3;
+    OpenProducer open_producer = 4;
+    Publish publish = 5;
+    OpenCursor open_cursor = 6;
+    OpenConsumer open_consumer = 7;
+    Receive receive = 8;
+    Seek seek = 9;
+    CloseHandle close_handle = 10;
+    LastMessage last_message = 11;
+    Flush flush = 12;
+    MetadataKeys metadata_keys = 13;
+    MetadataGet metadata_get = 14;
+    MetadataPut metadata_put = 15;
+    MetadataRemove metadata_remove = 16;
+  }
+}
+
+// Starts the client: RawdataClient.create(configuration). The configuration is the provider's, with
+// rawdata.client.provider naming it. Answer: Ok, or Error.
+message Open {
+  map<string, string> configuration = 1;
+}
+
+// Closes the client, its producers and consumers (the Avro providers upload their open windows, waiting at most
+// avro-file.close-timeout-seconds). Answer: Ok; the bridge then exits.
+message Close {
+}
+
+// RawdataClient.producer(topic). Answer: Handle.
+message OpenProducer {
+  optional string topic = 1;
+}
+
+// RawdataProducer.publish(messages): answered once they are written as the provider writes them (the Avro providers:
+// to the upload window's local file, which survives a crash of the bridge). Answer: Ok, or Error.
+message Publish {
+  uint64 handle = 1;
+  repeated Message messages = 2;
+}
+
+// RawdataClient.cursorOf: by id when id is set, otherwise by position. Answer: Handle, or Error NO_SUCH_POSITION.
+message OpenCursor {
+  optional string topic = 1;
+  bytes id = 2;
+  optional string position = 3;
+  bool inclusive = 4;
+  int64 approx_timestamp = 5;
+  // The tolerance as google.protobuf.Duration has it: seconds, and nanoseconds of the same sign.
+  int64 tolerance_seconds = 6;
+  int32 tolerance_nanos = 7;
+}
+
+// RawdataClient.consumer(topic, cursor): from the cursor's handle, or from the start of the topic if cursor is 0.
+// Answer: Handle.
+message OpenConsumer {
+  optional string topic = 1;
+  uint64 cursor = 2;
+}
+
+// Waits at most timeout_millis for a message, then takes the messages already there, up to max_messages (and about
+// 16 MiB). Answer: Messages, empty if none came in time.
+message Receive {
+  uint64 handle = 1;
+  uint32 max_messages = 2;
+  uint64 timeout_millis = 3;
+}
+
+// RawdataConsumer.seek(timestamp). Answer: Ok.
+message Seek {
+  uint64 handle = 1;
+  int64 timestamp = 2;
+}
+
+// Closes a producer or consumer, or forgets a cursor. Answer: Ok.
+message CloseHandle {
+  uint64 handle = 1;
+}
+
+// RawdataClient.lastMessage(topic). Answer: Messages, with none or one.
+message LastMessage {
+  optional string topic = 1;
+}
+
+// The Avro providers: closes the topic's open upload window and waits until everything published to the topic is
+// uploaded (visible and durable); the others answer at once. Answer: Ok, or Error.
+message Flush {
+  optional string topic = 1;
+}
+
+// RawdataMetadataClient.keys(). Answer: Keys.
+message MetadataKeys {
+  optional string topic = 1;
+}
+
+// RawdataMetadataClient.get(key). Answer: Value.
+message MetadataGet {
+  optional string topic = 1;
+  optional string key = 2;
+}
+
+// RawdataMetadataClient.put(key, value). Answer: Ok.
+message MetadataPut {
+  optional string topic = 1;
+  optional string key = 2;
+  optional bytes value = 3;
+}
+
+// RawdataMetadataClient.remove(key). Answer: Ok.
+message MetadataRemove {
+  optional string topic = 1;
+  optional string key = 2;
+}
+
+message Message {
+  // 16 bytes; empty in a Publish: the provider gives the message an id.
+  bytes id = 1;
+  optional string ordering_group = 2;
+  int64 sequence_number = 3;
+  optional string position = 4;
+  // In the message's order of keys.
+  repeated Entry data = 5;
+}
+
+message Entry {
+  string key = 1;
+  bytes value = 2;
+}
+
+message Response {
+  uint64 id = 1;
+  oneof result {
+    Ok ok = 2;
+    Handle handle = 3;
+    Messages messages = 4;
+    Keys keys = 5;
+    Value value = 6;
+    Error error = 7;
+  }
+}
+
+message Ok {
+}
+
+message Handle {
+  uint64 handle = 1;
+}
+
+message Messages {
+  repeated Message messages = 1;
+}
+
+message Keys {
+  repeated string keys = 1;
+}
+
+message Value {
+  // Absent if the key has no value.
+  optional bytes value = 1;
+}
+
+// A failure, with the Java exception it stands for.
+message Error {
+  enum Code {
+    INTERNAL = 0;          // anything else: a bug, or a library's failure
+    INVALID_ARGUMENT = 1;  // IllegalArgumentException, such as a limit or a topic name the API refuses
+    RAWDATA = 2;           // RawdataException: the store failed, does not exist, or refused the credentials
+    CLOSED = 3;            // RawdataClosedException
+    WRITER_CONFLICT = 4;   // RawdataWriterConflictException: another process writes the topic; topic is set
+    DUPLICATE_ID = 5;      // RawdataDuplicateIdException: the id is taken by another message; topic and id are set
+    NO_SUCH_POSITION = 6;  // RawdataNoSuchPositionException
+    NULL_ARGUMENT = 7;     // NullPointerException: a required field is absent
+    ILLEGAL_STATE = 8;     // IllegalStateException
+    UNSUPPORTED = 9;       // UnsupportedOperationException
+    NO_SUCH_HANDLE = 10;   // the handle is not open in this bridge
+  }
+  Code code = 1;
+  string message = 2;
+  string topic = 3;
+  bytes id = 4;
+}

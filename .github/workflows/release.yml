@@ -5,8 +5,8 @@ name: Release
 #
 #   gh workflow run release.yml -f version=3.0.0
 #
-# It builds the copy tool from the tag v<version> and publishes the GitHub release for that tag, with the
-# CHANGELOG section of the version as its notes and the copy tool's zip and its SHA-256 attached. It publishes
+# It builds the copy tool and the bridge from the tag v<version> and publishes the GitHub release for that tag,
+# with the CHANGELOG section of the version as its notes and their zips and SHA-256s attached. It publishes
 # nothing to Maven Central: releases are signed with the owner's GPG key and uploaded from his machine.
 on:
   workflow_dispatch:
@@ -59,8 +59,8 @@ jobs:
           distribution: temurin
 
       # The build is reproducible: the jars in the zip are the bytes that are on Maven Central.
-      - name: Build the copy tool
-        run: ./mvnw --batch-mode --no-transfer-progress -pl rawdata-copy-util -am package -DskipTests
+      - name: Build the copy tool and the bridge
+        run: ./mvnw --batch-mode --no-transfer-progress -pl rawdata-copy-util,rawdata-bridge -am package -DskipTests
 
       - name: Release notes from the CHANGELOG
         run: |
@@ -79,13 +79,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          zip="rawdata-copy-util/target/rawdata-copy-$VERSION.zip"
-          (cd "$(dirname "$zip")" && sha256sum "$(basename "$zip")" > "$(basename "$zip").sha256")
+          assets=()
+          for zip in "rawdata-copy-util/target/rawdata-copy-$VERSION.zip" "rawdata-bridge/target/rawdata-bridge-$VERSION.zip"; do
+            (cd "$(dirname "$zip")" && sha256sum "$(basename "$zip")" > "$(basename "$zip").sha256")
+            assets+=("$zip" "$zip.sha256")
+          done
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$zip" "$zip.sha256" --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
             gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --draft=false
           else
-            gh release create "$TAG" "$zip" "$zip.sha256" \
+            gh release create "$TAG" "${assets[@]}" \
               --verify-tag \
               --title "$TAG" \
               --notes-file "$RUNNER_TEMP/notes.md"

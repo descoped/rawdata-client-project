@@ -386,6 +386,35 @@ class PostgresProviderTest {
     }
 
     /**
+     * A writer that may not update a registry another role owns is told which grant it lacks when it publishes.
+     */
+    @Test
+    void aWriterWithoutUpdateOnTheRegistryIsToldTheGrant() throws Exception {
+        Map<String, String> owner = Postgres18.configurationInNewSchema();
+        String schema = owner.get("postgres.schema");
+        String topic = topic();
+        try (RawdataClient client = RawdataClient.create(owner)) {
+            client.producer(topic).publish(RawdataMessage.builder().position("a").put("k", new byte[]{1}).build());
+        }
+        int n = number(schema, topic);
+        execute("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rdc_noupdate') THEN "
+                + "CREATE ROLE rdc_noupdate LOGIN PASSWORD 'noupdate'; END IF; END $$");
+        execute("GRANT USAGE ON SCHEMA " + schema + " TO rdc_noupdate");
+        execute("GRANT SELECT, INSERT ON " + schema + ".rawdata_topic, " + schema + ".rawdata_probe, " + schema + ".rawdata_" + n
+                + "_message, " + schema + ".rawdata_" + n + "_content TO rdc_noupdate");
+        Map<String, String> writer = new HashMap<>(owner);
+        writer.put("postgres.driver.user", "rdc_noupdate");
+        writer.put("postgres.driver.password", "noupdate");
+        try (RawdataClient client = RawdataClient.create(writer); RawdataProducer producer = client.producer(topic)) {
+            RawdataMessage message = RawdataMessage.builder().position("b").build();
+            RawdataException refused = assertThrows(RawdataException.class, () -> producer.publish(message));
+            assertTrue(refused.getMessage().contains("GRANT SELECT, INSERT, UPDATE ON \"" + schema + "\".rawdata_topic"),
+                    refused.getMessage());
+        }
+        assertEquals(1, count("SELECT count(*) FROM " + schema + ".rawdata_" + n + "_message"), "the refused publish wrote nothing");
+    }
+
+    /**
      * A schema that does not exist fails the start; a name that is not a plain identifier is refused before connecting.
      */
     @Test

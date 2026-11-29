@@ -91,6 +91,19 @@ final class PostgresTopics {
     }
 
     /**
+     * A publish the database refused for want of a privilege ({@code 42501}), as a failure that names the grants a
+     * writer needs where another role owns the registry or the topic's tables; any other failure as it is.
+     */
+    RawdataException publishRefused(String topic, RawdataException failure) {
+        if (failure.getCause() instanceof SQLException sql && "42501".equals(sql.getSQLState())) {
+            return new RawdataException("PostgreSQL role may not publish to topic " + topic + " in schema '" + schema.name()
+                    + "' (" + sql.getMessage() + "); where another role owns them, a writer needs: GRANT SELECT, INSERT, UPDATE ON "
+                    + schema.table("rawdata_topic") + " TO <role>, and SELECT, INSERT on the topic's tables", failure);
+        }
+        return failure;
+    }
+
+    /**
      * Registers a topic and creates its tables in the caller's transaction, which holds the topic's creation lock
      * ({@link PostgresSchema#lock(Connection, String)}) and has found it missing. The topic is not remembered: the
      * caller's transaction may still roll back.

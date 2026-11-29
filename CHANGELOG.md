@@ -23,14 +23,14 @@
   thread removes an uploaded window only if the writer has not failed, checked under the same lock as the failure,
   and a writer's folder lock is released once.
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
-  longer fences the client: it is kept as in doubt, and finding it at the next publish is not taken for another writer,
-  so repeating the publish and going on works; nor is a second failed commit right after it, rolled back.
-  `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the creation lock when a write creates its
-  topic. The publish lock is the topic's own in the database: topics with the same number in two schemas no longer share
-  it, so one schema's slow publish never fails another's within its lock timeout. The one-writer check compares writers
-  instead of ids: each publish records its client in the registry (`rawdata_topic.writer`) and reads the one before it,
-  so a second writer that gives only ids below the greatest is found too, as in the Avro providers (TCK
-  `aSecondWriterThatGivesALowerIdIsFoundToo`). A writer whose registry another role owns needs `UPDATE` on it too.
+  longer fences the client: a failed commit, stored or rolled back, leaves the client as the topic's writer, so
+  repeating the publish and going on works. `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the
+  creation lock when a write creates its topic. The publish lock is the topic's own in the database: topics with the
+  same number in two schemas no longer share it, so one schema's slow publish never fails another's within its lock
+  timeout. The one-writer check compares writers instead of ids: each publish records its client in the registry
+  (`rawdata_topic.writer`) and reads the one before it, so a second writer that gives only ids below the greatest is
+  found too, as in the Avro providers (TCK `aSecondWriterThatGivesALowerIdIsFoundToo`). A writer whose registry another
+  role owns needs `UPDATE` on it too, and a publish refused for want of it names the grant.
 - API (concurrency review): `seek` wakes an asynchronous receive that waits at the old position, in the polling base
   class and the memory provider, so it reads at the new one at once instead of at the next poll. TCK: a seek moves a
   waiting asynchronous receive; `receiveWaitsForAMessage` publishes once the receive waits, instead of after a sleep.

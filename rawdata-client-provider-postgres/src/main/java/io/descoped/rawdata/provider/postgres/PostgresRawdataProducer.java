@@ -1,5 +1,6 @@
 package io.descoped.rawdata.provider.postgres;
 
+import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataWriterConflictException;
@@ -56,18 +57,22 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
         try {
             checkOpen(); // closed while this publish waited for its turn: write nothing
             PostgresTopics.Topic tables = client.topics().create(topic);
-            client.jdbc().transaction("publish to topic " + topic, connection -> {
-                lockTopic(connection, tables, client.lockTimeoutMillis());
-                UUID last = claim(connection, tables);
-                if (client.hasWritten(topic) && !client.writer().equals(last)) {
-                    throw new RawdataWriterConflictException(topic); // another process published since; rolled back
-                }
-                UUID stored = PostgresMessages.lastId(connection, tables);
-                List<RawdataMessage> messages = withIds(batch, stored == null ? RawdataIds.beginningOfTime() : stored);
-                // only a given id can be stored already: generated ones follow the topic's greatest id
-                PostgresMessages.insert(connection, tables, given ? PostgresMessages.notStored(connection, tables, messages) : messages);
-                return null;
-            });
+            try {
+                client.jdbc().transaction("publish to topic " + topic, connection -> {
+                    lockTopic(connection, tables, client.lockTimeoutMillis());
+                    UUID last = claim(connection, tables);
+                    if (client.hasWritten(topic) && !client.writer().equals(last)) {
+                        throw new RawdataWriterConflictException(topic); // another process published since; rolled back
+                    }
+                    UUID stored = PostgresMessages.lastId(connection, tables);
+                    List<RawdataMessage> messages = withIds(batch, stored == null ? RawdataIds.beginningOfTime() : stored);
+                    // only a given id can be stored already: generated ones follow the topic's greatest id
+                    PostgresMessages.insert(connection, tables, given ? PostgresMessages.notStored(connection, tables, messages) : messages);
+                    return null;
+                });
+            } catch (RawdataException e) {
+                throw client.topics().publishRefused(topic, e);
+            }
             client.wrote(topic);
         } finally {
             lock.unlock();
@@ -92,7 +97,9 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
         try (PreparedStatement claim = connection.prepareStatement(topic.sql().claimWriter)) {
             claim.setObject(1, client.writer());
             try (ResultSet rows = claim.executeQuery()) {
-                rows.next();
+                if (!rows.next()) { // nothing in the provider removes it: someone's own SQL did
+                    throw new RawdataException("Topic " + topic.name() + " is no longer in the registry of its schema");
+                }
                 return rows.getObject(1, UUID.class);
             }
         }

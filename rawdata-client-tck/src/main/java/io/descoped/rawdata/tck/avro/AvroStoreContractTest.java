@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -115,12 +116,12 @@ public abstract class AvroStoreContractTest {
         assertTrue(store.create(topic, 0, mine));
         assertTrue(store.create(topic, 0, mine.clone()), "the same bytes are this writer's create");
         assertFalse(store.create(topic, 0, new byte[]{9}), "other bytes are another writer's");
-        assertArrayEquals(mine, store.read(topic, 0).orElseThrow());
+        assertArrayEquals(mine, readWhole(store, topic, 0).orElseThrow());
         assertTrue(store.create(topic, 1, new byte[]{4}));
         assertTrue(store.exists(topic, 0));
         assertTrue(store.exists(topic, 1));
         assertFalse(store.exists(topic, 2));
-        assertTrue(store.read(topic, 2).isEmpty());
+        assertTrue(readWhole(store, topic, 2).isEmpty());
     }
 
     /**
@@ -159,7 +160,7 @@ public abstract class AvroStoreContractTest {
                         }
                     }
                     assertEquals(1, won.size(), "round " + round + ": one writer creates the segment, not " + won);
-                    assertArrayEquals(contents.get(won.get(0)), store.read(topic, segment).orElseThrow(),
+                    assertArrayEquals(contents.get(won.get(0)), readWhole(store, topic, segment).orElseThrow(),
                             "round " + round + ": the segment holds the winner's bytes");
                 }
             } finally {
@@ -180,7 +181,7 @@ public abstract class AvroStoreContractTest {
             large[i] = (byte) (i * 31);
         }
         assertTrue(store.create(topic, 0, large));
-        assertArrayEquals(large, store.read(topic, 0).orElseThrow());
+        assertArrayEquals(large, readWhole(store, topic, 0).orElseThrow());
     }
 
     /**
@@ -213,7 +214,7 @@ public abstract class AvroStoreContractTest {
     @Test
     public void anUnknownTopicIsEmpty() throws IOException {
         assertFalse(store.exists(topic, 0));
-        assertTrue(store.read(topic, 0).isEmpty());
+        assertTrue(readWhole(store, topic, 0).isEmpty());
         assertEquals(Set.of(), store.metadataNames(topic));
         assertTrue(store.readMetadata(topic, "k01").isEmpty());
     }
@@ -248,8 +249,8 @@ public abstract class AvroStoreContractTest {
         assertTrue(store.create(upper, 0, new byte[]{1}));
         assertTrue(store.create(lower, 0, new byte[]{2}));
         store.writeMetadata(upper, "k01", new byte[]{3});
-        assertArrayEquals(new byte[]{1}, store.read(upper, 0).orElseThrow());
-        assertArrayEquals(new byte[]{2}, store.read(lower, 0).orElseThrow());
+        assertArrayEquals(new byte[]{1}, readWhole(store, upper, 0).orElseThrow());
+        assertArrayEquals(new byte[]{2}, readWhole(store, lower, 0).orElseThrow());
         assertEquals(Set.of("k01"), store.metadataNames(upper));
         assertEquals(Set.of(), store.metadataNames(lower));
         assertFalse(store.exists(topic, 0));
@@ -266,7 +267,6 @@ public abstract class AvroStoreContractTest {
         assumeTrue(missing != null, "the store has no location that can be missing");
         try (missing) {
             assertThrows(IOException.class, () -> missing.exists(topic, 0));
-            assertThrows(IOException.class, () -> missing.read(topic, 0));
             assertThrows(IOException.class, () -> missing.open(topic, 0));
             assertThrows(IOException.class, () -> missing.create(topic, 0, new byte[]{1}));
             assertThrows(IOException.class, () -> missing.metadataNames(topic));
@@ -274,5 +274,24 @@ public abstract class AvroStoreContractTest {
             assertThrows(IOException.class, () -> missing.writeMetadata(topic, "k01", new byte[]{1}));
             assertThrows(IOException.class, () -> missing.deleteMetadata(topic, "k01"));
         }
+    }
+
+    /**
+     * A whole segment, read through {@link AvroStore#open} in one range: small test segments only, as the engine
+     * never reads a segment whole.
+     *
+     * @param store   the store
+     * @param topic   the topic
+     * @param segment the segment number
+     * @return the segment's bytes, or empty if there is no such segment
+     * @throws IOException if the store fails
+     */
+    protected static Optional<byte[]> readWhole(AvroStore store, String topic, long segment) throws IOException {
+        Optional<AvroStore.Segment> opened = store.open(topic, segment);
+        if (opened.isEmpty()) {
+            return Optional.empty();
+        }
+        AvroStore.Segment found = opened.get();
+        return Optional.of(found.read(0, Math.toIntExact(found.size())));
     }
 }

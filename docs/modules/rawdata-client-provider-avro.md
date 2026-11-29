@@ -388,7 +388,6 @@ What the engine relies on, and what [`AvroStoreContractTest`](rawdata-client-tck
 |---|---|
 | `create(topic, segment, content)` | create the segment **only if it does not exist**, atomically, so readers see all of it or nothing. Return `false`, writing nothing, if it exists with other bytes; return `true` if it now holds these bytes (also when a retry after a lost response finds its own write). |
 | `open(topic, segment)` | return the segment pinned to the object found now (`size()`, `read(offset, length)`, short only at the end), or empty. It must hold no open resources. |
-| `read(topic, segment)` | a default method: the whole segment through `open` |
 | `exists(topic, segment)` | say whether it exists; called often, so make it cheap |
 | `metadataNames`, `readMetadata`, `writeMetadata`, `deleteMetadata` | keep the metadata entries; a write replaces the value atomically; a delete of a missing entry does nothing; a name too long for the store is refused with `IllegalArgumentException` |
 | `onThrottled(listener)` | optional: call the listener on each throttled attempt of a segment upload (a 429, a 503, a timeout), also one the store retries; never for reads or metadata |

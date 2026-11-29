@@ -61,7 +61,7 @@ class S3AvroStoreTest {
     @Test
     void failuresAreIOExceptions() {
         try (S3AvroStore store = new S3AvroStore(S3Mock.client(), "no-such-bucket", "", null, null)) {
-            IOException read = assertThrows(IOException.class, () -> store.read("t", 0));
+            IOException read = assertThrows(IOException.class, () -> store.open("t", 0));
             assertEquals("NoSuchBucket", errorCode(read));
             IOException exists = assertThrows(IOException.class, () -> store.exists("t", 0), "a wrong bucket is not an empty topic");
             assertEquals("NoSuchBucket", errorCode(exists));
@@ -79,7 +79,7 @@ class S3AvroStoreTest {
                 .build();
         try (S3AvroStore store = new S3AvroStore(unreachable, S3Mock.BUCKET, "", null, null)) {
             assertThrows(IOException.class, () -> store.exists("t", 0));
-            assertThrows(IOException.class, () -> store.read("t", 0));
+            assertThrows(IOException.class, () -> store.open("t", 0));
             assertThrows(IOException.class, () -> store.create("t", 0, new byte[]{1}));
             assertThrows(IOException.class, () -> store.deleteMetadata("t", "k01"));
         }

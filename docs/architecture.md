@@ -138,7 +138,8 @@ A segment can be as large as `avro-file.max.bytes` (64 MiB by default), so nothi
 Consumers are pulled: `receive`, `receiveUpTo` and `receiveAsync`. There is no `Flow` or reactive-streams API.
 `PollingRawdataConsumer`:
 - holds a buffer that the provider's `fill` refills, one page or segment at a time;
-- when it finds nothing, waits for the poll interval, or until a publish through the same client wakes it;
+- when it finds nothing, waits for the poll interval, or until a publish through the same client, a seek or a close
+  wakes it;
 - never holds its turn while waiting, so `close()` or `seek` are never blocked behind a waiting receive.
 
 ## Metadata

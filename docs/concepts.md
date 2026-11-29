@@ -198,9 +198,9 @@ any process: reading needs no coordination with the writer.
 
 How a waiting receive learns of new messages depends on the provider:
 
-- `memory` wakes on the next publish to the topic.
+- `memory` wakes on the next publish to the topic, and on a seek.
 - `postgres` queries again every `rawdata.postgres.consumer.prefetch-poll-interval-when-empty` milliseconds (250).
-  Publishes do not wake it.
+  A publish through the same client wakes it at once (`rawdata.postgres.consumer.wake-on-publish`, default `true`).
 - `filesystem`, `gcs` and `s3` look for the next segment every `listing.min-interval-seconds`,
   `gcs.listing.min-interval-seconds` or `s3.listing.min-interval-seconds` (1 second), and a consumer of the client
   that uploaded is woken at once.

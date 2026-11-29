@@ -355,11 +355,11 @@ a crash left before it returns, and can throw `RawdataException` if the topic ca
 
 A consumer never pushes. `receive(timeout, unit)` returns at once if a message is there, and otherwise waits:
 
-- `memory` waits on a condition that each publish to the topic signals, so a receive wakes as soon as a message is
-  published.
+- `memory` waits on a condition that each publish to the topic and each seek signals, so a receive wakes as soon as
+  a message is published, or reads at once at the position a seek moved it to.
 - `postgres`, `filesystem`, `gcs` and `s3` extend [`PollingRawdataConsumer`](#the-spi-package): a receive reads a
   batch from the store, and if it finds nothing it waits for the provider's poll interval, or until a publish through
-  the same client or a close wakes it, and reads again. A message published by another process is seen on the next
+  the same client, a seek or a close wakes it, and reads again. A message published by another process is seen on the next
   poll.
 
 `receiveUpTo(max, timeout)` calls `receive` with the timeout for the first message, then `receive` with a zero timeout

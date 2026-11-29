@@ -3,8 +3,8 @@
 ## 3.2.0
 
 - Avro engine (concurrency review): an upload that fails tells the circuit breaker before it wakes a waiting `flush`
-  or `close`, so the third failure in a row reports the breaker open, not three failures with the breaker still
-  closed.
+  or `close`, so the waiter sees the breaker as that failure left it: open after the third failure in a row, not
+  still closed.
 - `gcs` has opt-in live tests against a real bucket (`-Drawdata.gcs.live=true`, never in CI): the contract, and a
   token fetched again on expiry and on a 401. Both pass against Google.
 - Two guarantees in every provider, checked by the TCK (`aReturnedPublishSurvivesACrashAndLastMessageHoldsItOnceAProducerExists`,

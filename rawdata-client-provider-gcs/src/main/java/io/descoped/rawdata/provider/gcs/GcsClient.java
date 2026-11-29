@@ -348,10 +348,7 @@ final class GcsClient {
             return !retryable(status) || last ? response : null;
         } catch (GcsCredentials.RefusedException e) {
             throw e;
-        } catch (GcsCredentials.TokenException e) {
-            // the token endpoint, not the bucket: retried, never reported as throttling
-            return retryOrThrow(e, last);
-        } catch (HttpTimeoutException e) {
+        } catch (HttpTimeoutException e) { // the bucket's; a token endpoint's timeout is a TokenException, never reported
             throttledAttempt.run();
             return retryOrThrow(e, last);
         } catch (IOException e) {

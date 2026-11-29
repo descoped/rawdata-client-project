@@ -193,7 +193,8 @@ object it had just created. The store tells the two apart:
 ### Throttling report
 
 GCS slows a client down with 429 (too many requests) and 503 (service unavailable). When a **segment upload** gets
-one of these, or times out, on any attempt (also one that a retry then completes), the store tells the engine. The
+one of these, or times out, on any attempt (also one that a retry then completes), the store tells the engine. A
+timeout of the token endpoint or the metadata server is not reported: it says nothing about the bucket. The
 engine halves how many uploads the client runs at once (AIMD, at most once a second) and grows it again by one per
 successful round, up to `avro-file.upload.max-concurrency`. Reads, listings and metadata writes are not reported:
 they say nothing about the bucket's upload capacity. See the [Avro engine](rawdata-client-provider-avro.md) for the
@@ -354,8 +355,10 @@ deletes are idempotent and every upload has a [precondition](#generations-and-pr
 An upload that still fails is counted by the client's [circuit breaker](rawdata-client-provider-avro.md#failures),
 which holds every upload back after three such failures in a row and tries again later; nothing is lost.
 
-A 401 from GCS drops the kept token (it may have been revoked, or the clock may be off) and sends the request once
-more, with a new token and its own retries. A second 401 fails.
+A 401 from GCS drops the kept token if it is the one the request carried (it may have been revoked, or the clock may
+be off) and sends the request once more, with a new token and its own retries. A second 401 fails. Requests refused
+together with the same token share one new fetch; one refused with a token already replaced keeps the new one. An
+interrupted request (a client closing) stops at once instead of spending its retries.
 
 None of these values are configurable.
 
@@ -461,10 +464,9 @@ requests of the client. One fetch runs at a time, outside any lock, and every re
 takes its outcome: the token, or its failure, which stays the answer for a second, so that while Google's token
 endpoint is down or hangs the waiting requests do not each ask it again, one after another. If the thread that fetches
 is interrupted (a client closing), that is not the endpoint's failure: nothing is kept, and a waiting request fetches
-again. A failed token request
-(an I/O error, a 5xx) is retried with the request that needed it. A
-refusal from Google (a 4xx such as `invalid_grant`) fails at once and is not retried: retrying cannot help. No
-credential's `toString` shows a secret.
+again. A failed token request (an I/O error, a 5xx, a response without a token, or anything else the fetch throws) is
+retried with the request that needed it, and is never reported as throttling. A refusal from Google (a 4xx such as
+`invalid_grant`) fails at once and is not retried: retrying cannot help. No credential's `toString` shows a secret.
 
 ### What is not supported
 
@@ -520,8 +522,8 @@ Things to keep in mind:
 | `GcsStoreContractTest` | the Avro store contract (`AvroStoreContractTest`), and generation pinning | the fake GCS server |
 | `GcsProviderTest` | the objects in the bucket and the configuration checks | the fake GCS server |
 | `GcsClientTest` | retries, statuses, the CRC32C header, name encoding, paging, token retries and the 401 refresh | a local `jdk.httpserver` playing GCS |
-| `GcsIntegrityTest` | the lost-response check by size and CRC32C, and timeouts reported as throttling | a local server, and an HTTP client that always times out |
-| `GcsCredentialsTest` | the JWT, refresh tokens, the metadata server, token lifetimes, Application Default Credentials in Google's order, refused file types | a local server playing Google's token endpoint and the metadata server |
+| `GcsIntegrityTest` | the lost-response check by size and CRC32C, timeouts reported as throttling, a token endpoint's timeout not reported, an interrupted request not retried | a local server, and an HTTP client that always times out |
+| `GcsCredentialsTest` | the JWT, refresh tokens, the metadata server, token lifetimes, one fetch for requests refused together, a fetch that fails or is interrupted, Application Default Credentials in Google's order, refused file types | a local server playing Google's token endpoint and the metadata server |
 | `GcsHttpTest` | requests spread over the HTTP clients in turn | nothing |
 | `GcsLiveContractTest` | the provider contract, unchanged, on the default HTTP version or `-Drawdata.gcs.live.http-version` | a real bucket, only with `-Drawdata.gcs.live=true` |
 | `GcsTransportBenchmarkTest` | upload throughput and range-read latency of an HTTP version and number of connections; reports, asserts nothing | a real bucket, only with `-Drawdata.gcs.bench=true` |

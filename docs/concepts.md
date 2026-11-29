@@ -583,7 +583,8 @@ at once, and adapts how many with additive increase, multiplicative decrease (AI
 - it halves when a segment upload is throttled or times out, at most once a second, and never goes below 1.
 
 A store reports throttling through `AvroStore.onThrottled`: `gcs` on a 429 or 503 or a timeout of a segment upload
-attempt, `s3` on a 503 or 429 or a timeout of a conditional segment put. Reads and metadata writes are not reported.
+attempt, `s3` on a 503 or 429 or a timeout of a conditional segment put. Reads, metadata writes and getting a token
+are not reported.
 
 **Why.** Buckets limit request rates, and the right number of concurrent uploads depends on the bucket and the
 network. AIMD finds it without configuration: it backs off quickly when the store pushes back and grows slowly when

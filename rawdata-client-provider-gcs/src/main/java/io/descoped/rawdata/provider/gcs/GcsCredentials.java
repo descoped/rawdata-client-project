@@ -53,6 +53,9 @@ abstract class GcsCredentials {
 
     private static final Duration REFRESH_MARGIN = Duration.ofMinutes(5);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+    /** The scheme of an access token in an {@code Authorization} header. */
+    static final String BEARER = "Bearer ";
+    private static final String TOKEN_FAILED = "Getting an access token for ";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /**
@@ -105,7 +108,9 @@ abstract class GcsCredentials {
 
     /**
      * Getting a token failed: the token endpoint or the metadata server, not the bucket. Retried like the request,
-     * and never reported as throttling of uploads.
+     * and never reported as throttling of uploads. Anything the fetch throws becomes one, a {@code RuntimeException}
+     * too, so the requests waiting for the fetch and the one that fetched get the same failure; a bug in building the
+     * token request therefore shows only once the retries are spent ({@code retry.max-seconds}).
      */
     static class TokenException extends IOException {
 
@@ -294,7 +299,7 @@ abstract class GcsCredentials {
                 synchronized (this) {
                     Instant now = clock.instant();
                     if (accessToken != null && now.isBefore(refreshAt)) {
-                        return Optional.of("Bearer " + accessToken);
+                        return Optional.of(BEARER + accessToken);
                     }
                     if (failed != null && now.isBefore(failedUntil)) {
                         throw copy(failed);
@@ -307,7 +312,7 @@ abstract class GcsCredentials {
                 }
                 String token = fetcher ? fetch(outcome) : await(outcome);
                 if (token != null) {
-                    return Optional.of("Bearer " + token);
+                    return Optional.of(BEARER + token);
                 }
                 // the fetcher was interrupted: its interrupt is its own, so this request fetches again
             }
@@ -350,12 +355,12 @@ abstract class GcsCredentials {
                     throw e instanceof InterruptedIOException interrupted ? interrupted : interrupted(e);
                 }
                 TokenException failure = e instanceof TokenException token ? token
-                        : new TokenException("Getting an access token for " + this + " failed: " + e, e);
+                        : new TokenException(TOKEN_FAILED + this + " failed: " + e, e);
                 end(outcome, failure, true);
                 throw failure; // the same failure the waiting requests get
             } finally {
                 if (!outcome.isDone()) { // an Error: the waiting requests must not wait for ever
-                    end(outcome, new TokenException("Getting an access token for " + this + " failed"), false);
+                    end(outcome, new TokenException(TOKEN_FAILED + this + " failed"), false);
                 }
             }
         }
@@ -419,7 +424,7 @@ abstract class GcsCredentials {
 
         @Override
         final synchronized void invalidate(String rejected) {
-            if (accessToken != null && ("Bearer " + accessToken).equals(rejected)) {
+            if (accessToken != null && (BEARER + accessToken).equals(rejected)) {
                 accessToken = null;
             }
         }
@@ -438,7 +443,7 @@ abstract class GcsCredentials {
                 int status = response.statusCode();
                 if (status != 200) {
                     // the body of an OAuth error names the problem (invalid_grant, …) and holds no secret
-                    String message = "Getting an access token for " + this + " failed: HTTP " + status + " "
+                    String message = TOKEN_FAILED + this + " failed: HTTP " + status + " "
                             + new String(response.body(), StandardCharsets.UTF_8);
                     throw GcsClient.retryable(status) ? new TokenException(message) : new RefusedException(message);
                 }

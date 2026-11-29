@@ -21,8 +21,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * ({@link #fill}) and how to move to a time ({@link #reposition}).
  * <p>
  * One receive or seek runs at a time; others, and asynchronous receives, wait their turn. A receive that finds
- * nothing waits for the poll interval, or until {@link #wake()}: a publish through the same client, or a close. The
- * wait does not hold the turn, and a wake-up that comes while the receive reads is not lost.
+ * nothing waits for the poll interval, or until {@link #wake()}: a publish through the same client, a seek, or a
+ * close. The wait does not hold the turn, and a wake-up that comes while the receive reads is not lost.
  */
 public abstract class PollingRawdataConsumer implements RawdataConsumer {
 

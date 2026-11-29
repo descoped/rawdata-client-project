@@ -366,7 +366,8 @@ public abstract class RawdataClientContractTest {
 
     /**
      * A seek while an asynchronous receive waits at the end of the topic moves the receive too: it reads at the new
-     * position, a message published before.
+     * position, a message published before. This checks where it reads, not how soon: a provider may find it at its
+     * next poll (the SPI's own tests check that a seek wakes the receive).
      *
      * @throws Exception on failure
      */

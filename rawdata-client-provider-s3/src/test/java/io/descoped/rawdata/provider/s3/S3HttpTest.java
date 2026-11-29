@@ -21,7 +21,6 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.Authenticator;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -271,24 +270,6 @@ class S3HttpTest {
         assertEquals(HttpClient.Version.HTTP_2, S3Http.Version.HTTP_2.jdk("k", Runtime.Version.parse("17.0.17")));
         assertEquals(HttpClient.Version.HTTP_2, S3Http.Version.HTTP_2.jdk("k", Runtime.Version.parse("21")));
         assertEquals(HttpClient.Version.HTTP_1_1, S3Http.Version.HTTP_1_1.jdk("k", Runtime.Version.parse("17.0.1")));
-    }
-
-    /**
-     * The clients answer a proxy's request for credentials through the JVM's default authenticator, as the SDK's
-     * client did.
-     */
-    @Test
-    void theJvmsAuthenticatorIsUsed() {
-        Authenticator before = Authenticator.getDefault();
-        Authenticator proxyCredentials = new Authenticator() {
-        };
-        Authenticator.setDefault(proxyCredentials);
-        try (S3Http http = S3Http.of(HttpClient.Version.HTTP_1_1, 2, Duration.ofSeconds(5))) {
-            assertEquals(Optional.of(proxyCredentials), http.client(0).authenticator());
-            assertEquals(Optional.of(proxyCredentials), http.client(1).authenticator());
-        } finally {
-            Authenticator.setDefault(before);
-        }
     }
 
     /**

@@ -189,8 +189,9 @@ number is answered.
 the JDK keeps one connection per host and client, and each client adds one.
 
 **Proxies.** The clients follow the JVM's proxy settings (`https.proxyHost`, `https.proxyPort`, `http.proxyHost`,
-`http.nonProxyHosts` and the rest), which the JDK's client takes from `ProxySelector.getDefault()` by itself, and
-answer a proxy's request for credentials through the JVM's default `Authenticator`, as `HttpURLConnection` does.
+`http.nonProxyHosts` and the rest), which the JDK's client takes from `ProxySelector.getDefault()` by itself. A proxy
+that asks for credentials is not supported: the client is given no `Authenticator`, because with one the JDK turns a
+401 without `WWW-Authenticate` into an `IOException`.
 
 **Requests.** A body is sent with its length, never chunked by HTTP, as S3 refuses a put without one; a body without
 a length is refused before it is sent. The SDK's own `aws-chunked` encoding of a body with its checksum is sent as it
@@ -458,7 +459,7 @@ packages); the JPMS smoke test (`src/it/jpms/run.sh`) covers the module path aga
 | `S3ContractTest` | the provider contract (`RawdataClientContractTest`, through `AvroClientContractTest`) against [S3Mock](https://github.com/adobe/S3Mock) (`adobe/s3mock`) in Docker |
 | `S3StoreContractTest` | the Avro store contract (`AvroStoreContractTest`) for `S3AvroStore` on the provider's own S3 client, including a missing bucket |
 | `S3Http2StoreContractTest` | the same store contract over HTTP/2 on two connections, against [SeaweedFS](https://github.com/seaweedfs/seaweedfs) (`chrislusf/seaweedfs`) over TLS with a certificate made for the run, and that it answers in HTTP/2 |
-| `S3HttpTest` | `S3Http` against a local server (`jdk.httpserver`): a put's body and length, a body without one refused, responses and their headers, a 412, a stalled response and a stalled body ended by the attempt timeout, abort, the JVM's proxy and authenticator, and the `s3.http.*` settings with the runtimes they need |
+| `S3HttpTest` | `S3Http` against a local server (`jdk.httpserver`): a put's body and length, a body without one refused, responses and their headers, a 412, a stalled response and a stalled body ended by the attempt timeout, abort, the JVM's proxy, and the `s3.http.*` settings with the runtimes they need |
 | `S3ProviderTest` | the object layout and content types, `AES256` on every put, configuration checks, every credential kind |
 | `S3AvroStoreTest` | failures as `IOException` (`NoSuchBucket`, unreachable endpoint), the KMS key on the put, 409 retries (a stub, as S3Mock never answers 409), ETag pinning, the size and CRC32C check before a download, throttling reports |
 | `S3LiveContractTest` | the same contract against real S3, only on request |

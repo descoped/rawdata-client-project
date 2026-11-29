@@ -8,7 +8,7 @@
   only for the SDK's own credential providers (STS, SSO), which find an HTTP client by the service loader. AWS S3 speaks HTTP/1.1 only, so against AWS every version runs on HTTP/1.1; an S3-compatible
   store may speak HTTP/2, and the store contract runs over HTTP/2 against SeaweedFS. A request's response headers
   must come within the response timeout, as the socket timeout bounded it before; a stalled body is ended by the
-  SDK's attempt timeout. The JVM's proxy settings and default `Authenticator` are followed as before. `http-2` is refused on Java 17 before
+  SDK's attempt timeout. The JVM's proxy settings are followed as before; a proxy that asks for credentials is not supported. `http-2` is refused on Java 17 before
   17.0.17, whose client waited out a refused put (JDK-8286171).
 - s3: a transport benchmark (`S3TransportBenchmarkTest`, `-Drawdata.s3.bench=true`) through the provider's own S3
   client. Measured against eu-north-1, S3 throttled no upload at up to 32 at once, and throughput grew with every

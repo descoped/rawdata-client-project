@@ -16,7 +16,6 @@ import java.io.InterruptedIOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
-import java.net.Authenticator;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -40,8 +39,8 @@ import java.util.function.Supplier;
  * ends up on HTTP/1.1; an S3-compatible store may speak HTTP/2. The JDK's client keeps one connection per host for
  * HTTP/2 and HTTP/3, so several clients, used in turn ({@code s3.http.connections}), give several connections; for
  * HTTP/1.1 it opens a connection per concurrent request from its own pool, so one client is enough. The clients
- * follow the JVM's proxy settings, as the JDK's client does by itself, and answer a proxy's request for credentials
- * through the JVM's default {@link Authenticator}, as {@code HttpURLConnection} does.
+ * follow the JVM's proxy settings, as the JDK's client does by itself; a proxy that asks for credentials is not
+ * supported.
  * <p>
  * A request's body is sent with its length, as S3 refuses a put without one. {@code Expect: 100-continue}, which
  * the SDK asks for on puts, is asked for through the JDK's builder, so a refused put (a taken segment number, 412)
@@ -124,14 +123,9 @@ final class S3Http implements SdkHttpClient {
      *                        response's headers
      */
     static S3Http of(HttpClient.Version version, int connections, Duration responseTimeout) {
-        // the JDK's client takes the JVM's proxy settings from the default proxy selector by itself; a proxy's
-        // credentials only from an authenticator it is given, where HttpURLConnection asks the default one itself
-        HttpClient.Builder builder = HttpClient.newBuilder().version(version).connectTimeout(CONNECT_TIMEOUT);
-        Authenticator authenticator = Authenticator.getDefault();
-        if (authenticator != null) {
-            builder.authenticator(authenticator);
-        }
-        return of(builder, connections, responseTimeout);
+        // the JDK's client takes the JVM's proxy settings from the default proxy selector by itself. It is given no
+        // authenticator: with one, a 401 without WWW-Authenticate becomes an IOException instead of a response
+        return of(HttpClient.newBuilder().version(version).connectTimeout(CONNECT_TIMEOUT), connections, responseTimeout);
     }
 
     /**
@@ -177,13 +171,6 @@ final class S3Http implements SdkHttpClient {
 
     int size() {
         return clients.size();
-    }
-
-    /**
-     * One of the clients, for the tests.
-     */
-    HttpClient client(int index) {
-        return clients.get(index);
     }
 
     @Override

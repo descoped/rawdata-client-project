@@ -109,7 +109,7 @@ final class GcsClient {
      * The HTTP client the provider uses, with its connect timeout; its credentials share it.
      */
     static HttpClient defaultHttp() {
-        return HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
+        return GcsHttp.builder(CONNECT_TIMEOUT).build();
     }
 
     /**

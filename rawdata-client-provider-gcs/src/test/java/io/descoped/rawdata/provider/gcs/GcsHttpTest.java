@@ -3,10 +3,12 @@ package io.descoped.rawdata.provider.gcs;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
+import java.net.ProxySelector;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -29,6 +31,18 @@ class GcsHttpTest {
         used.values().forEach(count -> assertEquals(3, count));
         used.keySet().forEach(client -> assertEquals(HttpClient.Version.HTTP_2, client.version()));
         assertSame(http.first(), http.first());
+    }
+
+    /**
+     * The provider's clients follow the JVM's proxy settings, through the default proxy selector.
+     */
+    @Test
+    void theClientsFollowTheJvmsProxySettings() {
+        ProxySelector proxies = ProxySelector.getDefault();
+        GcsHttp http = GcsHttp.of(HttpClient.Version.HTTP_1_1, 2, Duration.ofSeconds(1));
+        assertEquals(Optional.of(proxies), http.first().proxy());
+        assertEquals(Optional.of(proxies), http.next().proxy());
+        assertEquals(Optional.of(proxies), GcsClient.defaultHttp().proxy());
     }
 
     /**

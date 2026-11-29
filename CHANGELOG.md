@@ -2,6 +2,8 @@
 
 ## 3.2.0
 
+- gcs: the provider's HTTP clients follow the JVM's proxy settings (`https.proxyHost`, `http.nonProxyHosts` and the
+  rest, through `ProxySelector.getDefault()`); before, the JDK's client went direct whatever they said.
 - s3: a transport benchmark (`S3TransportBenchmarkTest`, `-Drawdata.s3.bench=true`) through the provider's own S3
   client. Measured against eu-north-1, S3 throttled no upload at up to 32 at once, and throughput grew with every
   step: within the region 252, 450, 522 and 789 MiB/s at 4, 8, 16 and 32, from a client in Norway 31 to 71 MiB/s.

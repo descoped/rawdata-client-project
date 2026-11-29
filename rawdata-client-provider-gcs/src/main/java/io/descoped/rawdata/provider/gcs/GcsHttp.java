@@ -3,6 +3,7 @@ package io.descoped.rawdata.provider.gcs;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.net.ProxySelector;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -72,9 +73,25 @@ final class GcsHttp implements AutoCloseable {
     static GcsHttp of(HttpClient.Version version, int connections, Duration connectTimeout) {
         List<HttpClient> clients = new ArrayList<>(connections);
         for (int i = 0; i < connections; i++) {
-            clients.add(HttpClient.newBuilder().version(version).connectTimeout(connectTimeout).build());
+            clients.add(builder(connectTimeout).version(version).build());
         }
         return new GcsHttp(clients, true);
+    }
+
+    /**
+     * A builder of the provider's clients: the connect timeout, and the JVM's proxy settings ({@code https.proxyHost},
+     * {@code http.nonProxyHosts} and the rest), which the JDK's client follows only when given the selector.
+     *
+     * @param connectTimeout the connect timeout
+     * @return the builder
+     */
+    static HttpClient.Builder builder(Duration connectTimeout) {
+        HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(connectTimeout);
+        ProxySelector proxies = ProxySelector.getDefault();
+        if (proxies != null) {
+            builder.proxy(proxies);
+        }
+        return builder;
     }
 
     /**

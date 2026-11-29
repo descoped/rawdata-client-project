@@ -736,7 +736,14 @@ class AvroTopicWriterTest {
             closing.start();
             assertTrue(store.uploading.await(10, TimeUnit.SECONDS), "window 0 is sealed and uploads");
             other.publish(message("b", 1));
-            Thread flushing = new Thread(() -> client.flush("t")); // seals window 1, which waits behind window 0
+            AtomicReference<Throwable> flushed = new AtomicReference<>();
+            Thread flushing = new Thread(() -> {
+                try {
+                    client.flush("t"); // seals window 1, which waits behind window 0
+                } catch (Throwable e) { // NOSONAR: the test thread's outcome, checked below
+                    flushed.set(e);
+                }
+            });
             flushing.start();
             awaitWaiting(flushing);
             try {
@@ -750,6 +757,7 @@ class AvroTopicWriterTest {
             }
             flushing.join(TimeUnit.SECONDS.toMillis(10));
             assertFalse(flushing.isAlive());
+            assertNull(flushed.get());
             assertEquals(Set.of("t/0", "t/1"), store.segments.keySet());
         }
     }

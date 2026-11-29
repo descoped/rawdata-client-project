@@ -340,7 +340,8 @@ final class AvroTopicWriter {
     }
 
     /**
-     * Closes the open window and waits until every sealed window is uploaded.
+     * Closes the open window and waits until every window sealed until now is uploaded; windows sealed afterwards, by
+     * producers still publishing, are not waited for.
      *
      * @throws RawdataException if an upload failed, or another process writes the topic
      */
@@ -349,8 +350,8 @@ final class AvroTopicWriter {
     }
 
     /**
-     * Closes the open window and waits, at most the given time, until every sealed window is uploaded. Uploads go on
-     * after a timeout.
+     * Closes the open window and waits, at most the given time, until every window sealed until now is uploaded.
+     * Uploads go on after a timeout.
      *
      * @param timeoutNanos the longest to wait, {@code Long.MAX_VALUE} for no limit
      * @throws RawdataException if an upload failed, another process writes the topic, or the time ran out
@@ -365,8 +366,13 @@ final class AvroTopicWriter {
      */
     private void flush(long timeoutNanos, boolean all) {
         long end = System.nanoTime() + Math.min(timeoutNanos, Long.MAX_VALUE / 2);
-        if (!AvroCallerStore.call(() -> lockWithin(end))) {
-            throw timedOut();
+        boolean locked = Boolean.TRUE.equals(AvroCallerStore.call(() -> lockWithin(end)));
+        if (!locked) {
+            // a publish holds the lock, waiting for room in the upload queue
+            throw new RawdataException("Waiting for the publish lock" + OF_TOPIC + topic + " timed out ("
+                    + AvroUploadWindow.CLOSE_TIMEOUT_SECONDS + " = " + settings.closeTimeoutSeconds()
+                    + " s): a publish holds it while it waits for room among the uploads; the windows not uploaded stay in "
+                    + folder);
         }
         long through; // the windows sealed until now: later ones, of producers still publishing, are not waited for
         try {
@@ -380,7 +386,7 @@ final class AvroTopicWriter {
         } finally {
             appendLock.unlock();
         }
-        boolean uploaded = AvroCallerStore.call(() -> awaitUploads(through, end));
+        boolean uploaded = Boolean.TRUE.equals(AvroCallerStore.call(() -> awaitUploads(through, end)));
         throwIfFailed();
         if (!uploaded) {
             throw timedOut();

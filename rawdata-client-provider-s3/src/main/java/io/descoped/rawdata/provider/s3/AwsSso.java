@@ -1,5 +1,6 @@
 package io.descoped.rawdata.provider.s3;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -7,12 +8,16 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
@@ -112,6 +117,11 @@ final class AwsSso implements S3Credentials.Source {
             throw new S3Credentials.RefusedException("Profile '" + profile + "' has an sso_start_url other than its"
                     + " sso-session '" + session + "'s");
         }
+        String profileRegion = properties.get(SSO_REGION);
+        if (profileRegion != null && !profileRegion.equalsIgnoreCase(settings.get(SSO_REGION))) {
+            throw new S3Credentials.RefusedException("Profile '" + profile + "' has an sso_region other than its"
+                    + " sso-session '" + session + "'s");
+        }
         return new AwsSso(profile, session, settings, properties, environment, http, clock);
     }
 
@@ -139,7 +149,7 @@ final class AwsSso implements S3Credentials.Source {
             throw S3Credentials.Sources.failure("The SSO portal's GetRoleCredentials for profile '" + profile + "'",
                     response);
         }
-        JsonNode role = JSON.readTree(response.body()).path("roleCredentials");
+        JsonNode role = answer(response, "GetRoleCredentials").path("roleCredentials");
         String id = role.path("accessKeyId").asText("");
         String secret = role.path("secretAccessKey").asText("");
         if (id.isEmpty() || secret.isEmpty() || !role.path("expiration").canConvertToLong()) {
@@ -155,16 +165,7 @@ final class AwsSso implements S3Credentials.Source {
      */
     private String token() throws IOException {
         Path file = cacheFile();
-        ObjectNode cached;
-        try {
-            JsonNode read = JSON.readTree(Files.readAllBytes(file));
-            if (!(read instanceof ObjectNode)) {
-                throw new S3Credentials.RefusedException("The SSO token cache " + file + " is not a JSON object; " + login());
-            }
-            cached = (ObjectNode) read;
-        } catch (NoSuchFileException e) {
-            throw new S3Credentials.RefusedException("Profile '" + profile + "' has no SSO token in " + file + "; " + login(), e);
-        }
+        ObjectNode cached = read(file);
         String token = cached.path(ACCESS_TOKEN).asText("");
         Instant expires = expiresAt(cached, file);
         Instant now = clock.instant();
@@ -188,6 +189,52 @@ final class AwsSso implements S3Credentials.Source {
             return token; // not refreshed, but still valid
         }
         throw new S3Credentials.RefusedException("Profile '" + profile + "''s SSO token expired at " + expires + "; " + login());
+    }
+
+    /**
+     * Reads the cache file; one that cannot be parsed is read once more (the CLI writes it in place, so a login may be
+     * writing it), then refused with the login to run. Jackson's message is never passed on: it can quote the file's
+     * contents, a token among them.
+     */
+    private ObjectNode read(Path file) throws IOException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                JsonNode read = JSON.readTree(Files.readAllBytes(file));
+                if (read instanceof ObjectNode object) {
+                    return object;
+                }
+            } catch (NoSuchFileException e) {
+                throw new S3Credentials.RefusedException("Profile '" + profile + "' has no SSO token in " + file + "; " + login());
+            } catch (JsonProcessingException e) {
+                // not JSON (yet): tried once more below, and its text never reaches a message
+            }
+            if (attempt == 2) {
+                throw new S3Credentials.RefusedException("The SSO token cache " + file + " is not a JSON object; " + login());
+            }
+            pause();
+        }
+    }
+
+    private static void pause() throws InterruptedIOException {
+        try {
+            Thread.sleep(50);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            InterruptedIOException interrupted = new InterruptedIOException("Interrupted while reading the SSO token cache");
+            interrupted.initCause(e);
+            throw interrupted;
+        }
+    }
+
+    /**
+     * An endpoint's JSON answer; one that is not JSON is a failure whose message does not quote it.
+     */
+    private JsonNode answer(S3Http.Response response, String call) throws IOException {
+        try {
+            return JSON.readTree(response.body());
+        } catch (JsonProcessingException e) {
+            throw new IOException(call + " for profile '" + profile + "' answered " + response.status() + " with no JSON");
+        }
     }
 
     /**
@@ -217,7 +264,7 @@ final class AwsSso implements S3Credentials.Source {
             }
             throw S3Credentials.Sources.failure("SSO-OIDC's CreateToken for sso-session '" + session + "'", response);
         }
-        JsonNode answer = JSON.readTree(response.body());
+        JsonNode answer = answer(response, "CreateToken");
         String token = answer.path(ACCESS_TOKEN).asText("");
         if (token.isEmpty() || !answer.path("expiresIn").canConvertToLong()) {
             return Optional.empty();
@@ -230,7 +277,11 @@ final class AwsSso implements S3Credentials.Source {
             cached.put(REFRESH_TOKEN, newRefreshToken);
         }
         try {
-            write(file, cached);
+            // not after aws sso logout removed it: best effort, a logout between this check and the move is still
+            // undone (the SDKs write back without any check)
+            if (Files.exists(file)) {
+                write(file, cached);
+            }
         } catch (IOException e) {
             // the new token is valid all the same; the CLI's next refresh or login writes the cache. Nothing is
             // logged: the module has no logger, and the message could only name the file
@@ -244,9 +295,18 @@ final class AwsSso implements S3Credentials.Source {
      * POSIX), as the CLI creates the cache, since it holds the refresh token and the client's secret.
      */
     private static void write(Path file, ObjectNode cached) throws IOException {
-        Path temporary = Files.createTempFile(file.getParent(), file.getFileName() + ".", ".tmp");
+        Path temporary;
         try {
-            Files.write(temporary, JSON.writeValueAsBytes(cached));
+            temporary = Files.createTempFile(file.getParent(), file.getFileName() + ".", ".tmp",
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        } catch (UnsupportedOperationException e) {
+            temporary = Files.createTempFile(file.getParent(), file.getFileName() + ".", ".tmp"); // not POSIX: the user's own folder
+        }
+        try {
+            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                channel.write(ByteBuffer.wrap(JSON.writeValueAsBytes(cached)));
+                channel.force(true); // on disk before it replaces the cache: a rotated refresh token is not lost in a crash
+            }
             try {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {

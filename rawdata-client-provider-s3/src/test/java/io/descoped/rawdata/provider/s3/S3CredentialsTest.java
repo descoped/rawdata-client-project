@@ -383,8 +383,8 @@ class S3CredentialsTest {
         clock.add(Duration.ofMinutes(56));
         failure.set(new IOException("down"));
         assertEquals("T2", refreshing.get().orElseThrow().accessKeyId(), "still valid, so used while the source is down");
-        clock.add(Duration.ofMinutes(5));
-        assertThrows(IOException.class, refreshing::get, "expired, and none to be had");
+        clock.add(Duration.ofMinutes(3).plusSeconds(30));
+        assertThrows(IOException.class, refreshing::get, "not in their last minute, as the SDKs");
 
         failure.set(null);
         S3Signer.Credentials current = refreshing.get().orElseThrow();

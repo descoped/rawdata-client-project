@@ -59,6 +59,10 @@ abstract class S3Credentials implements AutoCloseable {
 
     /** How long before they expire temporary credentials are fetched again. */
     static final Duration REFRESH_MARGIN = Duration.ofMinutes(5);
+    /** Kept credentials are not used in their last minute, when a fetch fails, as the AWS SDKs stop then. */
+    static final Duration STALE = Duration.ofMinutes(1);
+    /** The most of an error answer's text a message carries. */
+    private static final int MAX_DETAIL = 300;
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Duration METADATA_TIMEOUT = Duration.ofSeconds(2);
@@ -254,7 +258,7 @@ abstract class S3Credentials implements AutoCloseable {
                     kept = source.fetch();
                     expired = false;
                 } catch (IOException e) {
-                    if (kept == null || expired || kept.expiration() != null && !now.isBefore(kept.expiration())) {
+                    if (kept == null || expired || kept.expiration() != null && !now.isBefore(kept.expiration().minus(STALE))) {
                         throw e;
                     }
                     // the kept ones are still valid: use them, and try again at the next request
@@ -745,8 +749,10 @@ abstract class S3Credentials implements AutoCloseable {
          */
         static IOException failure(String what, S3Http.Response response) {
             S3Xml.Error error = S3Xml.error(response.body());
+            String detail = error.message().codePointCount(0, error.message().length()) > MAX_DETAIL
+                    ? error.message().substring(0, error.message().offsetByCodePoints(0, MAX_DETAIL)) + "…" : error.message();
             String message = what + " answered " + response.status() + (error.code().isEmpty() ? "" : " " + error.code())
-                    + (error.message().isEmpty() ? "" : ": " + error.message());
+                    + (detail.isEmpty() ? "" : ": " + detail);
             boolean throttled = response.status() == 429 || error.code().startsWith("Throttl");
             return response.status() >= 400 && response.status() < 500 && !throttled
                     ? new RefusedException(message) : new IOException(message);

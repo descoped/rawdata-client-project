@@ -1,6 +1,8 @@
 package io.descoped.rawdata.provider.s3;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
@@ -27,7 +29,40 @@ record AwsEnvironment(UnaryOperator<String> variables, UnaryOperator<String> pro
      * @return the environment
      */
     static AwsEnvironment system() {
-        return new AwsEnvironment(System::getenv, System::getProperty, Path.of(System.getProperty("user.home")));
+        return new AwsEnvironment(System::getenv, System::getProperty, home(System::getenv, System::getProperty));
+    }
+
+    /**
+     * The user's home folder as the AWS SDKs find it: {@code HOME}, then on Windows {@code USERPROFILE} and
+     * {@code HOMEDRIVE} with {@code HOMEPATH}, then the JVM's {@code user.home}. Under {@code sudo} or in a container
+     * that sets {@code HOME}, the shared files and the SSO cache are then the same ones the CLI uses.
+     *
+     * @param variables  the environment variables
+     * @param properties the system properties
+     * @return the home folder
+     */
+    static Path home(UnaryOperator<String> variables, UnaryOperator<String> properties) {
+        String home = variables.apply("HOME");
+        if (home != null && !home.isBlank()) {
+            try {
+                return Path.of(home);
+            } catch (InvalidPathException e) {
+                // not a path on this platform: the next source
+            }
+        }
+        String os = properties.apply("os.name");
+        if (os != null && os.toLowerCase(Locale.ROOT).startsWith("windows")) {
+            String profile = variables.apply("USERPROFILE");
+            if (profile != null && !profile.isBlank()) {
+                return Path.of(profile);
+            }
+            String drive = variables.apply("HOMEDRIVE");
+            String path = variables.apply("HOMEPATH");
+            if (drive != null && !drive.isBlank() && path != null && !path.isBlank()) {
+                return Path.of(drive + path);
+            }
+        }
+        return Path.of(properties.apply("user.home"));
     }
 
     /**

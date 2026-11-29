@@ -258,15 +258,22 @@ kept until five minutes before they expire, then fetched again. STS is called in
 SDKs do. Both forms of profile work:
 
 - `sso_session = <name>` with `sso_account_id` and `sso_role_name`, and a section `[sso-session <name>]` with
-  `sso_start_url` and `sso_region` (what `aws configure sso` writes). Within five minutes of expiring, the token is
-  refreshed with SSO-OIDC's `CreateToken` and written back to the cache, so the CLI and the provider share it. If
-  SSO-OIDC is down, a token still valid is used.
+  `sso_start_url` and `sso_region` (what `aws configure sso` writes; a profile that repeats either must agree with
+  its session). Within five minutes of expiring, the token is refreshed with SSO-OIDC's `CreateToken` and written
+  back to the cache, owner-only and on disk before it replaces the old file, so the CLI and the provider share it; a
+  cache that `aws sso logout` removed meanwhile is not written back. If SSO-OIDC is down, a token still valid is
+  used.
 - the older form, `sso_start_url` and `sso_region` in the profile itself: its token cannot be refreshed.
 
 Once the token cannot be had (no login yet, expired and not refreshable, or refused), the profile is refused with
 the login to run, `aws sso login --sso-session <name>` or `aws sso login --profile <name>`. The portal and SSO-OIDC
 are called in `sso_region`, or at `AWS_ENDPOINT_URL_SSO` and `AWS_ENDPOINT_URL_SSO_OIDC`. SSO suits a developer's
-machine; on AWS, a role (container, instance, web identity) needs no login.
+machine; on AWS, a role (container, instance, web identity) needs no login. The cache is found under the home folder as the AWS SDKs find it
+(`HOME`, then on Windows `USERPROFILE` or `HOMEDRIVE` with `HOMEPATH`, then the JVM's `user.home`), as are
+`~/.aws/config` and `~/.aws/credentials`. A cache file that is not JSON is refused with the login to run. No message
+quotes a cache file or a successful answer, which may hold a token; an error answer's text is cut at 300 characters.
+After `aws sso logout`, role credentials already fetched are used until shortly before they expire, as in the SDKs: a
+logout does not end role sessions at AWS either.
 
 Without `s3.region`, the region is `aws.region`, `AWS_REGION`, the profile's `region`, then the instance metadata's.
 It is found when the client is created, so a missing region fails `RawdataClient.create`.

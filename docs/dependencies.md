@@ -37,10 +37,11 @@ not the newer. So:
 
 ### The AWS SDK in `s3`
 
-The SDK brings an HTTP client of its own choosing: Apache by default, Netty for async. `s3` uses the SDK's
-`url-connection-client` (the JDK's `HttpURLConnection`) and excludes `apache-client`, `apache5-client` and
-`netty-nio-client`; the enforcer execution `aws-http-clients` bans them, the CRT, Netty and Apache HttpComponents, so
-an SDK update cannot bring them back unnoticed.
+The SDK brings an HTTP client of its own choosing: Apache by default, Netty for async. `s3` gives the SDK its own
+client on the JDK's `java.net.http` (`S3Http`) and excludes `apache-client`, `apache5-client` and `netty-nio-client`;
+the enforcer execution `aws-http-clients` bans them, the CRT, Netty and Apache HttpComponents, so an SDK update cannot
+bring them back unnoticed. The SDK's `url-connection-client` is a test dependency only, for the test fixtures' own
+clients.
 
 To see what a module resolves: `./mvnw dependency:tree -pl <module>`.
 

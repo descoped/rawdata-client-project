@@ -59,7 +59,7 @@ class S3TransportBenchmarkTest {
         configuration.put(AvroUploadWindow.LOCAL_TEMP_FOLDER, System.getProperty("java.io.tmpdir"));
         S3Throttling throttling = new S3Throttling();
         AtomicInteger throttled = new AtomicInteger();
-        // the provider's own socket timeout: a window and the largest publish that closes it
+        // the provider's own response timeout: a window and the largest publish that closes it
         long largestUpload = AvroUploadWindow.of(configuration).maxBytes() + RawdataLimits.of(configuration).maxPublishBytes();
         AwsCredentialsProvider credentials = S3RawdataClientInitializer.credentialsProvider(configuration);
         try (S3Client s3 = S3RawdataClientInitializer.clientBuilder(configuration, largestUpload, credentials, throttling).build()) {

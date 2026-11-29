@@ -15,8 +15,8 @@ import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.retry.AwsRetryStrategy;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.http.SdkHttpClient;
 import software.amazon.awssdk.retries.StandardRetryStrategy;
 import software.amazon.awssdk.retries.api.BackoffStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import software.amazon.awssdk.utils.SdkAutoCloseable;
 
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.URISyntaxException;
 import java.time.Duration;
 import java.util.Map;
@@ -52,6 +53,10 @@ import java.util.concurrent.TimeUnit;
  *     bucket's default encryption), and {@code s3.sse-kms-key-id} for {@code aws:kms}.</li>
  *     <li>{@code s3.listing.min-interval-seconds}: how often a waiting consumer looks for new messages, in seconds
  *     (default 1; 0 looks as often as a receive asks).</li>
+ *     <li>{@code s3.http.version}: {@code http-1-1} (default), {@code http-2} or {@code http-3} (a Java 26 or later
+ *     runtime); AWS S3 answers in HTTP/1.1 whatever is asked, an S3-compatible store may speak HTTP/2.</li>
+ *     <li>{@code s3.http.connections}: how many HTTP clients, each with its own connection for HTTP/2 and HTTP/3, the
+ *     provider uses in turn (default 8 for {@code http-2}, else 1; at most 64).</li>
  * </ul>
  * <p>
  * Producers buffer on a local disk and upload one Avro file per window, configured with the keys of
@@ -78,6 +83,17 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
     static final String SSE = "s3.sse";
     static final String SSE_KMS_KEY_ID = "s3.sse-kms-key-id";
     static final String POLL_INTERVAL = "s3.listing.min-interval-seconds";
+    static final String HTTP_VERSION = "s3.http.version";
+    static final String HTTP_CONNECTIONS = "s3.http.connections";
+
+    /** The HTTP version by default, as in gcs. */
+    static final S3Http.Version DEFAULT_HTTP_VERSION = S3Http.Version.HTTP_1_1;
+
+    /** The connections of HTTP/2 by default, as in gcs: the JDK's client keeps one per host and client. */
+    static final int DEFAULT_HTTP2_CONNECTIONS = 8;
+
+    /** The most HTTP clients of one s3 client: each holds its own connections and selector thread. */
+    static final int MAX_HTTP_CONNECTIONS = 64;
 
     private static final Duration FIRST_BACKOFF = Duration.ofMillis(200);
     private static final Duration MAX_BACKOFF = Duration.ofSeconds(5);
@@ -113,12 +129,11 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         }
         AwsCredentialsProvider credentials = credentialsProvider(configuration);
         S3Throttling throttling = new S3Throttling();
-        // a window closes once it reaches its size, so it exceeds it by at most its last publish
-        S3ClientBuilder builder = clientBuilder(configuration, window.maxBytes() + limits.maxPublishBytes(), credentials, throttling);
         SdkAutoCloseable closeable = credentials instanceof SdkAutoCloseable sdkCloseable ? sdkCloseable : null;
         S3Client s3;
         try {
-            s3 = builder.build();
+            // a window closes once it reaches its size, so it exceeds it by at most its last publish
+            s3 = clientBuilder(configuration, window.maxBytes() + limits.maxPublishBytes(), credentials, throttling).build();
         } catch (RuntimeException e) {
             if (closeable != null) {
                 closeable.close(); // the SDK does not close a credentials provider it was given
@@ -134,8 +149,9 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
     }
 
     /**
-     * The S3 client the provider uses, before it is built: the JDK-based HTTP client with timeouts that outlast the
-     * largest segment's upload, the retry strategy, the attempt timeout, the throttling interceptor, the region, the
+     * The S3 client the provider uses, before it is built: the JDK's HTTP client ({@link S3Http}) of
+     * {@code s3.http.version} and {@code s3.http.connections}, with a response timeout that outlasts the largest
+     * segment's upload, the retry strategy, the attempt timeout, the throttling interceptor, the region, the
      * endpoint and the addressing style the configuration gives. The provider and the transport benchmark build it
      * here, so the benchmark measures what the provider runs.
      *
@@ -147,10 +163,37 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
      */
     static S3ClientBuilder clientBuilder(Map<String, String> configuration, long largestUpload,
                                          AwsCredentialsProvider credentials, S3Throttling throttling) {
+        S3Http.Settings http = httpSettings(configuration);
+        return clientBuilder(configuration, S3Http.builder(http.version(), http.connections(),
+                S3AvroStore.responseTimeout(largestUpload)), credentials, throttling);
+    }
+
+    /**
+     * The HTTP version and number of clients of {@code s3.http.version} and {@code s3.http.connections}.
+     *
+     * @throws IllegalArgumentException if a value is invalid, too large, or a version this runtime has not
+     */
+    static S3Http.Settings httpSettings(Map<String, String> configuration) {
+        S3Http.Version version = AvroConfiguration.enumValue(configuration, HTTP_VERSION, S3Http.Version.class,
+                DEFAULT_HTTP_VERSION);
+        HttpClient.Version jdk = version.jdk(HTTP_VERSION);
+        long connections = AvroConfiguration.positive(configuration, HTTP_CONNECTIONS,
+                version == S3Http.Version.HTTP_2 ? DEFAULT_HTTP2_CONNECTIONS : 1);
+        if (connections > MAX_HTTP_CONNECTIONS) {
+            throw new IllegalArgumentException("Configuration '" + HTTP_CONNECTIONS + "' is at most "
+                    + MAX_HTTP_CONNECTIONS + ": " + connections);
+        }
+        return new S3Http.Settings(jdk, (int) connections);
+    }
+
+    /**
+     * As {@link #clientBuilder(Map, long, AwsCredentialsProvider, S3Throttling)}, on the given HTTP client, which the
+     * S3 client owns and closes; the tests give one that trusts their own certificate.
+     */
+    static S3ClientBuilder clientBuilder(Map<String, String> configuration, SdkHttpClient.Builder<?> http,
+                                         AwsCredentialsProvider credentials, S3Throttling throttling) {
         S3ClientBuilder builder = S3Client.builder()
-                .httpClientBuilder(UrlConnectionHttpClient.builder()
-                        .connectionTimeout(Duration.ofSeconds(10))
-                        .socketTimeout(S3AvroStore.socketTimeout(largestUpload)))
+                .httpClientBuilder(http)
                 .credentialsProvider(credentials)
                 .overrideConfiguration(override -> override.retryStrategy(retryStrategy(AvroConfiguration.retryMaxSeconds(configuration)))
                         .apiCallAttemptTimeout(S3AvroStore.MIN_ATTEMPT_TIMEOUT)

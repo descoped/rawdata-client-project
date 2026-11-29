@@ -2,11 +2,19 @@
 
 ## 3.2.0
 
+- s3: HTTP/1.1, HTTP/2 and HTTP/3, chosen by `s3.http.version` and `s3.http.connections` with gcs's values and
+  defaults (`http-1-1`; 8 connections for `http-2`; `http-3` on Java 26 and later). The provider gives the AWS SDK its
+  own HTTP client on `java.net.http` (`S3Http`) in place of the SDK's `url-connection-client`, which is now only a
+  test dependency. AWS S3 speaks HTTP/1.1 only, so against AWS every version runs on HTTP/1.1; an S3-compatible
+  store may speak HTTP/2, and the store contract runs over HTTP/2 against SeaweedFS. A request's response headers
+  must come within the response timeout, as the socket timeout bounded it before; a stalled body is ended by the
+  SDK's attempt timeout. The JVM's proxy settings are followed as before. `http-2` is refused on Java 17 before
+  17.0.17, whose client waited out a refused put (JDK-8286171).
 - s3: a transport benchmark (`S3TransportBenchmarkTest`, `-Drawdata.s3.bench=true`) through the provider's own S3
   client. Measured against eu-north-1, S3 throttled no upload at up to 32 at once, and throughput grew with every
   step: within the region 252, 450, 522 and 789 MiB/s at 4, 8, 16 and 32, from a client in Norway 31 to 71 MiB/s.
   The default `avro-file.upload.max-concurrency` stays 16: 32 holds twice the windows on the heap and doubles a
-  client's read latency while uploads run. The s3 docs give the numbers, and no longer say the socket timeout is 5
+  client's read latency while uploads run. The s3 docs give the numbers, and no longer say the response timeout is 5
   minutes.
 - gcs docs: the HTTP versions measured from inside the bucket's region (Cloud Run, us-central1). There `http-2` on one
   connection uploads fastest (67 MiB/s against 54 for `http-1-1`) with the steadiest reads; from far away it is the
@@ -29,7 +37,7 @@
   throughput. `http-2` defaults to 8 connections. `http-3` needs a Java 26 or later runtime and is refused on older
   ones; the class files stay Java 17.
 - s3 (concurrency review): each attempt of a segment upload that hits its timeout is reported as throttling, also one a
-  retry then saves, as gcs reports it; before, a timeout counted only when the whole put failed. The HTTP socket
+  retry then saves, as gcs reports it; before, a timeout counted only when the whole put failed. The HTTP response
   timeout is now a minute longer than the attempt timeout of the largest segment (window size plus one publish), so a
   stalled put of any size ends at its attempt timeout, which is reported; it was 5 minutes, shorter than the attempt
   timeout of a segment over 300 MiB.

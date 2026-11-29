@@ -2,6 +2,7 @@ package io.descoped.rawdata.provider.s3;
 
 import io.descoped.rawdata.provider.avro.AvroChecksums;
 import io.descoped.rawdata.api.spi.RawdataLimits;
+import io.descoped.rawdata.provider.avro.AvroConfiguration;
 import io.descoped.rawdata.provider.avro.AvroStore;
 import io.descoped.rawdata.provider.avro.AvroUploadWindow;
 import io.descoped.rawdata.provider.s3.test.S3Mock;
@@ -17,7 +18,6 @@ import software.amazon.awssdk.http.HttpExecuteRequest;
 import software.amazon.awssdk.http.HttpExecuteResponse;
 import software.amazon.awssdk.http.SdkHttpClient;
 import software.amazon.awssdk.http.SdkHttpResponse;
-import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.retries.api.BackoffStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -36,6 +36,7 @@ import java.io.InterruptedIOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -60,7 +61,7 @@ class S3AvroStoreTest {
      */
     @Test
     void failuresAreIOExceptions() {
-        try (S3AvroStore store = new S3AvroStore(S3Mock.client(), "no-such-bucket", "", null, null)) {
+        try (S3AvroStore store = new S3AvroStore(S3Clients.mock(), "no-such-bucket", "", null, null)) {
             IOException read = assertThrows(IOException.class, () -> store.open("t", 0));
             assertEquals("NoSuchBucket", errorCode(read));
             IOException exists = assertThrows(IOException.class, () -> store.exists("t", 0), "a wrong bucket is not an empty topic");
@@ -70,13 +71,8 @@ class S3AvroStoreTest {
             assertThrows(IOException.class, () -> store.metadataNames("t"));
             assertThrows(IOException.class, () -> store.readMetadata("t", "k01"));
         }
-        S3Client unreachable = S3Client.builder()
-                .httpClientBuilder(UrlConnectionHttpClient.builder())
-                .endpointOverride(URI.create("http://127.0.0.1:1"))
-                .region(Region.US_EAST_1)
-                .credentialsProvider(AnonymousCredentialsProvider.create())
-                .forcePathStyle(true)
-                .build();
+        S3Client unreachable = S3Clients.client("http://127.0.0.1:1", Map.of(AvroConfiguration.RETRY_MAX_SECONDS, "1"),
+                AnonymousCredentialsProvider.create());
         try (S3AvroStore store = new S3AvroStore(unreachable, S3Mock.BUCKET, "", null, null)) {
             assertThrows(IOException.class, () -> store.exists("t", 0));
             assertThrows(IOException.class, () -> store.open("t", 0));
@@ -92,7 +88,7 @@ class S3AvroStoreTest {
     @Test
     void aKmsKeyIsSentWithThePut() throws Exception {
         String key = "arn:aws:kms:us-east-1:000000000000:key/unknown";
-        try (S3AvroStore store = new S3AvroStore(S3Mock.client(), S3Mock.BUCKET, "kms-" + UUID.randomUUID() + "/",
+        try (S3AvroStore store = new S3AvroStore(S3Clients.mock(), S3Mock.BUCKET, "kms-" + UUID.randomUUID() + "/",
                 ServerSideEncryption.AWS_KMS, key)) {
             IOException refused = assertThrows(IOException.class, () -> store.create("t", 0, new byte[]{1}));
             assertTrue(refused.getMessage().contains(key), refused.getMessage());
@@ -170,7 +166,7 @@ class S3AvroStoreTest {
      */
     @Test
     void anOpenedSegmentIsPinnedToItsETag() throws IOException {
-        S3Client s3 = S3Mock.client();
+        S3Client s3 = S3Clients.mock();
         String prefix = "pinned-" + UUID.randomUUID() + "/";
         try (S3AvroStore store = new S3AvroStore(s3, S3Mock.BUCKET, prefix, null, null)) {
             assertTrue(store.create("t", 0, new byte[]{1, 2, 3}));
@@ -407,14 +403,14 @@ class S3AvroStoreTest {
     }
 
     /**
-     * The socket timeout outlasts the attempt timeout of the largest segment the limits allow, so a stalled segment
-     * put ends at its attempt timeout, which is reported, and never at the socket's, which is not.
+     * The response timeout outlasts the attempt timeout of the largest segment the limits allow, so a stalled segment
+     * put ends at its attempt timeout, which is reported, and never at the response timeout, which is not.
      */
     @Test
-    void theSocketTimeoutOutlastsEveryAttemptTimeout() {
+    void theResponseTimeoutOutlastsEveryAttemptTimeout() {
         long largest = AvroUploadWindow.MAX_BYTES_LIMIT + (long) RawdataLimits.MAX_PUBLISH_BYTES_CEILING;
-        assertTrue(S3AvroStore.socketTimeout(largest).compareTo(S3AvroStore.attemptTimeout(largest)) > 0);
-        assertTrue(S3AvroStore.socketTimeout(1).compareTo(S3AvroStore.MIN_ATTEMPT_TIMEOUT) > 0);
+        assertTrue(S3AvroStore.responseTimeout(largest).compareTo(S3AvroStore.attemptTimeout(largest)) > 0);
+        assertTrue(S3AvroStore.responseTimeout(1).compareTo(S3AvroStore.MIN_ATTEMPT_TIMEOUT) > 0);
     }
 
     /**

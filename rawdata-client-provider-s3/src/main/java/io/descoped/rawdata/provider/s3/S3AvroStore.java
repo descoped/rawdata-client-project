@@ -119,14 +119,14 @@ final class S3AvroStore implements AvroStore {
     }
 
     /**
-     * The HTTP client's socket timeout: a minute longer than the attempt timeout of the largest segment, so a stalled
+     * The HTTP client's response timeout: a minute longer than the attempt timeout of the largest segment, so a stalled
      * attempt of every request, a segment put included, ends at its attempt timeout ({@code ConfiguredTimeout}, which
-     * {@link S3Throttling} reports), never at the socket's.
+     * {@link S3Throttling} reports), never at the response timeout.
      *
      * @param largestSegment the most bytes a segment can hold: a window's size plus one publish call
      * @return the timeout
      */
-    static Duration socketTimeout(long largestSegment) {
+    static Duration responseTimeout(long largestSegment) {
         return attemptTimeout(largestSegment).plusMinutes(1);
     }
 

@@ -9,6 +9,9 @@
 @SuppressWarnings("module") // "s3 should avoid terminal digits"
 module io.descoped.rawdata.provider.s3 {
     requires io.descoped.rawdata.provider.avro;
+    requires java.net.http;
+    requires java.xml;
+    requires com.fasterxml.jackson.databind;
     requires software.amazon.awssdk.services.s3;
     requires software.amazon.awssdk.http.urlconnection;
     requires software.amazon.awssdk.core;

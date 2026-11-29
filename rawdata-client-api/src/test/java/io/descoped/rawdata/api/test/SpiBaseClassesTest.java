@@ -151,6 +151,26 @@ class SpiBaseClassesTest {
         assertSame(message, received.get(10, TimeUnit.SECONDS));
     }
 
+    /**
+     * A seek wakes an asynchronous receive that waits at the old position, so it reads at the new one at once, not at
+     * the next poll (here an hour away).
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void seekWakesAWaitingAsynchronousReceive() throws Exception {
+        QueueConsumer consumer = new QueueConsumer(HOUR);
+        CompletableFuture<RawdataMessage> pending = consumer.receiveAsync();
+        while (consumer.fills.get() < 1) {
+            Thread.onSpinWait(); // read once, found nothing, waits for the next poll
+        }
+        RawdataMessage earlier = message("earlier");
+        consumer.store.add(earlier); // what the new position finds
+        consumer.seek(0);
+        assertSame(earlier, pending.get(10, TimeUnit.SECONDS));
+        assertEquals(List.of(0L), consumer.repositions);
+    }
+
     @Test
     void closeWakesAWaitingReceiveAndFailsAsynchronousOnes() throws Exception {
         QueueConsumer consumer = new QueueConsumer(HOUR);

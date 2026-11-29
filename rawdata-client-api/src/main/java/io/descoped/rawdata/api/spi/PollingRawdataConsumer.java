@@ -228,6 +228,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
         } finally {
             turn.unlock();
         }
+        wake(); // an asynchronous receive waiting at the old position reads at the new one at once
     }
 
     @Override

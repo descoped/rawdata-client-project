@@ -45,7 +45,7 @@ final class MemoryRawdataConsumer implements RawdataConsumer {
             if (remaining <= 0) {
                 return null;
             }
-            topic.next(position.get(), remaining, this::isClosed); // waits for a message, without the turn
+            topic.next(position::get, remaining, this::isClosed); // waits for a message, without the turn
             checkOpen();
         }
     }
@@ -101,7 +101,7 @@ final class MemoryRawdataConsumer implements RawdataConsumer {
         try {
             while (!result.isDone()) {
                 if (take(result) == null) {
-                    topic.next(position.get(), TimeUnit.SECONDS.toNanos(1), () -> isClosed() || result.isDone());
+                    topic.next(position::get, TimeUnit.SECONDS.toNanos(1), () -> isClosed() || result.isDone());
                 }
             }
         } catch (InterruptedException e) {
@@ -119,6 +119,7 @@ final class MemoryRawdataConsumer implements RawdataConsumer {
     public void seek(long timestamp) {
         checkOpen();
         position.set(new MemoryCursor(RawdataIds.beginningOf(timestamp), true));
+        topic.wakeUp(); // an asynchronous receive waiting at the old position reads at the new one at once
     }
 
     @Override

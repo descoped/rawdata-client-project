@@ -27,6 +27,9 @@
   writer, so repeating the publish and going on works; nor is a second failed commit right after it, rolled back.
   `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the creation lock when a write creates its
   topic.
+- API (concurrency review): `seek` wakes an asynchronous receive that waits at the old position, in the polling base
+  class and the memory provider, so it reads at the new one at once instead of at the next poll. TCK: a seek moves a
+  waiting asynchronous receive; `receiveWaitsForAMessage` publishes once the receive waits, instead of after a sleep.
 - `gcs` has opt-in live tests against a real bucket (`-Drawdata.gcs.live=true`, never in CI): the contract, and a
   token fetched again on expiry and on a 401. Both pass against Google.
 - Two guarantees in every provider, checked by the TCK (`aReturnedPublishSurvivesACrashAndLastMessageHoldsItOnceAProducerExists`,

@@ -346,14 +346,38 @@ public abstract class RawdataClientContractTest {
     @Test
     public void receiveWaitsForAMessage() throws Exception {
         try (RawdataConsumer consumer = client.consumer(topic)) {
-            CompletableFuture<Void> published = CompletableFuture.runAsync(() -> {
-                sleep(300);
-                publish("late");
+            AtomicReference<Object> received = new AtomicReference<>();
+            Thread receiver = new Thread(() -> {
+                try {
+                    received.set(consumer.receive(30, TimeUnit.SECONDS));
+                } catch (Exception | Error e) { // NOSONAR: the receiving thread's outcome, checked below
+                    received.set(e);
+                }
             });
-            RawdataMessage message = consumer.receive(30, TimeUnit.SECONDS);
-            published.get(30, TimeUnit.SECONDS); // a failed publish fails here, with its cause
-            assertNotNull(message);
+            receiver.start();
+            awaitWaiting(receiver); // published only once the receive waits
+            publish("late");
+            receiver.join(TimeUnit.SECONDS.toMillis(30));
+            assertFalse(receiver.isAlive(), "the receive returned");
+            RawdataMessage message = assertInstanceOf(RawdataMessage.class, received.get());
             assertEquals("late", message.position());
+        }
+    }
+
+    /**
+     * A seek while an asynchronous receive waits at the end of the topic moves the receive too: it reads at the new
+     * position, a message published before.
+     *
+     * @throws Exception on failure
+     */
+    @Test
+    public void aSeekMovesAWaitingAsynchronousReceive() throws Exception {
+        publish("a");
+        try (RawdataConsumer consumer = client.consumer(topic)) {
+            assertEquals("a", consumer.receive(30, TimeUnit.SECONDS).position());
+            CompletableFuture<? extends RawdataMessage> pending = consumer.receiveAsync(); // at the end: waits
+            consumer.seek(0);
+            assertEquals("a", pending.get(30, TimeUnit.SECONDS).position(), "read at the new position");
         }
     }
 

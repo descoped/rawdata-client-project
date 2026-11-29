@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * One topic: messages by id and the metadata entries. The messages are guarded by the lock; consumers wait on the
@@ -88,6 +89,14 @@ final class MemoryRawdataTopic {
      * closed check says so (the caller then throws).
      */
     RawdataMessage next(MemoryCursor cursor, long timeoutNanos, BooleanSupplier closed) throws InterruptedException {
+        return next(() -> cursor, timeoutNanos, closed);
+    }
+
+    /**
+     * As {@link #next(MemoryCursor, long, BooleanSupplier)}, after the cursor as it is each time the wait wakes: a
+     * consumer that seeks wakes it, and it looks after the new position.
+     */
+    RawdataMessage next(Supplier<MemoryCursor> position, long timeoutNanos, BooleanSupplier closed) throws InterruptedException {
         long remaining = timeoutNanos;
         lock.lockInterruptibly();
         try {
@@ -95,6 +104,7 @@ final class MemoryRawdataTopic {
                 if (closed.getAsBoolean()) {
                     return null;
                 }
+                MemoryCursor cursor = position.get();
                 Map.Entry<UUID, RawdataMessage> entry = cursor.inclusive
                         ? messages.ceilingEntry(cursor.startKey)
                         : messages.higherEntry(cursor.startKey);

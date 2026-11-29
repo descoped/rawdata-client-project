@@ -1,23 +1,29 @@
 package io.descoped.rawdata.provider.s3;
 
 import software.amazon.awssdk.core.SdkRequest;
-import software.amazon.awssdk.core.exception.ApiCallAttemptTimeoutException;
-import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
 import software.amazon.awssdk.core.interceptor.Context;
 import software.amazon.awssdk.core.interceptor.ExecutionAttributes;
 import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
+import software.amazon.awssdk.core.metrics.CoreMetric;
+import software.amazon.awssdk.metrics.MetricCollection;
+import software.amazon.awssdk.metrics.MetricPublisher;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
-import java.net.SocketTimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Tells the Avro engine when S3 throttles a segment upload, so it lowers how many uploads run at once. The SDK retries
- * a throttled request by itself, so this interceptor sees each attempt's response: 503 (S3's {@code SlowDown}) and
- * 429. A call or attempt that timed out counts too. Only segment puts count (the store sends them, and only them, with
- * {@code If-None-Match: *}): a read or a metadata write says nothing about the bucket's upload capacity.
+ * Tells the Avro engine when S3 throttles a segment upload, so it lowers how many uploads run at once, on every attempt
+ * the SDK makes, also one a retry then saves, as gcs reports. As an interceptor it sees each attempt's response: 503
+ * (S3's {@code SlowDown}) and 429. As the metric publisher of segment puts it sees each attempt's error type, after the
+ * call: an attempt that hit its configured timeout ({@code ConfiguredTimeout}) counts too, as a request timeout does
+ * in gcs; an I/O failure does not, in either. Only segment puts count (the store sends them, and only them, with
+ * {@code If-None-Match: *}, and only they carry this publisher): a read or a metadata write says nothing about the
+ * bucket's upload capacity.
  */
-final class S3Throttling implements ExecutionInterceptor {
+final class S3Throttling implements ExecutionInterceptor, MetricPublisher {
+
+    /** The error type the SDK gives an attempt that hit its configured timeout. */
+    static final String CONFIGURED_TIMEOUT = "ConfiguredTimeout";
 
     private static final int TOO_MANY_REQUESTS = 429;
     private static final int SERVICE_UNAVAILABLE = 503;
@@ -36,13 +42,21 @@ final class S3Throttling implements ExecutionInterceptor {
         }
     }
 
+    /**
+     * The metrics of one segment put: each attempt that timed out is reported.
+     */
     @Override
-    public void onExecutionFailure(Context.FailedExecution context, ExecutionAttributes attributes) {
-        Throwable failure = context.exception();
-        if (isSegmentUpload(context.request()) && (failure instanceof ApiCallAttemptTimeoutException
-                || failure instanceof ApiCallTimeoutException || failure.getCause() instanceof SocketTimeoutException)) {
-            listener.get().run();
-        }
+    public void publish(MetricCollection call) {
+        call.children().forEach(attempt -> attempt.metricValues(CoreMetric.ERROR_TYPE).forEach(type -> {
+            if (CONFIGURED_TIMEOUT.equals(type)) {
+                listener.get().run();
+            }
+        }));
+    }
+
+    @Override
+    public void close() {
+        // nothing is held
     }
 
     private static boolean isSegmentUpload(SdkRequest request) {

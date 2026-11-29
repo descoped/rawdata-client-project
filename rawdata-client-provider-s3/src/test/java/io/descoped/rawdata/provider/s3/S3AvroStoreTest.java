@@ -8,17 +8,15 @@ import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.ResponseBytes;
-import software.amazon.awssdk.core.SdkRequest;
+
 import software.amazon.awssdk.core.SdkResponse;
-import software.amazon.awssdk.core.exception.ApiCallAttemptTimeoutException;
-import software.amazon.awssdk.core.interceptor.Context;
-import software.amazon.awssdk.core.interceptor.ExecutionAttributes;
+
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.ExecutableHttpRequest;
 import software.amazon.awssdk.http.HttpExecuteRequest;
 import software.amazon.awssdk.http.HttpExecuteResponse;
 import software.amazon.awssdk.http.SdkHttpClient;
-import software.amazon.awssdk.http.SdkHttpRequest;
+
 import software.amazon.awssdk.http.SdkHttpResponse;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
@@ -35,13 +33,16 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.URI;
-import java.util.Optional;
-import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
+import java.time.Duration;
 import java.util.Arrays;
+
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -364,49 +365,61 @@ class S3AvroStoreTest {
     }
 
     /**
-     * A segment put that timed out counts as throttling; another request that timed out does not.
+     * Each attempt of a segment upload that timed out counts as throttling, also one a retry then saves, as in gcs; an
+     * attempt of another request that timed out does not.
      */
     @Test
-    void aTimeoutIsReportedAsThrottling() {
+    void eachTimedOutAttemptOfASegmentUploadIsReported() {
+        AtomicInteger calls = new AtomicInteger();
         AtomicInteger throttled = new AtomicInteger();
-        S3Throttling throttling = new S3Throttling();
-        throttling.onThrottled(throttled::incrementAndGet);
-        PutObjectRequest segment = PutObjectRequest.builder().bucket("b").key("s").ifNoneMatch("*").build();
-        throttling.onExecutionFailure(failed(ApiCallAttemptTimeoutException.create(1_000), segment), new ExecutionAttributes());
-        assertEquals(1, throttled.get());
-        throttling.onExecutionFailure(failed(new IllegalStateException("not a timeout"), segment), new ExecutionAttributes());
-        assertEquals(1, throttled.get(), "other failures are not throttling");
-        throttling.onExecutionFailure(failed(ApiCallAttemptTimeoutException.create(1_000),
-                HeadObjectRequest.builder().bucket("b").key("k").build()), new ExecutionAttributes());
-        assertEquals(1, throttled.get(), "a read that timed out is not reported");
-    }
-
-    private static Context.FailedExecution failed(Throwable failure, SdkRequest request) {
-        return new Context.FailedExecution() {
+        SdkHttpClient http = new SdkHttpClient() {
             @Override
-            public Throwable exception() {
-                return failure;
+            public ExecutableHttpRequest prepareRequest(HttpExecuteRequest request) {
+                return new ExecutableHttpRequest() {
+                    @Override
+                    public HttpExecuteResponse call() throws IOException {
+                        if (calls.incrementAndGet() % 3 != 0) { // two attempts hang until their timeout ends them
+                            try {
+                                new CountDownLatch(1).await();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                throw new InterruptedIOException("attempt timed out");
+                            }
+                        }
+                        return HttpExecuteResponse.builder()
+                                .response(SdkHttpResponse.builder().statusCode(200).putHeader("Content-Length", "0").build())
+                                .build();
+                    }
+
+                    @Override
+                    public void abort() {
+                        // the timeout interrupts the call
+                    }
+                };
             }
 
             @Override
-            public SdkRequest request() {
-                return request;
-            }
-
-            @Override
-            public Optional<SdkHttpRequest> httpRequest() {
-                return Optional.empty();
-            }
-
-            @Override
-            public Optional<SdkHttpResponse> httpResponse() {
-                return Optional.empty();
-            }
-
-            @Override
-            public Optional<SdkResponse> response() {
-                return Optional.empty();
+            public void close() {
+                // nothing to close
             }
         };
+        S3Throttling throttling = new S3Throttling();
+        throttling.onThrottled(throttled::incrementAndGet);
+        try (S3Client s3 = S3Client.builder().httpClient(http).region(Region.US_EAST_1)
+                .credentialsProvider(AnonymousCredentialsProvider.create())
+                .endpointOverride(URI.create("http://127.0.0.1:1")).forcePathStyle(true)
+                .overrideConfiguration(override -> override.addExecutionInterceptor(throttling)
+                        .retryStrategy(retry -> retry.maxAttempts(5).backoffStrategy(BackoffStrategy.retryImmediately())))
+                .build()) {
+            // the store gives only segment puts the publisher; the interceptor sees every request
+            s3.headObject(head -> head.bucket("b").key("k").overrideConfiguration(o -> o
+                    .apiCallAttemptTimeout(Duration.ofMillis(200))));
+            assertEquals(0, throttled.get(), "a read is not reported");
+            s3.putObject(put -> put.bucket("b").key("s").ifNoneMatch("*").overrideConfiguration(o -> o
+                    .apiCallAttemptTimeout(Duration.ofMillis(200)).addMetricPublisher(throttling)),
+                    RequestBody.fromBytes(new byte[]{1}));
+        }
+        assertEquals(6, calls.get());
+        assertEquals(2, throttled.get(), "the segment put's two timed-out attempts, though its third succeeded");
     }
 }

@@ -124,7 +124,12 @@ final class S3AvroStore implements AvroStore {
         for (int conflicts = 0; ; conflicts++) {
             try {
                 s3.putObject(put(key, "avro/binary").ifNoneMatch("*").checksumCRC32C(AvroChecksums.crc32c(content))
-                                .overrideConfiguration(o -> o.apiCallAttemptTimeout(attemptTimeout(content.length))).build(),
+                                .overrideConfiguration(o -> {
+                                    o.apiCallAttemptTimeout(attemptTimeout(content.length));
+                                    if (throttling != null) {
+                                        o.addMetricPublisher(throttling); // each attempt that timed out is reported
+                                    }
+                                }).build(),
                         // the engine's own array, read on each attempt and never copied: the engine reads each window into
                         // a new array and never changes it during its upload; S3 refuses the put if the bytes it got differ
                         RequestBody.fromContentProvider(ContentStreamProvider.fromByteArrayUnsafe(content), content.length,

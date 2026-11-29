@@ -136,11 +136,12 @@ instead of returning bytes from two different files.
 ### Throttling feedback
 
 S3 answers an overloaded prefix with 503 `SlowDown`. The SDK retries such responses by itself, but the engine also
-needs to know, so it can run fewer uploads at once. `S3Throttling` is an SDK execution interceptor that sees every
-attempt and tells the engine when a **segment put** (a `PutObject` with `If-None-Match: *`):
+needs to know, so it can run fewer uploads at once. `S3Throttling` tells the engine of each attempt of a **segment
+put** (a `PutObject` with `If-None-Match: *`) that, also when a retry then saves the put, as gcs does:
 
-- got a 503 or a 429, or
-- timed out (an API call or attempt timeout, or a socket timeout).
+- got a 503 or a 429 (it sees each response as an SDK execution interceptor), or
+- hit its attempt timeout (it reads each attempt's error type as the put's metric publisher, which only segment puts
+  carry). The socket timeout (5 minutes) is longer than any attempt timeout, so a stalled put always ends this way.
 
 Reads and metadata writes are not reported: they say nothing about the bucket's upload capacity. The engine halves
 its upload concurrency on a report, at most once a second, and grows it again after uploads succeed (AIMD, see
@@ -445,7 +446,7 @@ name through `RawdataClientInitializer`, registered with `provides` in `module-i
 |---|---|
 | [`S3RawdataClientInitializer`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/S3RawdataClientInitializer.java) | public, `@ProviderName("s3")`. `Set<String> configurationKeys()` returns the required keys (`s3.bucket-name`, `local-temp-folder`); `RawdataClient initialize(Map<String, String> configuration)` checks the configuration, builds the `S3Client` and returns an `AvroRawdataClient` on an `S3AvroStore`. |
 | [`S3AvroStore`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/S3AvroStore.java) | package-private `AvroStore`: `create` (the conditional put), `open` (ETag-pinned ranges), `exists`, `metadataNames`, `readMetadata`, `writeMetadata`, `deleteMetadata`, `onThrottled`, `close` (closes the `S3Client` and the credentials provider). |
-| [`S3Throttling`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/S3Throttling.java) | package-private SDK `ExecutionInterceptor` that reports throttled or timed-out segment puts to the engine. |
+| [`S3Throttling`](../../rawdata-client-provider-s3/src/main/java/io/descoped/rawdata/provider/s3/S3Throttling.java) | package-private SDK `ExecutionInterceptor` and `MetricPublisher` that reports each throttled or timed-out attempt of a segment put to the engine. |
 | [`module-info.java`](../../rawdata-client-provider-s3/src/main/java/module-info.java) | requires the Avro engine and the SDK modules; `provides RawdataClientInitializer`. The name ends in a digit, as the SDK's `software.amazon.awssdk.services.s3` does, so the module warning is suppressed. |
 | [`pom.xml`](../../rawdata-client-provider-s3/pom.xml) | the SDK dependencies, the excluded and banned HTTP clients, `-Xlint:all,-requires-automatic` (the SDK's jars are automatic modules). |
 

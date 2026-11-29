@@ -96,8 +96,8 @@ this repository.
   (`postgres:18-alpine`) through Testcontainers, so the build needs Docker. They run on the class path (Testcontainers'
   dependencies are automatic modules with split packages). `docker-compose.yml` in the postgres module starts
   PostgreSQL 18 for manual runs (port 5432, user and database `rdc`, password `rdc`).
-- **IntelliJ IDEA** ignores Surefire's `useModulePath=false` and runs the postgres, filesystem, gcs, s3 and copy-util
-  tests on the module path, patched into the main module. A profile `intellij` in those POMs, active only under
+- **IntelliJ IDEA** ignores Surefire's `useModulePath=false` and runs the avro, postgres, filesystem, gcs, s3,
+  copy-util and bridge tests on the module path, patched into the main module. A profile `intellij` in those POMs, active only under
   IntelliJ's import (property `idea.maven.embedder.version`), gives its test runs the `--add-reads`/`--add-opens` they
   need through Surefire's `argLine`. Maven and CI never activate it. The root POM's empty `argLine` property keeps
   `@{argLine}` defined when JaCoCo does not set it.

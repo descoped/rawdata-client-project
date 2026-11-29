@@ -36,9 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>
  * Configuration: {@code bridge.provider} names the provider the bridge runs, and every key that does not start with
  * {@code bridge.} is that provider's. {@code bridge.command} is the command that starts the bridge, its words separated
- * by whitespace; by default this JVM's {@code java} with this JVM's class path, or its module path if the bridge is a
- * named module here, and
- * {@code bridge.java-options} before them.
+ * by whitespace. By default it is this JVM's {@code java}: with this JVM's module path (and class path) if the bridge is
+ * a named module here, otherwise with its class path; {@code bridge.java-options} come before them.
  */
 public final class BridgeRawdataClient implements RawdataClient {
 
@@ -114,9 +113,15 @@ public final class BridgeRawdataClient implements RawdataClient {
         if (options != null && !options.isBlank()) {
             command.addAll(Arrays.asList(options.trim().split("\\s+")));
         }
-        String classPath = System.getProperty("java.class.path", "");
-        String modulePath = System.getProperty("jdk.module.path");
-        Module module = RawdataBridge.class.getModule();
+        return withLauncher(command, RawdataBridge.class.getModule(), System.getProperty("java.class.path", ""),
+                System.getProperty("jdk.module.path"));
+    }
+
+    /**
+     * Adds what starts the bridge as this JVM runs it: the module path (and the class path beside it) when the bridge
+     * is a named module, otherwise the class path.
+     */
+    static List<String> withLauncher(List<String> command, Module module, String classPath, String modulePath) {
         if (module.isNamed() && modulePath != null) { // as this JVM runs it: on the module path, the class path beside it
             command.addAll(List.of("-p", modulePath));
             if (!classPath.isBlank()) {

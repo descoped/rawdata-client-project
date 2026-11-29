@@ -253,6 +253,14 @@ class RawdataBridgeTest {
         List<String> java = BridgeRawdataClient.commandOf(Map.of(BridgeRawdataClient.JAVA_OPTIONS, "-Xmx64m -Dx=y"));
         assertEquals(List.of("-Xmx64m", "-Dx=y"), java.subList(1, 3));
         assertTrue(java.get(java.size() - 1).endsWith(RawdataBridge.class.getName()), "the main class, or module/main class: " + java);
+        Module named = String.class.getModule();
+        Module unnamed = getClass().getClassLoader().getUnnamedModule();
+        assertEquals(List.of("-p", "/m", "-cp", "/c", "-m", "java.base/" + RawdataBridge.class.getName()),
+                BridgeRawdataClient.withLauncher(new ArrayList<>(), named, "/c", "/m"), "as IntelliJ runs the tests");
+        assertEquals(List.of("-p", "/m", "-m", "java.base/" + RawdataBridge.class.getName()),
+                BridgeRawdataClient.withLauncher(new ArrayList<>(), named, "", "/m"), "on the module path alone");
+        assertEquals(List.of("-cp", "/c", RawdataBridge.class.getName()),
+                BridgeRawdataClient.withLauncher(new ArrayList<>(), unnamed, "/c", null), "as Maven and CI run them");
         Map<String, String> noSuchCommand = Map.of(RawdataClient.PROVIDER_KEY, "bridge", BridgeRawdataClient.PROVIDER, "memory",
                 BridgeRawdataClient.COMMAND, "/no/such/rawdata-bridge");
         RawdataException missing = assertThrows(RawdataException.class, () -> RawdataClient.create(noSuchCommand));

@@ -101,9 +101,10 @@ Central, publishes its GitHub release (see [releasing](../RELEASING.md)).
 
 ## The IDE
 
-**IntelliJ IDEA** imports the Maven project as is. It runs the avro, postgres, filesystem, gcs, s3 and copy-util tests on
-the module path, even though Surefire uses the class path. The `intellij` profile in those POMs gives those runs the
-`--add-reads`, `--add-opens` and `--add-exports` they need. IntelliJ activates the profile itself
+**IntelliJ IDEA** imports the Maven project as is. It runs the avro, postgres, filesystem, gcs, s3, copy-util and bridge
+tests on the module path, even though Surefire uses the class path. The `intellij` profile in those POMs gives those
+runs the `--add-reads`, `--add-opens` and `--add-exports` they need; the bridge processes the bridge's tests start then
+run on the module path too. IntelliJ activates the profile itself
 (`idea.maven.embedder.version`), and Maven never does. After changing a POM, reload the Maven project.
 
 Set the project SDK to JDK 17.

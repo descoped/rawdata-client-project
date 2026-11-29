@@ -181,16 +181,16 @@ class PostgresProviderTest {
     }
 
     /**
-     * Holds a topic's lock, keyed by its number in the registry, on a connection of its own, as another process's
+     * Holds a topic's lock, keyed by the OID of its message table, on a connection of its own, as another process's
      * publish would. The topic must exist.
      */
     private static Connection holdTopicLock(String topic) throws Exception {
         int n = number("public", topic);
         Connection holder = Postgres18.connect();
         holder.setAutoCommit(false);
-        try (PreparedStatement lock = holder.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
+        try (PreparedStatement lock = holder.prepareStatement("SELECT pg_advisory_xact_lock(?, ?::text::regclass::oid::bigint::integer)")) {
             lock.setInt(1, TOPIC_LOCK);
-            lock.setInt(2, n);
+            lock.setString(2, "public.rawdata_" + n + "_message");
             lock.execute();
         }
         return holder;

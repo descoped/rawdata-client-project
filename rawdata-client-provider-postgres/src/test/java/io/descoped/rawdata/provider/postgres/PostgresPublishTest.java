@@ -16,10 +16,16 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -144,6 +150,58 @@ class PostgresPublishTest {
             producer.publish(message("a"));
             assertEquals(List.of("a"), positions(client));
         }
+    }
+
+    /**
+     * The publish lock is a topic's own: while a publish to topic 1 of one schema waits inside its transaction, a
+     * publish to topic 1 of another schema in the same database goes ahead, within its lock timeout.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void topicsWithTheSameNumberInTwoSchemasDoNotShareTheLock() throws Exception {
+        Map<String, String> slow = Postgres18.configurationInNewSchema();
+        Map<String, String> other = Postgres18.configurationInNewSchema();
+        other.put("rawdata.postgres.publish.lock-timeout-ms", "500");
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (RawdataClient a = RawdataClient.create(slow);
+             RawdataClient b = RawdataClient.create(other);
+             Connection holder = Postgres18.connect();
+             Connection watcher = Postgres18.connect()) {
+            a.producer("t").publish(message("a"));
+            b.producer("t").publish(message("a"));
+            holder.setAutoCommit(false);
+            try (Statement statement = holder.createStatement()) {
+                // a publish to the slow schema's topic 1 holds its lock and waits at its insert
+                statement.execute("LOCK TABLE \"" + slow.get("postgres.schema") + "\".rawdata_1_message IN EXCLUSIVE MODE");
+            }
+            Future<?> waiting = executor.submit(() -> a.producer("t").publish(message("b")));
+            awaitInsertWaitingForALock(watcher);
+            b.producer("t").publish(message("b")); // not held up by the other schema's publish
+            assertEquals(List.of("a", "b"), positions(b));
+            holder.rollback();
+            waiting.get(30, TimeUnit.SECONDS);
+            assertEquals(List.of("a", "b"), positions(a));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static void awaitInsertWaitingForALock(Connection watcher) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        try (PreparedStatement waiting = watcher.prepareStatement("SELECT count(*) FROM pg_stat_activity"
+                + " WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO%'")) {
+            while (System.nanoTime() < end) {
+                try (ResultSet rows = waiting.executeQuery()) {
+                    rows.next();
+                    if (rows.getInt(1) > 0) {
+                        return;
+                    }
+                }
+                Thread.onSpinWait();
+            }
+        }
+        throw new AssertionError("the publish never waited at its insert");
     }
 
     private static List<String> positions(RawdataClient client) throws Exception {

@@ -44,9 +44,9 @@ final class PostgresRawdataClient implements RawdataClient {
     private final int lockTimeoutMillis; // 0: a publish waits for the topic lock as long as it is held
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Set<Object> open = ConcurrentHashMap.newKeySet(); // producers and consumers
-    private final Map<String, UUID> written = new ConcurrentHashMap<>(); // the last id this client wrote of each topic
-    // of each topic, the greatest id of a publish whose commit may have been stored, though this client did not hear
-    private final Map<String, UUID> inDoubt = new ConcurrentHashMap<>();
+    private final Map<String, Long> written = new ConcurrentHashMap<>(); // each topic's count of publishes this client left
+    // of each topic, the count after a publish whose commit may have been stored, though this client did not hear
+    private final Map<String, Long> inDoubt = new ConcurrentHashMap<>();
     private final Map<String, ReentrantLock> publishLocks = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "rawdata-postgres-" + THREADS.incrementAndGet());
@@ -154,27 +154,27 @@ final class PostgresRawdataClient implements RawdataClient {
     }
 
     /**
-     * The last id this client wrote of a topic, or null before its first publish to it.
+     * The topic's count of publishes after this client's last publish to it, or null before its first.
      */
-    UUID written(String topic) {
+    Long written(String topic) {
         return written.get(topic);
     }
 
-    void written(String topic, UUID last) {
-        written.put(topic, last);
+    void written(String topic, long count) {
+        written.put(topic, count);
         inDoubt.remove(topic);
     }
 
     /**
-     * The greatest id of a publish to a topic whose commit failed in a way that may have stored it (the connection
-     * dropped as it committed), or null: if the topic's greatest id is this one, this client wrote it.
+     * The topic's count after a publish whose commit failed in a way that may have stored it (the connection dropped
+     * as it committed), or null: if the topic's count is this one, this client wrote it.
      */
-    UUID inDoubt(String topic) {
+    Long inDoubt(String topic) {
         return inDoubt.get(topic);
     }
 
-    void inDoubt(String topic, UUID last) {
-        inDoubt.put(topic, last);
+    void inDoubt(String topic, long count) {
+        inDoubt.put(topic, count);
     }
 
     /**

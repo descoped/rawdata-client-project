@@ -14,7 +14,8 @@ import java.util.regex.Pattern;
  * The schema the client works in ({@code postgres.schema}), its registry of topics, and its probe. Each topic has
  * tables of its own, named after its number in the registry, never after the topic:
  * <pre>
- * rawdata_topic        (topic)             a topic and its number n, created when the topic is first written
+ * rawdata_topic        (topic)             a topic, its number n, created when the topic is first written, and the
+ *                                          number of publishes to it, which shows another writer
  * rawdata_probe        (word)              one word and its hash, which guards the position hash (see below)
  * rawdata_&lt;n&gt;_message  (id)                one row per message; id is the UUIDv7, ordered as PostgreSQL orders uuid;
  *                                          the raw position, and its hash, computed by PostgreSQL, indexed for seek
@@ -34,7 +35,8 @@ final class PostgresSchema {
 
     /**
      * Advisory lock class ids ("RDPC" and the next): one for creating the registry and topics, one for publishing to
-     * a topic, with the topic's number as the second key.
+     * a topic, with the OID of the topic's message table as the second key, so the key is the topic's own in the
+     * database whatever the schema.
      */
     static final int SCHEMA_LOCK = 0x52445043;
     static final int TOPIC_LOCK = 0x52445044;
@@ -75,7 +77,8 @@ final class PostgresSchema {
         String probe = table(PROBE);
         createRegistry = "CREATE TABLE IF NOT EXISTS " + registry + " ("
                 + "topic varchar(100) COLLATE \"C\" PRIMARY KEY, "
-                + "n integer GENERATED ALWAYS AS IDENTITY UNIQUE)";
+                + "n integer GENERATED ALWAYS AS IDENTITY UNIQUE, "
+                + "writes bigint NOT NULL DEFAULT 0)";
         createProbe = "CREATE TABLE IF NOT EXISTS " + probe + " ("
                 + "word text COLLATE \"C\" PRIMARY KEY, "
                 + "hash bigint NOT NULL GENERATED ALWAYS AS (hashtextextended(word, 0)) STORED)";

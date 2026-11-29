@@ -1303,6 +1303,39 @@ public abstract class RawdataClientContractTest {
     }
 
     /**
+     * A second writer is found even when it publishes only a given id below the topic's greatest, which leaves the
+     * topic's end where the first client wrote it.
+     *
+     * @throws InterruptedException if interrupted while waiting
+     */
+    @Test
+    public void aSecondWriterThatGivesALowerIdIsFoundToo() throws InterruptedException {
+        assumeTrue(clientsShareTheStore(), "the provider keeps a store per client");
+        UUID early = RawdataIds.generate(); // below every id generated for the first client's publishes
+        try (RawdataClient other = RawdataClient.create(configuration())) {
+            client.producer(topic).publish(message("a"));
+            awaitPublished(client, topic);
+            RawdataMessage lower = RawdataMessage.builder().id(early).position("b").put("v", new byte[]{1}).build();
+            other.producer(topic).publish(lower);
+            awaitPublished(other, topic);
+            RawdataProducer first = client.producer(topic);
+            RawdataMessage c = message("c");
+            RawdataWriterConflictException conflict = assertThrows(RawdataWriterConflictException.class, () -> {
+                first.publish(c);
+                awaitPublished(client, topic);
+            });
+            assertEquals(topic, conflict.topic());
+            try {
+                client.close();
+            } catch (RawdataWriterConflictException e) {
+                // a buffering provider that found it at the upload reports it again for the window it set aside
+            } finally {
+                client = null;
+            }
+        }
+    }
+
+    /**
      * A writer that starts after another stopped (a restart) continues after the last message.
      *
      * @throws InterruptedException if interrupted while waiting

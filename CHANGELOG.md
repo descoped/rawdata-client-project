@@ -26,7 +26,11 @@
   longer fences the client: its greatest id is kept as in doubt, and a topic that ends with it is not taken for another
   writer, so repeating the publish and going on works; nor is a second failed commit right after it, rolled back.
   `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the creation lock when a write creates its
-  topic.
+  topic. The publish lock is the topic's own in the database: topics with the same number in two schemas no longer share
+  it, so one schema's slow publish never fails another's within its lock timeout. The one-writer check counts publishes
+  in the registry (`rawdata_topic.writes`) instead of comparing the topic's greatest id, so a second writer that gives
+  only ids below the greatest is found too, as in the Avro providers (TCK `aSecondWriterThatGivesALowerIdIsFoundToo`). A
+  writer whose registry another role owns needs `UPDATE` on it too.
 - API (concurrency review): `seek` wakes an asynchronous receive that waits at the old position, in the polling base
   class and the memory provider, so it reads at the new one at once instead of at the next poll. TCK: a seek moves a
   waiting asynchronous receive; `receiveWaitsForAMessage` publishes once the receive waits, instead of after a sleep.
@@ -127,7 +131,8 @@
     computes in a stored generated column; a seek compares the full position too. No position length is too long
     for the index, and it works where MD5 is disabled (FIPS). `rawdata_probe` stops a client from starting if the
     server's hash ever differs from the stored ones (after a `pg_upgrade`), naming the statements that recompute them.
-  - A publish's lock is keyed by the topic's number: two topics of one schema never wait on each other.
+  - A publish's lock is keyed by the OID of the topic's message table: no two topics wait on each other, in one
+    schema or in two.
   - Requirements: a writer needs `USAGE, CREATE` on the schema; a reader `USAGE` and `SELECT` (default privileges for
     the writer's tables). A logical replica or change-data-capture feed needs each new topic's tables created too.
   - **Data written by 3.1 and earlier**, in the shared tables `rawdata_message`, `rawdata_content` and

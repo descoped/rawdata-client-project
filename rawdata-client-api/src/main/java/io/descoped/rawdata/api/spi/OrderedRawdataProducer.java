@@ -115,21 +115,6 @@ public abstract class OrderedRawdataProducer implements RawdataProducer {
         return RawdataIds.ORDER.compare(a, b) >= 0 ? a : b;
     }
 
-    /**
-     * The greatest id of stored messages and an id before them.
-     *
-     * @param last     the greatest id before the messages
-     * @param messages the messages, every one with an id
-     * @return the greatest id
-     */
-    protected static UUID greatest(UUID last, List<RawdataMessage> messages) {
-        UUID greatest = last;
-        for (RawdataMessage message : messages) {
-            greatest = greatest(greatest, message.id());
-        }
-        return greatest;
-    }
-
     @Override
     public final CompletableFuture<Void> publishAsync(RawdataMessage... messages) {
         RawdataMessage[] batch = Objects.requireNonNull(messages, "messages").clone();

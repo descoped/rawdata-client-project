@@ -301,9 +301,9 @@ does not read it.
 An id is unique within a topic, as in every provider. When a call gives ids, the publish reads the messages already
 stored under them, in the same transaction. A message stored with the same position, ordering group, sequence number
 and content (the same keys in the same order, the same bytes) is left out, and the rest of the call is written. A
-different one is refused with `RawdataDuplicateIdException`, and nothing of the call is written. A repeated message is
-already at or below the topic's greatest id, so it does not change the one-writer check. A call without given ids
-skips the read.
+different one is refused with `RawdataDuplicateIdException`, and nothing of the call is written. A call of repeated
+messages only still counts as a publish, so the one-writer check is the same for it. A call without given ids skips
+the read.
 
 This depends on the read in step 3 seeing every commit made before the lock was granted. Under READ COMMITTED each
 statement takes a fresh snapshot, so it does. Under REPEATABLE READ the snapshot would be taken by the lock statement,
@@ -417,7 +417,9 @@ Choosing values:
   timeout fails publishes that would only have waited their turn. No timeout cuts a statement that is already running.
 - **A commit in doubt.** When the connection drops as a publish commits, the publish throws, though PostgreSQL may
   have stored it. The client keeps the publish's count: if the topic's count is that one, the next publish does not
-  take it for another writer, so repeating the publish (a no-op if it was stored) and going on works.
+  take it for another writer, so repeating the publish (a no-op if it was stored) and going on works. The count the
+  failed publish found before it becomes the one the client left, so a second failed commit right after, rolled
+  back, does not fence the writer either.
 - **`tcp-keep-alive`** lets a connection to a server that vanished fail, instead of waiting for TCP's own timeouts,
   without limiting slow queries.
 - **`ssl-mode`**: `prefer`, pgjdbc's default, encrypts when the server offers it but checks no certificate; use

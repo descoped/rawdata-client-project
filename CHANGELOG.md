@@ -23,8 +23,8 @@
   thread removes an uploaded window only if the writer has not failed, checked under the same lock as the failure,
   and a writer's folder lock is released once.
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
-  longer fences the client: its greatest id is kept as in doubt, and a topic that ends with it is not taken for another
-  writer, so repeating the publish and going on works; nor is a second failed commit right after it, rolled back.
+  longer fences the client: it is kept as in doubt, and finding it at the next publish is not taken for another writer,
+  so repeating the publish and going on works; nor is a second failed commit right after it, rolled back.
   `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the creation lock when a write creates its
   topic. The publish lock is the topic's own in the database: topics with the same number in two schemas no longer share
   it, so one schema's slow publish never fails another's within its lock timeout. The one-writer check counts publishes

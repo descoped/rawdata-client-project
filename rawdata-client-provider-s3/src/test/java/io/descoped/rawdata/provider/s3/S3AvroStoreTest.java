@@ -100,6 +100,7 @@ class S3AvroStoreTest {
             assertEquals("NoSuchBucket", errorCode(read));
             IOException exists = assertThrows(IOException.class, () -> store.exists("t", 0), "a wrong bucket is not an empty topic");
             assertEquals("NoSuchBucket", errorCode(exists));
+            assertTrue(exists.getMessage().contains("to check the bucket failed"), exists.getMessage());
             assertThrows(IOException.class, () -> store.create("t", 0, new byte[]{1}));
             assertThrows(IOException.class, () -> store.writeMetadata("t", "k01", new byte[]{1}));
             assertThrows(IOException.class, () -> store.metadataNames("t"));
@@ -308,7 +309,7 @@ class S3AvroStoreTest {
     @Test
     void throttledSegmentPutsAreReported() throws IOException {
         AtomicInteger calls = new AtomicInteger();
-        Answering http = new Answering(r -> calls.incrementAndGet() % 3 == 0 ? answer(200) : answer(503));
+        Answering http = new Answering(r -> answer(calls.incrementAndGet() % 3 == 0 ? 200 : 503));
         AtomicInteger throttled = new AtomicInteger();
         try (S3AvroStore store = new S3AvroStore(client(http, 60_000), "")) {
             store.onThrottled(throttled::incrementAndGet);
@@ -364,7 +365,7 @@ class S3AvroStoreTest {
      * conflict, and the thread stays interrupted.
      */
     @Test
-    void anInterruptIsAnInterruptedIOException() throws IOException {
+    void anInterruptIsAnInterruptedIOException() {
         try (S3AvroStore store = store(new Answering(r -> answer(409)))) {
             Thread.currentThread().interrupt();
             try {

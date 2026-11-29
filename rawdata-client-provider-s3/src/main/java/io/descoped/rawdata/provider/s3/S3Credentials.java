@@ -152,6 +152,7 @@ abstract class S3Credentials implements AutoCloseable {
      */
     static S3Credentials of(String kind, UnaryOperator<String> settings, AwsEnvironment environment, String region,
                             S3Http http, Clock clock) {
+        checkKind(kind);
         Sources sources = new Sources(environment, region, http, clock);
         switch (kind) {
             case "static":
@@ -162,11 +163,21 @@ abstract class S3Credentials implements AutoCloseable {
             case "profile":
                 String profile = required(settings, S3RawdataClientInitializer.PROFILE);
                 return new Lazy("profile " + profile, () -> sources.profile(profile, new HashSet<>()));
-            case "default":
+            default: // "default", as checkKind allows no other
                 return new Lazy("the default chain", sources::chain);
-            default:
-                throw new IllegalArgumentException("Configuration '" + S3RawdataClientInitializer.CREDENTIALS
-                        + "' must be default, profile, static or anonymous: " + kind);
+        }
+    }
+
+    /**
+     * Checks a value of {@code s3.credentials}, before anything is looked up for it.
+     *
+     * @param kind the value
+     * @throws IllegalArgumentException if it is not default, profile, static or anonymous
+     */
+    static void checkKind(String kind) {
+        if (!Set.of("default", "profile", "static", "anonymous").contains(kind)) {
+            throw new IllegalArgumentException("Configuration '" + S3RawdataClientInitializer.CREDENTIALS
+                    + "' must be default, profile, static or anonymous: " + kind);
         }
     }
 

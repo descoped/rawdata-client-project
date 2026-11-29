@@ -242,6 +242,8 @@ final class S3AvroStore implements AvroStore {
             String what = "Listing " + prefix + " to check the bucket";
             try {
                 s3.list(prefix, null, 1);
+            } catch (S3Client.S3Exception e) {
+                throw new IOException(what + " failed: " + e.getMessage(), e);
             } catch (IOException e) {
                 throw failed(what, e);
             }

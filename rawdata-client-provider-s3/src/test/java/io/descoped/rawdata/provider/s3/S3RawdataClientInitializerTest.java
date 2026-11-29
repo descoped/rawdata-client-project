@@ -38,8 +38,10 @@ class S3RawdataClientInitializerTest {
      */
     @Test
     void noRegionFailsTheStart() {
+        Map<String, String> configuration = configuration();
+        AwsEnvironment environment = empty();
         RawdataException failed = assertThrows(RawdataException.class,
-                () -> S3RawdataClientInitializer.client(configuration(), empty(), null));
+                () -> S3RawdataClientInitializer.client(configuration, environment, null));
         assertTrue(failed.getMessage().contains("s3.region"), failed.getMessage());
     }
 
@@ -66,10 +68,24 @@ class S3RawdataClientInitializerTest {
             Map<String, String> configuration = configuration();
             configuration.put(S3RawdataClientInitializer.REGION, "eu-north-1");
             configuration.put(wrong.getKey(), wrong.getValue());
+            AwsEnvironment environment = empty();
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                    () -> S3RawdataClientInitializer.client(configuration, empty(), null));
+                    () -> S3RawdataClientInitializer.client(configuration, environment, null));
             assertTrue(refused.getMessage().contains(wrong.getKey()), refused.getMessage());
         }
+    }
+
+    /**
+     * A wrong credentials kind is named, also when no region is found, since it is checked first.
+     */
+    @Test
+    void aWrongCredentialsKindIsNamedBeforeTheRegionIsLookedUp() {
+        Map<String, String> configuration = configuration();
+        configuration.put(S3RawdataClientInitializer.CREDENTIALS, "sso");
+        AwsEnvironment environment = empty();
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> S3RawdataClientInitializer.client(configuration, environment, null));
+        assertTrue(refused.getMessage().contains(S3RawdataClientInitializer.CREDENTIALS), refused.getMessage());
     }
 
     /**
@@ -81,8 +97,9 @@ class S3RawdataClientInitializerTest {
         Map<String, String> configuration = configuration();
         configuration.put(S3RawdataClientInitializer.REGION, "eu-north-1");
         configuration.put(S3RawdataClientInitializer.HTTP_VERSION, "http-3");
+        AwsEnvironment environment = empty();
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                () -> S3RawdataClientInitializer.client(configuration, empty(), null));
+                () -> S3RawdataClientInitializer.client(configuration, environment, null));
         assertTrue(refused.getMessage().contains(S3RawdataClientInitializer.HTTP_VERSION), refused.getMessage());
     }
 }

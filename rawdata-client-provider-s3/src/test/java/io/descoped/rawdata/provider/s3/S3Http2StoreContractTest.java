@@ -2,6 +2,7 @@ package io.descoped.rawdata.provider.s3;
 
 import io.descoped.rawdata.provider.avro.AvroStore;
 import io.descoped.rawdata.tck.avro.AvroStoreContractTest;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -12,12 +13,20 @@ import java.net.http.HttpResponse;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The store contract over HTTP/2, on the provider's {@code http-2} transport with two connections, against SeaweedFS,
  * an S3-compatible store that speaks HTTP/2 over TLS (AWS S3 and S3Mock speak HTTP/1.1 only).
  */
 class S3Http2StoreContractTest extends AvroStoreContractTest {
+
+    /** HTTP/2 is refused on Java 17 before 17.0.17 (JDK-8286171), as the provider refuses it. */
+    @BeforeAll
+    static void http2IsServed() {
+        Runtime.Version java = Runtime.version();
+        assumeTrue(java.feature() > 17 || java.update() >= 17, "HTTP/2 needs 17.0.17 or later on Java 17");
+    }
 
     @Override
     protected AvroStore createStore() {

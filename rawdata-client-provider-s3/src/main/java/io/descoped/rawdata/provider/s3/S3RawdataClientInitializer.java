@@ -125,6 +125,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
             throw new IllegalArgumentException("Configuration '" + SSE_KMS_KEY_ID + "' needs '" + SSE + "' aws:kms");
         }
         String kind = AvroConfiguration.optional(configuration, CREDENTIALS, "default");
+        S3Credentials.checkKind(kind); // before the region, whose lookup may ask the instance metadata
         URI endpoint = endpoint(configuration);
         long retryMillis = TimeUnit.SECONDS.toMillis(AvroConfiguration.retryMaxSeconds(configuration));
         S3Http.Version version = S3Http.Version.of(HTTP_VERSION, AvroConfiguration.optional(configuration, HTTP_VERSION,
@@ -136,12 +137,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         S3Credentials credentials = null;
         try {
             S3Credentials.Sources sources = new S3Credentials.Sources(environment, "us-east-1", credentialsHttp, Clock.systemUTC());
-            String region;
-            try {
-                region = S3Endpoints.region(AvroConfiguration.optional(configuration, REGION, null), environment, sources);
-            } catch (IOException e) {
-                throw new RawdataException("Starting the s3 client failed (set '" + REGION + "'): " + e.getMessage(), e);
-            }
+            String region = region(configuration, environment, sources);
             credentials = closing(S3Credentials.of(kind, key -> AvroConfiguration.optional(configuration, key, null),
                     environment, region, credentialsHttp, Clock.systemUTC()), credentialsHttp);
             http = S3Http.of(version, connections, ssl, HTTP_VERSION);
@@ -158,6 +154,15 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
                 credentialsHttp.close();
             }
             throw e;
+        }
+    }
+
+    private static String region(Map<String, String> configuration, AwsEnvironment environment,
+                                 S3Credentials.Sources sources) {
+        try {
+            return S3Endpoints.region(AvroConfiguration.optional(configuration, REGION, null), environment, sources);
+        } catch (IOException e) {
+            throw new RawdataException("Starting the s3 client failed (set '" + REGION + "'): " + e.getMessage(), e);
         }
     }
 

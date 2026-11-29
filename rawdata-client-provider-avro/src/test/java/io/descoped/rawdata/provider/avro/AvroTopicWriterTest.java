@@ -70,6 +70,7 @@ class AvroTopicWriterTest {
         volatile Outcome outcome = Outcome.CREATE;
         volatile String failingTopic; // uploads of this topic fail, whatever the outcome
         final AtomicInteger failedCreates = new AtomicInteger();
+        final AtomicInteger largestRead = new AtomicInteger(); // the largest range read of a segment
         volatile boolean gated;
         volatile boolean gatedAfterCreate; // the segment is stored, the upload not yet done
         volatile String slowTopic; // looking up this topic's segments waits for slowRelease
@@ -134,6 +135,7 @@ class AvroTopicWriterTest {
 
                 @Override
                 public byte[] read(long offset, int length) {
+                    largestRead.accumulateAndGet(length, Math::max);
                     return Arrays.copyOfRange(content, (int) offset, (int) Math.min(content.length, offset + length));
                 }
             });
@@ -874,6 +876,58 @@ class AvroTopicWriterTest {
         }
         assertEquals(Set.of("t/0", "t/1"), store.segments.keySet());
         assertEquals(List.of(), files());
+    }
+
+    /**
+     * A window uploaded before a crash, larger than a read range, is compared with the stored segment in ranges, never
+     * read whole: the same bytes are its own upload and the file is removed; a byte that differs in a later range
+     * sets the window aside.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aWindowUploadedBeforeACrashIsComparedInRanges() throws Exception {
+        recoverAWindowUploadedBeforeACrash(true);
+    }
+
+    /**
+     * As above, with a byte of the stored segment that differs in its second range: not this writer's upload, so the
+     * window is set aside and the writer does not start.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aWindowThatDiffersFromTheStoredSegmentInALaterRangeIsSetAside() throws Exception {
+        recoverAWindowUploadedBeforeACrash(false);
+    }
+
+    private void recoverAWindowUploadedBeforeACrash(boolean same) throws Exception {
+        Path topic = Files.createDirectories(folder.resolve("t"));
+        RawdataMessage left = RawdataMessage.builder().id(RawdataIds.generate()).position("left")
+                .put("payload", new byte[AvroSegmentReader.STREAM_RANGE + 1000]).build();
+        Files.write(topic.resolve("0000000000000000000.window.avro"),
+                AvroSegments.encode(List.of(left), 0, RawdataIds.beginningOfTime(), 64));
+        GatedStore store = new GatedStore();
+        store.outcome = GatedStore.Outcome.CREATE_THEN_FAIL;
+        try (AvroRawdataClient crashing = client(store, 1 << 30, 4)) {
+            assertThrows(RawdataException.class, () -> crashing.producer("t"));
+        }
+        byte[] stored = store.segments.get("t/0");
+        assertTrue(stored.length > AvroSegmentReader.STREAM_RANGE + 1000, "larger than a range");
+        if (!same) {
+            stored[stored.length - 100] ^= 1; // in the second range, within the data, not the header
+        }
+        store.outcome = GatedStore.Outcome.CREATE;
+        store.largestRead.set(0);
+        try (AvroRawdataClient next = client(store, 1 << 30, 4)) {
+            if (same) {
+                next.producer("t");
+            } else {
+                assertThrows(RawdataWriterConflictException.class, () -> next.producer("t"), "not this writer's upload");
+            }
+        }
+        assertTrue(store.largestRead.get() <= AvroSegmentReader.STREAM_RANGE, "read in ranges: " + store.largestRead.get());
+        assertEquals(same ? List.of() : List.of("0000000000000000000.sealed.avro.invalid"), files());
     }
 
     /**

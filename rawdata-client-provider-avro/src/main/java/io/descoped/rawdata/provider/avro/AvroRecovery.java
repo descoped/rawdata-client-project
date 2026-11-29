@@ -113,9 +113,22 @@ final class AvroRecovery {
         return false;
     }
 
+    /**
+     * Whether the store holds the segment with these bytes, compared in ranges as a consumer reads it, never read
+     * whole: a window may be as large as 1 GiB, and its own bytes are in memory already.
+     */
     private boolean storedAlready(long segment, byte[] content) throws IOException {
-        Optional<byte[]> stored = store.read(topic, segment);
-        return stored.isPresent() && Arrays.equals(stored.get(), content);
+        Optional<AvroStore.Segment> opened = store.open(topic, segment);
+        if (opened.isEmpty() || opened.get().size() != content.length) {
+            return false;
+        }
+        for (int offset = 0; offset < content.length; offset += AvroSegmentReader.STREAM_RANGE) {
+            int length = Math.min(AvroSegmentReader.STREAM_RANGE, content.length - offset);
+            if (!Arrays.equals(opened.get().read(offset, length), 0, length, content, offset, offset + length)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

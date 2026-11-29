@@ -32,6 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 
@@ -39,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,6 +75,7 @@ class AvroTopicWriterTest {
         volatile String slowTopic; // looking up this topic's segments waits for slowRelease
         final CountDownLatch slowEntered = new CountDownLatch(1);
         final CountDownLatch slowRelease = new CountDownLatch(1);
+        final Map<Long, CountDownLatch> holds = new ConcurrentHashMap<>(); // the upload of a segment waits for its latch
 
         @Override
         public boolean create(String topic, long segment, byte[] content) throws IOException {
@@ -82,12 +85,11 @@ class AvroTopicWriterTest {
                 throw new IOException("test: no permission on this topic's prefix");
             }
             if (gated) {
-                try {
-                    release.await();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException(e);
-                }
+                await(release);
+            }
+            CountDownLatch hold = holds.get(segment);
+            if (hold != null) {
+                await(hold);
             }
             switch (outcome) {
                 case FAIL:
@@ -661,6 +663,188 @@ class AvroTopicWriterTest {
             next.flush("t");
         }
         assertEquals(List.of(), files(), "the next writer uploaded what was left");
+    }
+
+    /**
+     * Closing the client is not held up by a publish that waits for room among the pending uploads while it holds the
+     * topic's publish lock: the publish queues its window at once when the client closes, and the close waits at most
+     * its timeout. The windows stay on disk for the next writer.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void closingTheClientIsNotHeldUpByAPublishWaitingForRoom() throws Exception {
+        GatedStore store = new GatedStore();
+        store.gated = true;
+        AvroRawdataClient client = new AvroRawdataClient(store, new AvroUploadWindow(folder, 3600, 1, 64, 1, 1, 16, 3, 30),
+                RawdataLimits.DEFAULT, 10);
+        try {
+            RawdataProducer producer = client.producer("t");
+            producer.publish(message("a", 1)); // sealed; its upload waits
+            assertTrue(store.uploading.await(10, TimeUnit.SECONDS));
+            // sealed; waits for room, holding the publish lock
+            Thread second = new Thread(() -> producer.publish(message("b", 1)));
+            second.start();
+            awaitWaiting(second);
+            AtomicReference<Throwable> closed = new AtomicReference<>();
+            Thread closing = new Thread(() -> {
+                try {
+                    client.close();
+                } catch (Throwable e) { // NOSONAR: the test thread's outcome, checked below
+                    closed.set(e);
+                }
+            });
+            closing.start();
+            closing.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(closing.isAlive(), "the close waits at most its timeout, not for room");
+            assertTrue(closed.get() instanceof RawdataException && closed.get().getMessage().contains("timed out"),
+                    String.valueOf(closed.get()));
+            second.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(second.isAlive(), "the publish queued its window when the client closed");
+        } finally {
+            store.release.countDown();
+        }
+        List<String> left = files();
+        assertTrue(left.contains("0000000000000000001.sealed.avro"), left.toString()); // for the next writer
+    }
+
+    /**
+     * While a publish holds the topic's publish lock, waiting for room among the uploads, closing another producer
+     * of the open client waits for the lock at most the close timeout, and says that it was the lock it waited for.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void closingAProducerBehindAPublishWaitingForRoomTimesOutOnTheLock() throws Exception {
+        GatedStore store = new GatedStore();
+        store.gated = true;
+        AvroRawdataClient client = new AvroRawdataClient(store, new AvroUploadWindow(folder, 3600, 1, 64, 1, 1, 16, 3, 30),
+                RawdataLimits.DEFAULT, 10);
+        try {
+            RawdataProducer producer = client.producer("t");
+            RawdataProducer other = client.producer("t");
+            producer.publish(message("a", 1)); // sealed; its upload waits
+            assertTrue(store.uploading.await(10, TimeUnit.SECONDS));
+            Thread second = new Thread(() -> producer.publish(message("b", 1))); // waits for room, holding the lock
+            second.start();
+            awaitWaiting(second);
+            RawdataException timedOut = assertThrows(RawdataException.class, other::close);
+            assertTrue(timedOut.getMessage().contains("publish lock"), timedOut.getMessage());
+            store.release.countDown();
+            second.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(second.isAlive(), "the publish found room once the upload went on");
+        } finally {
+            store.release.countDown();
+            client.close();
+        }
+    }
+
+    /**
+     * A flush interrupted while it waits for the publish lock stops, keeps the interrupt, and says why.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aFlushInterruptedWhileWaitingForThePublishLockStops() throws Exception {
+        GatedStore store = new GatedStore();
+        store.gated = true;
+        AvroRawdataClient client = client(store, 1, 1);
+        try {
+            RawdataProducer producer = client.producer("t");
+            producer.publish(message("a", 1)); // sealed; its upload waits
+            assertTrue(store.uploading.await(10, TimeUnit.SECONDS));
+            Thread second = new Thread(() -> producer.publish(message("b", 1))); // waits for room, holding the lock
+            second.start();
+            awaitWaiting(second);
+            AtomicReference<Throwable> flushed = new AtomicReference<>();
+            AtomicReference<Boolean> interrupted = new AtomicReference<>();
+            Thread flushing = new Thread(() -> {
+                try {
+                    client.flush("t"); // no time limit: waits for the lock
+                } catch (Throwable e) { // NOSONAR: the test thread's outcome, checked below
+                    flushed.set(e);
+                    interrupted.set(Thread.currentThread().isInterrupted());
+                }
+            });
+            flushing.start();
+            awaitWaiting(flushing);
+            flushing.interrupt();
+            flushing.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(flushing.isAlive());
+            assertTrue(flushed.get() instanceof RawdataException && flushed.get().getMessage().contains("Interrupted"),
+                    String.valueOf(flushed.get()));
+            assertEquals(Boolean.TRUE, interrupted.get(), "the interrupt is kept");
+            store.release.countDown();
+            second.join(TimeUnit.SECONDS.toMillis(10));
+        } finally {
+            store.release.countDown();
+            client.close();
+        }
+    }
+
+    /**
+     * Closing a producer waits for the windows sealed until then, not for those that other producers of the topic
+     * seal afterwards: it returns once its own window is uploaded, though a later one still waits.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void closingAProducerWaitsForItsOwnWindowsOnly() throws Exception {
+        GatedStore store = new GatedStore();
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch later = new CountDownLatch(1);
+        store.holds.put(0L, first);
+        store.holds.put(1L, later);
+        try (AvroRawdataClient client = client(store, 1 << 20, 4)) {
+            RawdataProducer closingProducer = client.producer("t");
+            RawdataProducer other = client.producer("t");
+            closingProducer.publish(message("a", 1));
+            AtomicReference<Throwable> closed = new AtomicReference<>();
+            Thread closing = new Thread(() -> {
+                try {
+                    closingProducer.close(); // seals window 0 and waits for it
+                } catch (Throwable e) { // NOSONAR: the test thread's outcome, checked below
+                    closed.set(e);
+                }
+            });
+            closing.start();
+            assertTrue(store.uploading.await(10, TimeUnit.SECONDS), "window 0 is sealed and uploads");
+            other.publish(message("b", 1));
+            AtomicReference<Throwable> flushed = new AtomicReference<>();
+            Thread flushing = new Thread(() -> {
+                try {
+                    client.flush("t"); // seals window 1, which waits behind window 0
+                } catch (Throwable e) { // NOSONAR: the test thread's outcome, checked below
+                    flushed.set(e);
+                }
+            });
+            flushing.start();
+            awaitWaiting(flushing);
+            try {
+                first.countDown();
+                closing.join(TimeUnit.SECONDS.toMillis(10));
+                assertFalse(closing.isAlive(), "returns once window 0 is uploaded, while window 1 waits");
+                assertNull(closed.get());
+                assertEquals(Set.of("t/0"), store.segments.keySet());
+            } finally {
+                later.countDown();
+            }
+            flushing.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(flushing.isAlive());
+            assertNull(flushed.get());
+            assertEquals(Set.of("t/0", "t/1"), store.segments.keySet());
+        }
+    }
+
+    /**
+     * Waits until the thread waits, as in a publish waiting for room or a flush waiting for uploads.
+     */
+    private static void awaitWaiting(Thread thread) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (thread.getState() != Thread.State.TIMED_WAITING && thread.getState() != Thread.State.WAITING) {
+            assertTrue(System.nanoTime() < end && thread.isAlive(), "the thread waits");
+            Thread.onSpinWait();
+        }
     }
 
     /**

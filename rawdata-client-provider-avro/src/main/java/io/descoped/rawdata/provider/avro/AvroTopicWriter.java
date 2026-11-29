@@ -84,6 +84,8 @@ final class AvroTopicWriter {
     private static final String LOCK_FILE = ".lock";
     static final String OF_TOPIC = " of topic ";
     private static final String CLOSING = "Closing the upload window" + OF_TOPIC;
+    /** Waiting for every upload, as close does, not only for the windows sealed until a flush. */
+    private static final long ALL = Long.MAX_VALUE;
     private static final String FAILED = " failed";
     /**
      * The digest kept for a generated id: none. A generated id is seen by no one before its segment is uploaded, so
@@ -112,6 +114,7 @@ final class AvroTopicWriter {
     private int failedInARow; // guarded by this: this topic's uploads that failed in a row, after the store's retries
     private RuntimeException failure;
     private boolean failureReported;
+    private boolean released; // the folder lock
 
     private static final class Window {
         final Path file;
@@ -221,7 +224,7 @@ final class AvroTopicWriter {
             throwIfFailed();
             throwIfUnavailable();
             if (current != null && ageSeconds(current) >= settings.maxSeconds()) {
-                sealOrFail();
+                sealOrFail(true);
             }
             if (current == null) {
                 openWindow();
@@ -241,7 +244,7 @@ final class AvroTopicWriter {
             }
             writing = null;
             if (window.blockStart >= settings.maxBytes()) {
-                sealOrFail();
+                sealOrFail(true);
             }
         } catch (IOException e) {
             tear(writing);
@@ -337,7 +340,8 @@ final class AvroTopicWriter {
     }
 
     /**
-     * Closes the open window and waits until every sealed window is uploaded.
+     * Closes the open window and waits until every window sealed until now is uploaded; windows sealed afterwards, by
+     * producers still publishing, are not waited for.
      *
      * @throws RawdataException if an upload failed, or another process writes the topic
      */
@@ -346,39 +350,87 @@ final class AvroTopicWriter {
     }
 
     /**
-     * Closes the open window and waits, at most the given time, until every sealed window is uploaded. Uploads go on
-     * after a timeout.
+     * Closes the open window and waits, at most the given time, until every window sealed until now is uploaded.
+     * Uploads go on after a timeout.
      *
      * @param timeoutNanos the longest to wait, {@code Long.MAX_VALUE} for no limit
      * @throws RawdataException if an upload failed, another process writes the topic, or the time ran out
      */
     void flush(long timeoutNanos) {
-        appendLock.lock();
+        flush(timeoutNanos, false);
+    }
+
+    /**
+     * @param all true to wait until no upload is left, as close does, false for the windows sealed until now only:
+     *            other producers of the topic may go on publishing, and their windows are not waited for
+     */
+    private void flush(long timeoutNanos, boolean all) {
+        long end = System.nanoTime() + Math.min(timeoutNanos, Long.MAX_VALUE / 2);
+        boolean locked = Boolean.TRUE.equals(AvroCallerStore.call(() -> lockWithin(end)));
+        if (!locked) {
+            // a publish holds the lock, waiting for room in the upload queue
+            throw new RawdataException("Waiting for the publish lock" + OF_TOPIC + topic + " timed out ("
+                    + AvroUploadWindow.CLOSE_TIMEOUT_SECONDS + " = " + settings.closeTimeoutSeconds()
+                    + " s): a publish holds it while it waits for room among the uploads; the windows not uploaded stay in "
+                    + folder);
+        }
+        long through; // the windows sealed until now: later ones, of producers still publishing, are not waited for
         try {
             throwIfFailed();
             if (current != null) {
-                sealOrFail();
+                sealOrFail(false);
             }
+            through = all ? ALL : sealedThrough();
         } catch (IOException e) {
             throw fail(storeFailure(CLOSING + topic, e));
         } finally {
             appendLock.unlock();
         }
-        boolean uploaded = AvroCallerStore.call(() -> awaitUploads(timeoutNanos));
+        boolean uploaded = Boolean.TRUE.equals(AvroCallerStore.call(() -> awaitUploads(through, end)));
         throwIfFailed();
         if (!uploaded) {
-            throw new RawdataException("Waiting for the uploads" + OF_TOPIC + topic + " timed out ("
-                    + AvroUploadWindow.CLOSE_TIMEOUT_SECONDS + " = " + settings.closeTimeoutSeconds()
-                    + " s); the windows not uploaded stay in " + folder);
+            throw timedOut();
         }
+    }
+
+    /**
+     * The last segment sealed, or -1. Called with the publish lock held.
+     */
+    private long sealedThrough() {
+        return tail == null ? -1 : tail.segment();
+    }
+
+    /**
+     * Whether an upload is still to wait for: any, for {@link #ALL}, else one of a segment up to the given one.
+     * Called holding this writer's monitor.
+     */
+    private boolean waitsFor(long through) {
+        return through == ALL ? uploading || !pending.isEmpty() : uploadedThrough < through;
+    }
+
+    /**
+     * Takes the publish lock unless the time runs out first, as when a publish holds it and waits for room.
+     */
+    private boolean lockWithin(long end) {
+        try {
+            return appendLock.tryLock(end - System.nanoTime(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RawdataException("Interrupted while waiting to flush" + OF_TOPIC + topic);
+        }
+    }
+
+    private RawdataException timedOut() {
+        return new RawdataException("Waiting for the uploads" + OF_TOPIC + topic + " timed out ("
+                + AvroUploadWindow.CLOSE_TIMEOUT_SECONDS + " = " + settings.closeTimeoutSeconds()
+                + " s); the windows not uploaded stay in " + folder);
     }
 
     /**
      * @return false if the time ran out first
      */
-    private synchronized boolean awaitUploads(long timeoutNanos) {
-        long end = System.nanoTime() + Math.min(timeoutNanos, Long.MAX_VALUE / 2);
-        while ((uploading || !pending.isEmpty()) && failure == null) {
+    private synchronized boolean awaitUploads(long through, long end) {
+        while (waitsFor(through) && failure == null) {
             boolean open = client.breaker().state() == AvroCircuitBreaker.State.OPEN;
             if (open || failedInARow >= settings.breakerFailures()) {
                 throw new RawdataException("The store is unavailable: " + heldBack(open, failedInARow) + "; "
@@ -411,7 +463,7 @@ final class AvroTopicWriter {
             reportedBefore = failureReported;
         }
         try {
-            flush(timeoutNanos);
+            flush(timeoutNanos, true);
         } catch (RawdataException e) {
             if (failureOrNull() == null) {
                 fail(e); // timed out or interrupted: no further upload starts; the windows stay for the next writer
@@ -480,7 +532,7 @@ final class AvroTopicWriter {
         appendLock.lock();
         try {
             if (current == window && failureOrNull() == null && !window.torn) {
-                sealOrFail();
+                sealOrFail(true);
             }
         } catch (IOException e) {
             fail(storeFailure(CLOSING + topic, e));
@@ -524,9 +576,9 @@ final class AvroTopicWriter {
      * Seals the open window, failing the writer if that fails in any way: the window is no longer the open one, and
      * the next must not open in its place.
      */
-    private void sealOrFail() throws IOException {
+    private void sealOrFail(boolean waitForRoom) throws IOException {
         try {
-            seal();
+            seal(waitForRoom);
         } catch (RuntimeException e) {
             throw fail(e);
         } catch (Error e) { // NOSONAR: an Error fails the writer, so no one waits for it, and is rethrown
@@ -536,9 +588,12 @@ final class AvroTopicWriter {
 
     /**
      * Closes the open window: forces it to disk, seals it and queues it for upload; an empty one is removed.
-     * Called with the publish lock held; waits while too many windows wait for upload.
+     * Called with the publish lock held.
+     *
+     * @param waitForRoom true to wait while too many windows wait for upload, which holds publishes back; a flush
+     *                    queues at once, and then waits for the uploads within its own time
      */
-    private void seal() throws IOException {
+    private void seal(boolean waitForRoom) throws IOException {
         Window window = current;
         current = null;
         if (window.timer != null) {
@@ -554,15 +609,16 @@ final class AvroTopicWriter {
         tail = new AvroRawdataClient.Tail(window.segment, window.lastId);
         Sealed next = new Sealed(sealed, window.segment, window.lastId, window.digests);
         AvroCallerStore.call(() -> {
-            enqueue(next);
+            enqueue(next, waitForRoom);
             return null;
         });
     }
 
-    private synchronized void enqueue(Sealed sealed) {
-        // While uploads fail the window is queued at once: it is on disk, and publishes fail fast instead
-        while (pending.size() >= settings.maxPendingUploads() && failure == null && !client.breaker().isOpen()
-                && failedInARow < settings.breakerFailures()) {
+    private synchronized void enqueue(Sealed sealed, boolean waitForRoom) {
+        // While uploads fail the window is queued at once: it is on disk, and publishes fail fast instead. Once the
+        // client closes it is queued at once too, so that close is not held up behind a publish waiting for room.
+        while (waitForRoom && pending.size() >= settings.maxPendingUploads() && failure == null
+                && !client.breaker().isOpen() && failedInARow < settings.breakerFailures() && !client.isClosed()) {
             try {
                 TimeUnit.NANOSECONDS.timedWait(this, AvroCircuitBreaker.TRIAL_POLL_NANOS);
             } catch (InterruptedException e) {
@@ -689,12 +745,18 @@ final class AvroTopicWriter {
                 fail(new RawdataWriterConflictException(topic));
                 return false;
             }
-            if (failureOrNull() != null) {
-                // The upload outlived a close that timed out, and the folder may have a new writer: leave the
-                // file to its recovery, which finds the segment stored with the same bytes and removes it.
-                return false;
+            // under the monitor: a close that times out fails the writer under it, before it releases the folder
+            synchronized (this) {
+                if (failure != null) {
+                    // The upload outlived a close that timed out, and the folder may have a new writer: leave the
+                    // file to its recovery, which finds the segment stored with the same bytes and removes it.
+                    return false;
+                }
+                Files.delete(next.file());
+                pending.pollFirst();
+                uploadedThrough = next.segment();
+                notifyAll();
             }
-            Files.delete(next.file());
         } catch (IOException e) {
             fail(storeFailure("Removing the uploaded window of segment " + next.segment() + OF_TOPIC + topic, e));
             return false;
@@ -703,11 +765,6 @@ final class AvroTopicWriter {
             return false;
         } catch (Error e) { // NOSONAR: the task's entry point; the waiters are woken and the Error rethrown
             throw failed(e);
-        }
-        synchronized (this) {
-            pending.pollFirst();
-            uploadedThrough = next.segment();
-            notifyAll();
         }
         client.uploaded(topic, new AvroRawdataClient.Tail(next.segment(), next.lastId()));
         return true;
@@ -874,7 +931,14 @@ final class AvroTopicWriter {
         }
     }
 
-    private void release() {
+    /**
+     * Releases the folder, once: a writer started while the client closes may be closed by two threads.
+     */
+    private synchronized void release() {
+        if (released) {
+            return;
+        }
+        released = true;
         try {
             if (folderLock.isValid()) {
                 folderLock.release();

@@ -176,8 +176,9 @@ public final class AvroRawdataClient implements RawdataClient {
     }
 
     /**
-     * Closes the topic's open upload window and waits until every window of the topic this client buffered is
-     * uploaded and visible. Nothing to do if the client has not published to the topic.
+     * Closes the topic's open upload window and waits until every window of the topic sealed until this call is
+     * uploaded and visible; windows that other producers of the topic seal afterwards are not waited for. Nothing to
+     * do if the client has not published to the topic.
      *
      * @param topic the topic
      * @throws RawdataException if an upload failed (the windows stay on disk), or another process writes the topic

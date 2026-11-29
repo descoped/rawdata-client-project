@@ -109,10 +109,23 @@ public final class RawdataBridge {
      * @param arguments none
      */
     public static void main(String[] arguments) {
+        if (arguments.length > 0) { // a command: build-runtime
+            List<String> command = List.of(arguments);
+            int status = command.get(0).equals("build-runtime")
+                    ? RuntimeBuilder.main(command.subList(1, command.size()), System.out, System.err)
+                    : unknown(command.get(0));
+            System.exit(status);
+        }
         OutputStream protocol = new BufferedOutputStream(new FileOutputStream(FileDescriptor.out), 64 * 1024);
         System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
         int status = new RawdataBridge(new BufferedInputStream(System.in, 64 * 1024), protocol).serve();
         System.exit(status);
+    }
+
+    private static int unknown(String command) {
+        System.err.println("Unknown command: " + command + ". Without arguments the bridge serves the protocol on its"
+                + " standard input and output; the one command is build-runtime (--help).");
+        return 2;
     }
 
     /**

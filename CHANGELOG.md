@@ -10,7 +10,11 @@
   tests run through it unchanged. Protocol version 1: `Open` carries the version the host speaks and is answered with
   `Opened` (the bridge's version and its providers). The read-ahead lives in the bridge: each `Receive`
   acknowledges the batch the host delivered, and an unacknowledged one is answered again, so a host that gives up on
-  an answer loses no message; a `Seek` answers a waiting `Receive` empty. Distributed as `rawdata-bridge-<version>.zip` on the GitHub release, like the copy
+  an answer loses no message; a `Seek` answers a waiting `Receive` empty. `build-runtime`, a command of the bridge's jar, links a
+  Java runtime for the bridge with the JDK's jlink, cut to the chosen providers' JDK modules and jars
+  (`--providers`, `--jdk`, `--output`, `--target-jmods`), and checks it by starting the bridge on it. Each GitHub
+  release has the prebuilt runtime of every provider per platform (linux-x64, linux-arm64, macos-arm64,
+  windows-x64), linked from the latest Temurin 17. Distributed as `rawdata-bridge-<version>.zip` on the GitHub release, like the copy
   tool; not on Central.
 - gcs: two more credentials files of gcloud, for people who sign in through their organisation:
   `external_account_authorized_user` (workforce identity federation, SSO with Okta, Entra ID and the like, without a

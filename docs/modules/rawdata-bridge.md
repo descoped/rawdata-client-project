@@ -169,18 +169,54 @@ nothing; `receive` asks for one message, so for throughput use `receiveUpTo`, on
 wait for a receive: the bridge answers a waiting one empty within a quarter of a second. `BridgeRawdataClient.flush(topic)` is the `Flush`
 request; `bridgeVersion()` and `providers()` give what `Opened` answered.
 
-## A runtime of its own (jlink)
+## A runtime of its own: `build-runtime`
 
-A host can ship the bridge with a Java runtime cut to the modules it needs, made with `jlink` from a JDK 17:
+The bridge links its own Java runtime, cut to the JDK modules of the providers a host uses, with the bridge's jars for
+them, in one folder. It is one command, the same on macOS, Linux and Windows, run with any JDK 17 or later:
 
 ```sh
-jlink --add-modules java.base,java.desktop,java.management,java.naming,java.net.http,java.security.jgss,java.sql,java.xml,jdk.crypto.ec,jdk.unsupported \
-      --strip-debug --no-header-files --no-man-pages --compress=2 --output rawdata-bridge-runtime
+java -jar rawdata-bridge-<version>/rawdata-bridge-<version>.jar build-runtime --providers s3
 ```
 
-`jdeps` names these modules for the bridge and its libraries. `java.desktop` is there for Avro's and commons-lang3's
-`java.beans`, and `java.security.jgss` for the PostgreSQL driver's GSSAPI login. The jars stay on the class path
-beside the runtime: Avro and the PostgreSQL driver are automatic modules, which `jlink` cannot link.
+| Option | Default | Meaning |
+|---|---|---|
+| `--providers` | all | the providers, separated by commas: `filesystem`, `gcs`, `s3`, `postgres` (`memory` and `discard` are always there) |
+| `--jdk` | the JDK running the command | the JDK to link from, 17 or later: its vendor, version and security patches are the runtime's |
+| `--output` | `rawdata-runtime` | the runtime's folder, which must not exist |
+| `--target-jmods` | | another platform's JDK's `jmods` folder, of the same Java version: links for that platform, such as Linux for a container built on a Mac |
+
+It links with the JDK's own `jlink`, copies the jars of the chosen providers (an s3 runtime has no PostgreSQL driver
+or HikariCP), and checks the runtime by starting the bridge on it. The folder:
+
+```
+rawdata-runtime/
+  bin/java, lib/, legal/, release     the linked runtime; legal/ holds the JDK's notices
+  bridge/rawdata-bridge.jar           the launcher: a manifest naming the main class and the jars below, relative to it
+  bridge/jars/                        the bridge and the jars of the chosen providers, nothing else
+  rawdata-runtime.properties          the bridge's version, protocol version, providers and launcher
+```
+
+A host starts the bridge on it as `rawdata-runtime/bin/java -Xmx… -XX:+UseSerialGC -jar
+rawdata-runtime/bridge/rawdata-bridge.jar`, from any folder: the folder can be moved. The language clients take it
+from `RAWDATA_BRIDGE_RUNTIME`. In a container image:
+
+```dockerfile
+ADD https://github.com/descoped/rawdata-client-project/releases/download/v<version>/rawdata-bridge-runtime-<version>-linux-x64.tar.gz /opt/
+ENV RAWDATA_BRIDGE_RUNTIME=/opt/rawdata-bridge-runtime-<version>-linux-x64
+```
+
+**Prebuilt runtimes.** Each GitHub release has `rawdata-bridge-runtime-<version>-<platform>.tar.gz` (`.zip` for
+Windows) with its SHA-256, for `linux-x64`, `linux-arm64`, `macos-arm64` and `windows-x64`: every provider, linked by
+this command from the latest Temurin 17 (`.github/workflows/runtimes.yml`, which also builds each provider alone on
+every platform).
+
+**Which modules.** The base, which every runtime has, is the bridge, the API and the Avro engine (the bridge's
+`Flush`), with `java.base`, `java.desktop` (Avro's and commons-lang3's `java.beans`), `java.logging`, `java.sql`
+(Avro) and `jdk.unsupported`. `gcs` and `s3` add `java.net.http` and `jdk.crypto.ec` (TLS), `s3` also `java.xml`;
+`postgres` adds `java.sql`, `java.naming`, `java.management`, `java.security.jgss` (GSSAPI login) and
+`jdk.crypto.ec`. The jars stay on the class path: Avro and the PostgreSQL driver are automatic modules, which `jlink`
+cannot link. `RuntimeBuilderTest` checks the sets against the bridge's Maven dependencies (each in exactly one set)
+and against `jdeps`.
 
 Measured on macOS arm64 (JDK 17, the filesystem provider, a warm disk, 20,000 messages of 1 KiB published in
 batches of 100 and received one by one):
@@ -191,9 +227,7 @@ batches of 100 and received one by one):
 | jlink, the modules above | 42 MB | 99–108 ms (1.3 s cold) | 55 MiB | 205 ms | 95 ms |
 | jlink without `java.desktop` and `java.security.jgss` | 31 MB | | 47 MiB | 204 ms | 90 ms |
 
-The jars add 7.8 MB. The smaller runtime ran this filesystem round trip, but Avro's reflection and the PostgreSQL
-driver's GSSAPI login were not run on it; use the full module list unless you test the smaller one with your
-providers.
+The jars add 7.8 MB with every provider. `build-runtime` from the same Homebrew JDK 17: 46 MB for `s3`, 49 MB with every provider.
 
 ## Tests
 
@@ -202,6 +236,7 @@ providers.
 | `BridgeMemoryContractTest` | the contract tests through bridge processes running `memory` |
 | `BridgeFilesystemContractTest` | the contract tests of the Avro providers through bridge processes running `filesystem`, each client a process of its own |
 | `ProtocolTest` | the codec against protobuf-java, the field numbers against `rawdata_bridge.proto`, framing, malformed messages, every error code |
+| `RuntimeBuilderTest` | `build-runtime` with the JDK running the tests: a filesystem runtime linked, its jars and no others, the launcher, the properties, the bridge started on it; a runtime for another platform not started; the refusals (an output that exists, no jlink, Java older than 17, no jmods); the command line; the provider sets against Maven's dependencies and jdeps |
 | `RawdataBridgeTest` | the bridge in this JVM over pipes: requests out of order or for closed handles, a malformed call answered while its handle goes on, a broken frame (exit status 1), `Close` waiting for publishes, the end of the input, `Open`'s protocol version and providers, receives cut at 16 MiB with a message held back and dropped by a seek, a batch answered again until acknowledged and cut to the count asked for, a seek answering a waiting receive, the provider's configuration and start failures |
 
 The bridge processes the tests start get the test JVM's JaCoCo agent, so their coverage counts.

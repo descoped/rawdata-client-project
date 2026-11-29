@@ -186,11 +186,12 @@ class PostgresProviderTest {
      */
     private static Connection holdTopicLock(String topic) throws Exception {
         int n = number("public", topic);
+        long oid = count("SELECT 'public.rawdata_" + n + "_message'::regclass::oid::bigint");
         Connection holder = Postgres18.connect();
         holder.setAutoCommit(false);
-        try (PreparedStatement lock = holder.prepareStatement("SELECT pg_advisory_xact_lock(?, ?::text::regclass::oid::bigint::integer)")) {
+        try (PreparedStatement lock = holder.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
             lock.setInt(1, TOPIC_LOCK);
-            lock.setString(2, "public.rawdata_" + n + "_message");
+            lock.setInt(2, (int) oid); // an oid is unsigned 32 bits: its bits, as the provider keys the lock
             lock.execute();
         }
         return holder;

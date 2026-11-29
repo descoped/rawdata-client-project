@@ -106,9 +106,9 @@ this repository.
   reading never creates. The position is stored raw and indexed by `hashtextextended(position, 0)`, computed by
   PostgreSQL in a stored generated column, `COLLATE "C"`; the client never hashes, and `rawdata_probe` stops a start
   if the server's hash changed. A publish holds the topic's advisory lock (`pg_advisory_xact_lock(TOPIC_LOCK, oid)`,
-  the OID of the topic's message table, so topics of different schemas never share it) while it counts itself in
-  the registry (`rawdata_topic.writes`), compares the count before it with the one this client left (a different one
-  is another writer, whatever ids it gave), reads the last id and writes. 3.1's shared tables are moved only with `postgres.migrate-3.1=true` (Ove, 2026-11-28): fenced by renaming
+  the OID of the topic's message table, so topics of different schemas never share it) while it records its
+  client as the topic's writer in the registry (`rawdata_topic.writer`, `RETURNING old.writer`; another client before
+  it is another writer, whatever ids it gave), reads the last id and writes. 3.1's shared tables are moved only with `postgres.migrate-3.1=true` (Ove, 2026-11-28): fenced by renaming
   to `rawdata_v31_*`, kept, one transaction per topic, resumable; without the key a client refuses to start on 3.1
   data not moved.
 - The `filesystem`, `gcs` and `s3` tests each run the TCK (client and store contract) and the provider's own tests,

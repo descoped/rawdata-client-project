@@ -71,9 +71,9 @@ and writes nothing. The providers do it in two ways.
 1. At the topic's first write it creates the topic's tables, in a transaction of its own. Then it takes
    `pg_advisory_xact_lock(TOPIC_LOCK, oid)`, with the OID of the topic's message table, a lock per topic, unique
    in the database, that PostgreSQL releases at commit or rollback.
-2. It counts the publish in the registry (`rawdata_topic.writes`). If this client wrote the topic before and the
-   count before this publish is not the one it left, another process published: the publish throws
-   `RawdataWriterConflictException` and rolls back.
+2. It records this client as the topic's writer in the registry (`rawdata_topic.writer`) and reads the writer
+   before it. If this client wrote the topic before and that writer is another client, another process published:
+   the publish throws `RawdataWriterConflictException` and rolls back.
 3. It reads the topic's last id, and `withIds` gives the new messages ids after it.
 4. It inserts them into the topic's message and content tables and commits.
 

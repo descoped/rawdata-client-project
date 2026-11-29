@@ -8,6 +8,7 @@ import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataProducer;
+import io.descoped.rawdata.api.RawdataWriterConflictException;
 import io.descoped.rawdata.provider.postgres.test.Postgres18;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -27,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -126,6 +128,34 @@ class PostgresPublishTest {
     }
 
     /**
+     * A failed commit does not hide another writer: after this client's commit fails and is rolled back, a publish
+     * by another process is still found at this client's next publish.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aRolledBackCommitDoesNotHideAnotherWriter() throws Exception {
+        LostCommitAnswer[] pool = new LostCommitAnswer[1];
+        PostgresRawdataClientInitializer initializer = new PostgresRawdataClientInitializer(config -> {
+            pool[0] = new LostCommitAnswer(config);
+            return pool[0];
+        });
+        Map<String, String> configuration = Postgres18.configurationInNewSchema();
+        try (RawdataClient client = initializer.initialize(configuration);
+             RawdataProducer producer = client.producer("t");
+             RawdataClient other = RawdataClient.create(configuration)) {
+            producer.publish(message("a"));
+            RawdataMessage b = message("b");
+            pool[0].failNext = true;
+            assertThrows(RawdataException.class, () -> producer.publish(b), "rolled back");
+            other.producer("t").publish(message("x")); // another process
+            RawdataMessage c = message("c");
+            assertThrows(RawdataWriterConflictException.class, () -> producer.publish(c));
+            assertEquals(List.of("a", "x"), positions(other));
+        }
+    }
+
+    /**
      * The lock timeout also bounds a first publish's wait for the topic's creation lock: while another session holds
      * it, the publish fails within the timeout, writing nothing, instead of waiting as long as the holder.
      *
@@ -198,7 +228,7 @@ class PostgresPublishTest {
                         return;
                     }
                 }
-                Thread.onSpinWait();
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10)); // not back to back against the server
             }
         }
         throw new AssertionError("the publish never waited at its insert");

@@ -124,7 +124,7 @@ and check that its tables are `rawdata_1_*`.)
 
 | Table | One row per | Primary key | Also |
 |---|---|---|---|
-| `rawdata_topic` | topic of the schema, with its number `n` and its count of publishes, `writes` | `topic` | `n` unique, generated |
+| `rawdata_topic` | topic of the schema, with its number `n` and the client that published to it last, `writer` | `topic` | `n` unique, generated |
 | `rawdata_probe` | the word `rawdata-probe` and its hash | `word` | guards the position hash, see [the position's hash](#the-positions-hash) |
 | `rawdata_<n>_message` | message: id, position, the position's hash, ordering group, sequence number | `id` | index `rawdata_<n>_position` on `(position_hash, id)` |
 | `rawdata_<n>_content` | named content of a message, with its `ordinal` (the order the keys were added) | `(id, ordinal)` | foreign key to the message table, `ON DELETE CASCADE` |
@@ -133,7 +133,7 @@ and check that its tables are `rawdata_1_*`.)
 The columns, as [`PostgresSchema`][PostgresSchema.java] and [`PostgresTopics`][PostgresTopics.java] create them:
 
 ```sql
-rawdata_topic        (topic varchar(100) COLLATE "C", n integer GENERATED ALWAYS AS IDENTITY, writes bigint DEFAULT 0)
+rawdata_topic        (topic varchar(100) COLLATE "C", n integer GENERATED ALWAYS AS IDENTITY, writer uuid)
 rawdata_probe        (word text COLLATE "C", hash bigint GENERATED ALWAYS AS (hashtextextended(word, 0)) STORED)
 rawdata_<n>_message  (id uuid, position varchar COLLATE "C",
                       position_hash bigint GENERATED ALWAYS AS (hashtextextended(position, 0)) STORED,
@@ -192,17 +192,18 @@ When it throws, nothing of that call was written. This is the main difference fr
 ### The one-writer check
 
 Only one process writes a topic (see [concepts](../concepts.md)). The provider checks it on every publish. Each
-publish counts itself in the registry, `rawdata_topic.writes`, in its transaction, and a client remembers, per topic,
-the count after its last publish. Under the topic lock, a publish adds one to the count and compares the count before
-it:
+client has a random id, and each publish records it in the registry as the topic's writer, `rawdata_topic.writer`, in
+its transaction, under the topic lock: `UPDATE … SET writer = ? … RETURNING old.writer` gives the writer before it
+(PostgreSQL 18's `OLD` in `RETURNING`).
 
 - Before the client's first publish to the topic, there is nothing to compare: the publish appends after whatever
   the topic holds.
-- After that, the count before the publish must be the one this client left. If it is not, another process has
-  published since, whatever ids it gave, even only ids below the topic's greatest. The publish throws
-  `RawdataWriterConflictException` (which names the topic), rolls back and writes nothing, the count included.
+- After that, the writer before the publish must be this client. If it is not, another process has published since,
+  whatever ids it gave, even only ids below the topic's greatest. The publish throws `RawdataWriterConflictException`
+  (which names the topic), rolls back and writes nothing, the writer included.
 
-The check never passes again for that topic in that client, because the remembered count does not change. Producers of
+The check never passes again for that topic in that client, because the registry names another writer until this
+client writes, which it no longer can. Producers of
 one client take turns on a per-topic lock in the client before they take the database lock, so they never look like
 another writer to each other.
 
@@ -253,8 +254,8 @@ sequenceDiagram
     C->>DB: at the topic's first write: create it (own transaction)
     C->>DB: BEGIN (READ COMMITTED)
     C->>DB: SELECT pg_advisory_xact_lock(0x52445044, oid)
-    C->>DB: UPDATE rawdata_topic SET writes = writes + 1 WHERE n = <n> RETURNING writes
-    alt the count before is not the one this client left
+    C->>DB: UPDATE rawdata_topic SET writer = <this client> WHERE n = <n> RETURNING old.writer
+    alt the writer before is another client
         C->>DB: ROLLBACK
         C-->>P: RawdataWriterConflictException
     else in order
@@ -262,7 +263,7 @@ sequenceDiagram
         C->>C: give ids after the last id, check given ids
         C->>DB: INSERT rawdata_<n>_message (batch), INSERT rawdata_<n>_content (batch)
         C->>DB: COMMIT (releases the advisory lock)
-        C->>C: remember the count
+        C->>C: remember that it wrote the topic
         C-->>P: return
     end
 ```
@@ -271,14 +272,14 @@ In words, [`PostgresRawdataProducer.write`][PostgresRawdataProducer.java]:
 
 1. Take the client's in-process lock for the topic. At the topic's first write, create it.
 2. Begin a transaction and take the topic's advisory lock. If another publish holds it, wait.
-3. Count the publish in the registry and run the one-writer check.
+3. Record this client as the topic's writer in the registry and run the one-writer check.
 4. Read the topic's last id (or the beginning of time for an empty topic).
 5. Give each message without an id the next id after the greatest so far (`RawdataIds.next`). A message with an id
    of its own, as the copy tool gives, keeps it, in any order; a message already stored under its id is left out
    (the same message again is a no-op), and a different one fails the call with `RawdataDuplicateIdException`.
 6. Insert one message row per message and one content row per content key, as two JDBC batches. PostgreSQL computes
    each position's hash.
-7. Commit, which releases the advisory lock, and remember the count.
+7. Commit, which releases the advisory lock, and remember that this client wrote the topic.
 
 Any failure in steps 2 to 7 rolls the transaction back: the call is written whole or not at all. The tests publish a
 good message together with a different message under an id already stored, and check that neither the good message
@@ -302,7 +303,7 @@ An id is unique within a topic, as in every provider. When a call gives ids, the
 stored under them, in the same transaction. A message stored with the same position, ordering group, sequence number
 and content (the same keys in the same order, the same bytes) is left out, and the rest of the call is written. A
 different one is refused with `RawdataDuplicateIdException`, and nothing of the call is written. A call of repeated
-messages only still counts as a publish, so the one-writer check is the same for it. A call without given ids skips
+messages only records its writer too, so the one-writer check is the same for it. A call without given ids skips
 the read.
 
 This depends on the read in step 3 seeing every commit made before the lock was granted. Under READ COMMITTED each
@@ -416,10 +417,9 @@ Choosing values:
   old instance of the writer. The failed publish wrote nothing, so it can be retried; under contention, a short
   timeout fails publishes that would only have waited their turn. No timeout cuts a statement that is already running.
 - **A commit in doubt.** When the connection drops as a publish commits, the publish throws, though PostgreSQL may
-  have stored it. The client keeps the publish's count: if the topic's count is that one, the next publish does not
-  take it for another writer, so repeating the publish (a no-op if it was stored) and going on works. The count the
-  failed publish found before it becomes the one the client left, so a second failed commit right after, rolled
-  back, does not fence the writer either.
+  have stored it. Either way the registry still names this client as the topic's writer, so the next publish goes on,
+  and repeating the publish (a no-op if it was stored) works, after any number of failed commits; a publish of
+  another process in between is still found.
 - **`tcp-keep-alive`** lets a connection to a server that vanished fail, instead of waiting for TCP's own timeouts,
   without limiting slow queries.
 - **`ssl-mode`**: `prefer`, pgjdbc's default, encrypts when the server offers it but checks no certificate; use
@@ -558,8 +558,8 @@ still running after a restart. Stop one. The client that got the exception keeps
 client to go on, and it appends after the topic's current end.
 
 A lost acknowledgement is not a conflict: if the connection breaks as PostgreSQL commits a publish, `publish` throws
-`RawdataException`, and the client keeps the publish's count as in doubt (see the settings above), so repeating the
-publish, a no-op if it was stored, goes on. (If that was the client's very first publish to the topic, the next publish
+`RawdataException`, but the topic's writer is still this client (see the settings above), so repeating the publish, a
+no-op if it was stored, goes on. (If that was the client's very first publish to the topic, the next publish
 appends, so check `lastMessage` before you publish the same messages again.)
 
 **Mind the topic lock in your own SQL.** Anything that takes `pg_advisory_xact_lock(0x52445044, oid)` for the OID of a
@@ -567,7 +567,7 @@ topic's message table, or the topic's row of `rawdata_topic` for update, or hold
 every publish to that topic until it lets go. Nothing in the provider does this outside a publish.
 
 **Deleting data by hand.** The API never deletes messages. If you delete rows from a topic's message table with SQL, their
-content rows go with them (`ON DELETE CASCADE`). The one-writer check counts publishes, not ids, so a client that
+content rows go with them (`ON DELETE CASCADE`). The one-writer check compares writers, not ids, so a client that
 writes the topic goes on after the greatest id left; ids it gives can then be below ones consumers have read.
 
 **Logging.** The provider itself logs nothing. HikariCP logs through slf4j (add a backend such as logback) and

@@ -27,10 +27,10 @@
   so repeating the publish and going on works; nor is a second failed commit right after it, rolled back.
   `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the creation lock when a write creates its
   topic. The publish lock is the topic's own in the database: topics with the same number in two schemas no longer share
-  it, so one schema's slow publish never fails another's within its lock timeout. The one-writer check counts publishes
-  in the registry (`rawdata_topic.writes`) instead of comparing the topic's greatest id, so a second writer that gives
-  only ids below the greatest is found too, as in the Avro providers (TCK `aSecondWriterThatGivesALowerIdIsFoundToo`). A
-  writer whose registry another role owns needs `UPDATE` on it too.
+  it, so one schema's slow publish never fails another's within its lock timeout. The one-writer check compares writers
+  instead of ids: each publish records its client in the registry (`rawdata_topic.writer`) and reads the one before it,
+  so a second writer that gives only ids below the greatest is found too, as in the Avro providers (TCK
+  `aSecondWriterThatGivesALowerIdIsFoundToo`). A writer whose registry another role owns needs `UPDATE` on it too.
 - API (concurrency review): `seek` wakes an asynchronous receive that waits at the old position, in the polling base
   class and the memory provider, so it reads at the new one at once instead of at the next poll. TCK: a seek moves a
   waiting asynchronous receive; `receiveWaitsForAMessage` publishes once the receive waits, instead of after a sleep.

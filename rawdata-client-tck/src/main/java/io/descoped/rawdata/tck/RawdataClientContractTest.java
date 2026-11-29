@@ -1320,10 +1320,8 @@ public abstract class RawdataClientContractTest {
             awaitPublished(other, topic);
             RawdataProducer first = client.producer(topic);
             RawdataMessage c = message("c");
-            RawdataWriterConflictException conflict = assertThrows(RawdataWriterConflictException.class, () -> {
-                first.publish(c);
-                awaitPublished(client, topic);
-            });
+            RawdataWriterConflictException conflict = assertThrows(RawdataWriterConflictException.class,
+                    () -> publishAndAwait(first, c));
             assertEquals(topic, conflict.topic());
             try {
                 client.close();
@@ -1333,6 +1331,14 @@ public abstract class RawdataClientContractTest {
                 client = null;
             }
         }
+    }
+
+    /**
+     * Publishes a message and waits until it is published, as {@link #awaitPublished} does.
+     */
+    private void publishAndAwait(RawdataProducer producer, RawdataMessage message) {
+        producer.publish(message);
+        awaitPublished(client, producer.topic());
     }
 
     /**

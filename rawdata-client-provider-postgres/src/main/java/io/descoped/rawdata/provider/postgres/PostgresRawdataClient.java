@@ -44,9 +44,8 @@ final class PostgresRawdataClient implements RawdataClient {
     private final int lockTimeoutMillis; // 0: a publish waits for the topic lock as long as it is held
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Set<Object> open = ConcurrentHashMap.newKeySet(); // producers and consumers
-    private final Map<String, Long> written = new ConcurrentHashMap<>(); // each topic's count of publishes this client left
-    // of each topic, the count after a publish whose commit may have been stored, though this client did not hear
-    private final Map<String, Long> inDoubt = new ConcurrentHashMap<>();
+    private final UUID writer = UUID.randomUUID(); // this client, as the registry names the writer of a topic
+    private final Set<String> wrote = ConcurrentHashMap.newKeySet(); // the topics this client has published to
     private final Map<String, ReentrantLock> publishLocks = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "rawdata-postgres-" + THREADS.incrementAndGet());
@@ -154,27 +153,24 @@ final class PostgresRawdataClient implements RawdataClient {
     }
 
     /**
-     * The topic's count of publishes after this client's last publish to it, or null before its first.
+     * This client as the writer of a topic, which each of its publishes records in the registry.
      */
-    Long written(String topic) {
-        return written.get(topic);
-    }
-
-    void written(String topic, long count) {
-        written.put(topic, count);
-        inDoubt.remove(topic);
+    UUID writer() {
+        return writer;
     }
 
     /**
-     * The topic's count after a publish whose commit failed in a way that may have stored it (the connection dropped
-     * as it committed), or null: if the topic's count is this one, this client wrote it.
+     * Whether a publish of this client to the topic has committed: before that, there is no writer to compare with.
      */
-    Long inDoubt(String topic) {
-        return inDoubt.get(topic);
+    boolean hasWritten(String topic) {
+        return wrote.contains(topic);
     }
 
-    void inDoubt(String topic, long count) {
-        inDoubt.put(topic, count);
+    /**
+     * After a publish of this client to the topic committed.
+     */
+    void wrote(String topic) {
+        wrote.add(topic);
     }
 
     /**

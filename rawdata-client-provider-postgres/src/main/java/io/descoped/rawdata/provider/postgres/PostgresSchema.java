@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
  * tables of its own, named after its number in the registry, never after the topic:
  * <pre>
  * rawdata_topic        (topic)             a topic, its number n, created when the topic is first written, and the
- *                                          number of publishes to it, which shows another writer
+ *                                          client that published to it last, which shows another writer
  * rawdata_probe        (word)              one word and its hash, which guards the position hash (see below)
  * rawdata_&lt;n&gt;_message  (id)                one row per message; id is the UUIDv7, ordered as PostgreSQL orders uuid;
  *                                          the raw position, and its hash, computed by PostgreSQL, indexed for seek
@@ -78,7 +78,7 @@ final class PostgresSchema {
         createRegistry = "CREATE TABLE IF NOT EXISTS " + registry + " ("
                 + "topic varchar(100) COLLATE \"C\" PRIMARY KEY, "
                 + "n integer GENERATED ALWAYS AS IDENTITY UNIQUE, "
-                + "writes bigint NOT NULL DEFAULT 0)";
+                + "writer uuid)";
         createProbe = "CREATE TABLE IF NOT EXISTS " + probe + " ("
                 + "word text COLLATE \"C\" PRIMARY KEY, "
                 + "hash bigint NOT NULL GENERATED ALWAYS AS (hashtextextended(word, 0)) STORED)";

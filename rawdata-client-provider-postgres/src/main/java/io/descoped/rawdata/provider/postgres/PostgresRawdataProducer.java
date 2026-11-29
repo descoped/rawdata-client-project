@@ -20,20 +20,18 @@ import java.util.concurrent.locks.ReentrantLock;
  * Publishes a call's messages in one transaction that holds the topic's advisory lock (keyed by the OID of its
  * message table, unique in the database), after creating the topic's tables at its first publish: it reads the
  * topic's greatest id and gives new ids after it; given ids are stored as they are, in any order. Only one process
- * writes a topic: each publish counts itself in the registry, and if the count before it is not the one this client
- * left (after its first publish to the topic), another process published, and the publish fails with
- * {@link RawdataWriterConflictException}, writing nothing. The count finds a writer whatever ids it gave, and a
- * publish whose messages are all stored already counts too.
+ * writes a topic: each publish records its client in the registry as the topic's writer and reads the writer before
+ * it. After this client's first publish to the topic, a writer before it that is not this client is another process,
+ * whatever ids it gave, and the publish fails with {@link RawdataWriterConflictException}, writing nothing.
  * <p>
  * An id is unique within a topic. Publishing a message again is a no-op: a message whose id is already stored, with
  * the same position, ordering fields and content, is not written twice (a writer that recovers repeats its last
  * publish). A different message under a stored id is refused with
  * {@link io.descoped.rawdata.api.RawdataDuplicateIdException}, and nothing of the call is written.
  * <p>
- * A publish whose commit fails as it is sent (the connection drops) may have been stored all the same: its count is
- * kept as in doubt, and finding it at the next publish is not taken for another writer, which a writer that recovers
- * by repeating the publish relies on. The count it found before it becomes the one this client left, so a second
- * failed commit in a row, rolled back, does not fence the writer either.
+ * A publish whose commit fails as it is sent (the connection drops) may have been stored all the same, or not: the
+ * topic's writer is this client either way, so the next publish goes on, which a writer that recovers by repeating
+ * the publish relies on.
  * <p>
  * A publish that
  * waited for its turn while its producer or client closed writes nothing and throws
@@ -58,51 +56,23 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
         try {
             checkOpen(); // closed while this publish waited for its turn: write nothing
             PostgresTopics.Topic tables = client.topics().create(topic);
-            long[] before = {-1}; // the topic's count before this publish, once the one-writer check passed
-            long[] committing = {-1}; // the topic's count once the work is done and only the commit is left
-            long wrote;
-            try {
-                wrote = client.jdbc().transaction("publish to topic " + topic, connection -> {
-                    lockTopic(connection, tables, client.lockTimeoutMillis());
-                    long count = countWrite(connection, tables);
-                    if (anotherWriter(topic, count - 1)) {
-                        throw new RawdataWriterConflictException(topic); // another process published since; rolled back
-                    }
-                    before[0] = count - 1;
-                    UUID stored = PostgresMessages.lastId(connection, tables);
-                    List<RawdataMessage> messages = withIds(batch, stored == null ? RawdataIds.beginningOfTime() : stored);
-                    // only a given id can be stored already: generated ones follow the topic's greatest id
-                    PostgresMessages.insert(connection, tables, given ? PostgresMessages.notStored(connection, tables, messages) : messages);
-                    committing[0] = count;
-                    return count;
-                });
-            } catch (RuntimeException e) {
-                if (before[0] >= 0) {
-                    // the topic's count was this, and only this client wrote since: if this publish was rolled back,
-                    // it still is (a commit in doubt before it is settled: it was stored)
-                    client.written(topic, before[0]);
+            client.jdbc().transaction("publish to topic " + topic, connection -> {
+                lockTopic(connection, tables, client.lockTimeoutMillis());
+                UUID last = claim(connection, tables);
+                if (client.hasWritten(topic) && !client.writer().equals(last)) {
+                    throw new RawdataWriterConflictException(topic); // another process published since; rolled back
                 }
-                if (committing[0] >= 0) {
-                    client.inDoubt(topic, committing[0]); // the commit failed: it may have been stored all the same
-                }
-                throw e;
-            }
-            client.written(topic, wrote);
+                UUID stored = PostgresMessages.lastId(connection, tables);
+                List<RawdataMessage> messages = withIds(batch, stored == null ? RawdataIds.beginningOfTime() : stored);
+                // only a given id can be stored already: generated ones follow the topic's greatest id
+                PostgresMessages.insert(connection, tables, given ? PostgresMessages.notStored(connection, tables, messages) : messages);
+                return null;
+            });
+            client.wrote(topic);
         } finally {
             lock.unlock();
         }
         client.published(topic);
-    }
-
-    /**
-     * Whether the topic's count of publishes before this one shows another writer: it is neither the count this
-     * client left nor the count of a publish whose commit this client did not hear of. Before this client's first
-     * publish, there is none.
-     */
-    private boolean anotherWriter(String topic, long before) {
-        Long known = client.written(topic);
-        Long inDoubt = client.inDoubt(topic);
-        return known != null && known.longValue() != before && (inDoubt == null || inDoubt.longValue() != before);
     }
 
     private static void lockTopic(Connection connection, PostgresTopics.Topic topic, int timeoutMillis) throws SQLException {
@@ -115,13 +85,15 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
     }
 
     /**
-     * Counts this publish in the registry, in its transaction, and returns the topic's count with it.
+     * Records this client as the topic's writer in the registry, in the publish's transaction, and returns the writer
+     * before it: null if no client of 3.2 or later has published to the topic yet.
      */
-    private static long countWrite(Connection connection, PostgresTopics.Topic topic) throws SQLException {
-        try (PreparedStatement count = connection.prepareStatement(topic.sql().countWrite)) {
-            try (ResultSet rows = count.executeQuery()) {
+    private UUID claim(Connection connection, PostgresTopics.Topic topic) throws SQLException {
+        try (PreparedStatement claim = connection.prepareStatement(topic.sql().claimWriter)) {
+            claim.setObject(1, client.writer());
+            try (ResultSet rows = claim.executeQuery()) {
                 rows.next();
-                return rows.getLong(1);
+                return rows.getObject(1, UUID.class);
             }
         }
     }

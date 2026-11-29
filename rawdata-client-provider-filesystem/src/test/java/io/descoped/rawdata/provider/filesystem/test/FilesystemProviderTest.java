@@ -296,7 +296,11 @@ class FilesystemProviderTest {
             assertThrows(RawdataException.class, failing::close, "closing reports the windows that were not uploaded");
         } finally {
             Files.setPosixFilePermissions(segments, PosixFilePermissions.fromString("rwxr-xr-x"));
-            failing.close();
+            try {
+                failing.close(); // a no-op once closed above
+            } catch (RawdataException e) {
+                // closing after an earlier failure reports the windows not uploaded; the earlier failure is the one to see
+            }
         }
         try (Stream<Path> files = Files.list(folder.resolve("t"))) {
             assertEquals(List.of(), files.map(file -> file.getFileName().toString()).filter(name -> name.endsWith(".tmp")).toList(),

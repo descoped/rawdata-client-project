@@ -525,7 +525,7 @@ Things to keep in mind:
 | `GcsIntegrityTest` | the lost-response check by size and CRC32C, timeouts reported as throttling, a token endpoint's timeout not reported, an interrupted request not retried | a local server, and an HTTP client that always times out |
 | `GcsCredentialsTest` | the JWT, refresh tokens, the metadata server, token lifetimes, one fetch for requests refused together, a fetch that fails or is interrupted, Application Default Credentials in Google's order, refused file types | a local server playing Google's token endpoint and the metadata server |
 | `GcsHttpTest` | requests spread over the HTTP clients in turn | nothing |
-| `GcsLiveContractTest` | the provider contract, unchanged, on the default HTTP version or `-Drawdata.gcs.live.http-version` | a real bucket, only with `-Drawdata.gcs.live=true` |
+| `GcsLiveContractTest` | the provider contract, unchanged but with 5 minutes per test instead of 60 seconds (every request crosses the internet), on the default HTTP version or `-Drawdata.gcs.live.http-version` | a real bucket, only with `-Drawdata.gcs.live=true` |
 | `GcsTransportBenchmarkTest` | upload throughput and range-read latency of an HTTP version and number of connections; reports, asserts nothing | a real bucket, only with `-Drawdata.gcs.bench=true` |
 | `GcsLiveCredentialsTest` | a token fetched again when GCS refuses it (401), for the credentials file of the run (a gcloud user or a service account key); a gcloud user's token fetched again when it expires | Google, only with `-Drawdata.gcs.live=true` |
 

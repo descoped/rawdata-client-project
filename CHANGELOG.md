@@ -2,6 +2,9 @@
 
 ## 3.2.0
 
+- gcs docs: the HTTP versions measured from inside the bucket's region (Cloud Run, us-central1). There `http-2` on one
+  connection uploads fastest (67 MiB/s against 54 for `http-1-1`) with the steadiest reads; from far away it is the
+  slowest. The defaults stay: `http-1-1`, and 8 connections for `http-2`.
 - gcs: opening a segment is one request, not two. It downloads the segment's first 8 KiB, which hold the header, and
   takes the generation and size from that response (`x-goog-generation`, `Content-Range`) instead of reading the
   object's metadata first. A seek costs one request per segment instead of two, `lastMessage` two instead of three.

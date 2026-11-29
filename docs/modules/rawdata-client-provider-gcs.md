@@ -262,14 +262,33 @@ the upload limiter's cap):
 | `http-3` (Java 27) | 1 (its default) | 27 MiB/s |
 | `http-3` (Java 27) | 4 | 28 MiB/s |
 
+Measured again from inside GCP, a Cloud Run job in the bucket's region (us-central1; 2 vCPU; 32 segments of 8 MiB
+at 16 uploads at once; each setting three times, interleaved; the range in brackets):
+
+| `gcs.http.version` | Connections | Upload throughput | Range reads during the uploads, median and 95th percentile |
+|---|---|---|---|
+| `http-1-1` (the default) | 1 client, a connection per upload | 54 MiB/s (51–59) | 38 ms, 231 ms |
+| `http-2` | 1 | 67 MiB/s (63–72) | 41 ms, 73 ms |
+| `http-2` (its default) | 8 | 62 MiB/s (62–63) | 93 ms, 223 ms |
+
+Near the bucket, one HTTP/2 connection carries the most and keeps reads steadiest while uploads run; far from it, the
+same connection carries least. A lost packet costs a connection a round trip to recover from, and a long round trip
+shrinks what one connection carries, so the distance to the bucket decides. The defaults suit any distance: within
+the region `http-1-1` gives up about a fifth of the best throughput, from far away `http-2` on one connection gives up
+more than half.
+
 Requests one after another (a consumer reading, a producer that closes after each publish) take the same time on
-every version, about 155 ms for a small call from the same client, since each is one round trip on a connection kept
-open: the version matters only when requests run at once.
+every version, since each is one round trip on a connection kept open: about 155 ms for a small call from Europe,
+about 26 ms for a metadata read and 72 ms for a small upload within the region. The version matters only when
+requests run at once.
 
 On one HTTP/2 connection, all uploads share one TCP congestion window, and one lost packet stalls every stream;
 more connections take that back. HTTP/3 runs on QUIC, whose streams do not hold each other up, so it needs one.
 
-- **`http-1-1`** is the default: it was the fastest, and it works on every Java runtime and every emulator.
+- **`http-1-1`** is the default: it was the fastest from far away and close behind near the bucket, and it works on
+  every Java runtime and every emulator.
+- **`http-2` with `gcs.http.connections=1`** is the fastest in the bucket's region (an application on GCP in the same
+  region), with the steadiest reads while uploads run.
 - **`http-2`** is for an environment that wants it, for example a proxy that speaks only HTTP/2, or fewer TLS
   connections. Its default is 8 connections. Over a plain `http://` endpoint (an emulator) the JDK asks to upgrade
   (h2c), and a server that does not answers in HTTP/1.1.

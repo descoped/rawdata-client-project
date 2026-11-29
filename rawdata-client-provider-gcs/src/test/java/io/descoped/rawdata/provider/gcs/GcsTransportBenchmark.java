@@ -35,6 +35,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @EnabledIfSystemProperty(named = "rawdata.gcs.bench", matches = "true")
 class GcsTransportBenchmark {
 
+    /** Requests of the sequential phase, of each kind. */
+    private static final int SEQUENTIAL = 30;
+
     @Test
     @SuppressWarnings("java:S2699") // a benchmark: it reports, it asserts nothing
     void uploadsAndRangeReads() throws Exception {
@@ -63,6 +66,24 @@ class GcsTransportBenchmark {
         String readObject = prefix + "read/segments/0000000000000000000.avro";
         long generation = gcs.get(0).generation(bucket, readObject).orElseThrow();
 
+        // one request after another, as a consumer reads and a producer that closes after each publish uploads: the
+        // latency of a request, which throughput under load does not show; requests go to the clients in turn
+        List<Long> sequentialReads = new ArrayList<>();
+        List<Long> sequentialUploads = new ArrayList<>();
+        for (int i = 0; i < SEQUENTIAL; i++) {
+            long start = System.nanoTime();
+            gcs.get(i % clients).info(bucket, readObject);
+            sequentialReads.add(System.nanoTime() - start);
+            GcsAvroStore store = new GcsAvroStore(gcs.get(i % clients), bucket, prefix);
+            start = System.nanoTime();
+            store.create("small", i, content(4 << 10, i));
+            sequentialUploads.add(System.nanoTime() - start);
+        }
+        Collections.sort(sequentialReads);
+        Collections.sort(sequentialUploads);
+        String sequential = String.format(Locale.ROOT, "sequential-info-p50=%.0fms sequential-small-upload-p50=%.0fms",
+                millis(sequentialReads, 0.5), millis(sequentialUploads, 0.5));
+
         ExecutorService pool = Executors.newFixedThreadPool(concurrency + 1);
         AtomicBoolean uploading = new AtomicBoolean(true);
         List<Long> readNanos = Collections.synchronizedList(new ArrayList<>());
@@ -88,7 +109,7 @@ class GcsTransportBenchmark {
             long elapsed = System.nanoTime() - start;
             uploading.set(false);
             reader.get(1, TimeUnit.MINUTES);
-            report(version, negotiated, clients, segments, segmentBytes, concurrency, elapsed, readNanos);
+            report(version, negotiated, clients, segments, segmentBytes, concurrency, elapsed, readNanos, sequential);
         } finally {
             uploading.set(false);
             pool.shutdownNow();
@@ -120,15 +141,15 @@ class GcsTransportBenchmark {
 
     @SuppressWarnings("java:S106") // a benchmark run by hand reports on the console
     private static void report(HttpClient.Version version, String negotiated, int clients, int segments, int segmentBytes,
-                               int concurrency, long elapsedNanos, List<Long> readNanos) {
+                               int concurrency, long elapsedNanos, List<Long> readNanos, String sequential) {
         double seconds = elapsedNanos / 1e9;
         double mib = (double) segments * segmentBytes / (1 << 20);
         List<Long> sorted = new ArrayList<>(readNanos);
         Collections.sort(sorted);
         System.out.printf(Locale.ROOT, "BENCH java=%s version=%s negotiated=%s clients=%d segments=%dx%dMiB concurrency=%d"
-                        + " upload=%.1fs %.1fMiB/s reads=%d read-p50=%.0fms read-p95=%.0fms read-max=%.0fms%n",
+                        + " %s upload=%.1fs %.1fMiB/s reads=%d read-p50=%.0fms read-p95=%.0fms read-max=%.0fms%n",
                 Runtime.version().feature(), version, negotiated, clients, segments, segmentBytes >> 20, concurrency,
-                seconds, mib / seconds, sorted.size(), millis(sorted, 0.5), millis(sorted, 0.95), millis(sorted, 1.0));
+                sequential, seconds, mib / seconds, sorted.size(), millis(sorted, 0.5), millis(sorted, 0.95), millis(sorted, 1.0));
     }
 
     private static double millis(List<Long> sorted, double quantile) {

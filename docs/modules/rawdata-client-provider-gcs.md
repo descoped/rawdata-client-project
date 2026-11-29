@@ -258,6 +258,10 @@ the upload limiter's cap):
 | `http-3` (Java 27) | 1 (its default) | 27 MiB/s |
 | `http-3` (Java 27) | 4 | 28 MiB/s |
 
+Requests one after another (a consumer reading, a producer that closes after each publish) take the same time on
+every version, about 155 ms for a small call from the same client, since each is one round trip on a connection kept
+open: the version matters only when requests run at once.
+
 On one HTTP/2 connection, all uploads share one TCP congestion window, and one lost packet stalls every stream;
 more connections take that back. HTTP/3 runs on QUIC, whose streams do not hold each other up, so it needs one.
 

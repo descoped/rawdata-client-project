@@ -28,6 +28,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * {@link io.descoped.rawdata.api.RawdataDuplicateIdException}, and nothing of the call is written. A message repeated
  * is already at or below the topic's greatest id, so the one-writer check is not changed.
  * <p>
+ * A publish whose commit fails as it is sent (the connection drops) may have been stored all the same: its greatest
+ * id is kept as in doubt, and the topic ending with it is not taken for another writer at the next publish, which a
+ * writer that recovers by repeating the publish relies on.
+ * <p>
  * A publish that
  * waited for its turn while its producer or client closed writes nothing and throws
  * {@link io.descoped.rawdata.api.RawdataClosedException}. After a publish, the client's waiting consumers of the topic
@@ -51,19 +55,28 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
         try {
             checkOpen(); // closed while this publish waited for its turn: write nothing
             PostgresTopics.Topic tables = client.topics().create(topic);
-            UUID wrote = client.jdbc().transaction("publish to topic " + topic, connection -> {
-                lockTopic(connection, tables, client.lockTimeoutMillis());
-                UUID stored = PostgresMessages.lastId(connection, tables);
-                UUID last = stored == null ? RawdataIds.beginningOfTime() : stored;
-                UUID known = client.written(topic);
-                if (known != null && !known.equals(last)) {
-                    throw new RawdataWriterConflictException(topic); // another process published since; rolled back
+            UUID[] committing = new UUID[1]; // the greatest id once the work is done and only the commit is left
+            UUID wrote;
+            try {
+                wrote = client.jdbc().transaction("publish to topic " + topic, connection -> {
+                    lockTopic(connection, tables, client.lockTimeoutMillis());
+                    UUID stored = PostgresMessages.lastId(connection, tables);
+                    UUID last = stored == null ? RawdataIds.beginningOfTime() : stored;
+                    if (anotherWriter(topic, last)) {
+                        throw new RawdataWriterConflictException(topic); // another process published since; rolled back
+                    }
+                    List<RawdataMessage> messages = withIds(batch, last);
+                    // only a given id can be stored already: generated ones follow the topic's greatest id
+                    PostgresMessages.insert(connection, tables, given ? PostgresMessages.notStored(connection, tables, messages) : messages);
+                    committing[0] = greatest(last, messages);
+                    return committing[0];
+                });
+            } catch (RuntimeException e) {
+                if (committing[0] != null) {
+                    client.inDoubt(topic, committing[0]); // the commit failed: it may have been stored all the same
                 }
-                List<RawdataMessage> messages = withIds(batch, last);
-                // only a given id can be stored already: generated ones follow the topic's greatest id
-                PostgresMessages.insert(connection, tables, given ? PostgresMessages.notStored(connection, tables, messages) : messages);
-                return greatest(last, messages);
-            });
+                throw e;
+            }
             client.written(topic, wrote);
         } finally {
             lock.unlock();
@@ -71,13 +84,17 @@ final class PostgresRawdataProducer extends OrderedRawdataProducer {
         client.published(topic);
     }
 
+    /**
+     * Whether the topic's greatest id shows another writer: it is neither the last this client wrote nor the last of
+     * a publish whose commit this client did not hear of. Before this client's first publish, there is none.
+     */
+    private boolean anotherWriter(String topic, UUID last) {
+        UUID known = client.written(topic);
+        return known != null && !known.equals(last) && !last.equals(client.inDoubt(topic));
+    }
+
     private static void lockTopic(Connection connection, PostgresTopics.Topic topic, int timeoutMillis) throws SQLException {
-        if (timeoutMillis > 0) {
-            try (PreparedStatement timeout = connection.prepareStatement("SELECT set_config('lock_timeout', ?, true)")) {
-                timeout.setString(1, timeoutMillis + "ms"); // for this transaction only
-                timeout.execute();
-            }
-        }
+        PostgresSchema.lockTimeout(connection, timeoutMillis);
         try (PreparedStatement lock = connection.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
             lock.setInt(1, PostgresSchema.TOPIC_LOCK);
             lock.setInt(2, topic.n());

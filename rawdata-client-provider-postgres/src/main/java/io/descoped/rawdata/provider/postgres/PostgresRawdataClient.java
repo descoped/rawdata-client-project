@@ -45,6 +45,8 @@ final class PostgresRawdataClient implements RawdataClient {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Set<Object> open = ConcurrentHashMap.newKeySet(); // producers and consumers
     private final Map<String, UUID> written = new ConcurrentHashMap<>(); // the last id this client wrote of each topic
+    // of each topic, the greatest id of a publish whose commit may have been stored, though this client did not hear
+    private final Map<String, UUID> inDoubt = new ConcurrentHashMap<>();
     private final Map<String, ReentrantLock> publishLocks = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "rawdata-postgres-" + THREADS.incrementAndGet());
@@ -59,7 +61,7 @@ final class PostgresRawdataClient implements RawdataClient {
         this.lockTimeoutMillis = lockTimeoutMillis;
         this.dataSource = dataSource;
         this.jdbc = new Jdbc(dataSource, this::isClosed);
-        this.topics = new PostgresTopics(jdbc, schema);
+        this.topics = new PostgresTopics(jdbc, schema, lockTimeoutMillis);
         this.prefetchSize = prefetchSize;
         this.pollIntervalMillis = pollIntervalMillis;
     }
@@ -160,6 +162,19 @@ final class PostgresRawdataClient implements RawdataClient {
 
     void written(String topic, UUID last) {
         written.put(topic, last);
+        inDoubt.remove(topic);
+    }
+
+    /**
+     * The greatest id of a publish to a topic whose commit failed in a way that may have stored it (the connection
+     * dropped as it committed), or null: if the topic's greatest id is this one, this client wrote it.
+     */
+    UUID inDoubt(String topic) {
+        return inDoubt.get(topic);
+    }
+
+    void inDoubt(String topic, UUID last) {
+        inDoubt.put(topic, last);
     }
 
     /**

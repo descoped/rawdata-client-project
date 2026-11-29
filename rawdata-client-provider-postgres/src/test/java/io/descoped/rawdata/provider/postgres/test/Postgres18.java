@@ -13,7 +13,7 @@ import java.util.Map;
  * One PostgreSQL 18 container for all tests of the module, started on first use and removed when the JVM exits.
  * Tests keep apart by using topics of their own.
  */
-final class Postgres18 {
+public final class Postgres18 {
 
     static final String IMAGE = "postgres:18-alpine";
 
@@ -46,7 +46,7 @@ final class Postgres18 {
     /**
      * The configuration of a client in a schema of its own, created here, so a test sees only its own registry.
      */
-    static Map<String, String> configurationInNewSchema() throws SQLException {
+    public static Map<String, String> configurationInNewSchema() throws SQLException {
         String schema = "t_" + java.util.UUID.randomUUID().toString().replace("-", "");
         try (Connection connection = connect(); java.sql.Statement statement = connection.createStatement()) {
             statement.execute("CREATE SCHEMA " + schema);
@@ -56,7 +56,7 @@ final class Postgres18 {
         return configuration;
     }
 
-    static Connection connect() throws SQLException {
+    public static Connection connect() throws SQLException {
         return DriverManager.getConnection(CONTAINER.getJdbcUrl(), CONTAINER.getUsername(), CONTAINER.getPassword());
     }
 }

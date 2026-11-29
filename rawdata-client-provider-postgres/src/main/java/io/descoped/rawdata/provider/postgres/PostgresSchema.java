@@ -182,6 +182,21 @@ final class PostgresSchema {
     /**
      * Takes the schema's advisory lock with a key, for the rest of the transaction.
      */
+    /**
+     * Sets how long this transaction waits for a lock before it fails ({@code lock_timeout}, for this transaction
+     * only), if a limit is configured.
+     *
+     * @param timeoutMillis the limit, or 0 for none
+     */
+    static void lockTimeout(Connection connection, int timeoutMillis) throws SQLException {
+        if (timeoutMillis > 0) {
+            try (PreparedStatement timeout = connection.prepareStatement("SELECT set_config('lock_timeout', ?, true)")) {
+                timeout.setString(1, timeoutMillis + "ms");
+                timeout.execute();
+            }
+        }
+    }
+
     static void lock(Connection connection, int key) throws SQLException {
         try (PreparedStatement lock = connection.prepareStatement("SELECT pg_advisory_xact_lock(?, ?)")) {
             lock.setInt(1, SCHEMA_LOCK);

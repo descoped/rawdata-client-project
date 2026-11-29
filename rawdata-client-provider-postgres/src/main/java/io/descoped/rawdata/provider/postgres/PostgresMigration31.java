@@ -75,7 +75,7 @@ final class PostgresMigration31 {
     PostgresMigration31(Jdbc jdbc, PostgresSchema schema) {
         this.jdbc = jdbc;
         this.schema = schema;
-        this.topics = new PostgresTopics(jdbc, schema);
+        this.topics = new PostgresTopics(jdbc, schema, 0); // the migration at start waits for the locks it needs
         this.fenceLockKey = schema.name() + "/rawdata_v31"; // a topic name has no '/', so no topic shares the key
         String progress = schema.table(PROGRESS);
         String oldMetadata = schema.table(METADATA);

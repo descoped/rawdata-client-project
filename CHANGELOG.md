@@ -5,7 +5,7 @@
 - s3: no AWS SDK. The provider talks to S3's REST API on the JDK's own HTTP clients, with SigV4 signing, AWS's
   credential sources and the region chain done in the module; it now depends on the Avro engine and Jackson only,
   38 jars (about 12 MB) fewer: 9 instead of 47. HTTP/1.1, the default and all AWS S3 speaks, runs on `HttpURLConnection`: measured from
-  inside eu-north-1 with 8 MiB segments, it uploads as fast as the SDK did (98% at 16 at once, 110% at 32). New keys:
+  inside eu-north-1 with 8 MiB segments, it uploads as fast as the SDK did (101% at 16 at once, 113% at 32, with range reads during the uploads 3 to 6 times faster at p95). New keys:
   `s3.http.version` (`http-1-1`, `http-2`, `http-3`; HTTP/2 on the JDK's `HttpClient` from 17.0.17, HTTP/3 from Java
   26) and `s3.http.connections` (default 8 for `http-2`, 1 for `http-3`). The default credentials chain keeps the
   SDK's order (system properties, environment, web identity, profile, container, instance), with roles,

@@ -176,7 +176,7 @@ The provider sends its requests with the JDK alone, as `s3.http.version` chooses
 - `http-1-1` (the default, and all AWS S3 speaks): the JDK's `HttpURLConnection`. It opens a connection per request
   running at once and keeps idle ones in the JVM's keep-alive cache (`http.keepAlive`, `http.maxConnections`, the
   application's to set). Measured from inside eu-north-1 with 8 MiB segments, it uploads as fast as the AWS SDK did
-  (98% at 16 at once, 110% at 32); the JDK's `HttpClient` on HTTP/1.1 does not.
+  (101% at 16 at once, 113% at 32); the JDK's `HttpClient` on HTTP/1.1 does not.
 - `http-2` and `http-3`: the JDK's `HttpClient`, `s3.http.connections` of them used in turn, each with one connection
   per host (default 8 for HTTP/2, 1 for HTTP/3; 1 to 64). A body is given to them in 1 MiB slices of the engine's
   array, not copied. HTTP/2 is refused on Java 17 before 17.0.17 (JDK-8286171), HTTP/3 before Java 26. AWS S3
@@ -213,9 +213,15 @@ while uploads succeed. Measured with `S3TransportBenchmarkTest` against a bucket
 | 16 (the default) | 59 MiB/s (57–60) | 43 ms | 522 MiB/s (480–573) | 302 ms |
 | 32 | 71 MiB/s or more (69–72) | 45–113 ms | 789 MiB/s (691–920) | 631 ms |
 
-These figures were taken through the AWS SDK, before the provider dropped it. In a later run within the region, also
-8 MiB segments, the provider's own `HttpURLConnection` transport uploaded 547 MiB/s at 16 at once and 845 MiB/s at
-32, against the SDK's 559 and 765 MiB/s in the same run.
+These figures were taken through the AWS SDK, before the provider dropped it. In a later run within the region (8 MiB
+segments, three interleaved rounds), the provider's own transport uploaded 517 MiB/s at 16 at once and 810 MiB/s at
+32, against the SDK's 514 and 714 MiB/s, and its range reads during the uploads had a p95 of 52 and 75 ms, against
+the SDK's 202 and 434 ms. Over `http-2` (which AWS S3 answers in HTTP/1.1) it uploaded 425 MiB/s at 16.
+
+The JVM keeps 5 idle connections per host (`http.maxConnections`), the SDK's pool 50. In the same region, raising
+`http.maxConnections` to 32 or 50 changed nothing beyond the runs' own spread at 16 or 32 at once (552 and 558 MiB/s
+at 16, 858 and 740 at 32), so the provider leaves it, a setting of the whole JVM, to the application. So is the JVM's
+DNS cache (`networkaddress.cache.ttl`, 30 s by default), for which AWS advises a short time with S3.
 
 S3 throttled none of these uploads. Throughput grows with every step, within the region about half again from 16 to
 32, but a client's own reads wait longer while its uploads run, and each upload holds its window on the heap, so 32

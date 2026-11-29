@@ -439,22 +439,43 @@ public final class RawdataBridge {
         reading.answered = 0;
         long max = Math.max(1, fields.number(Protocol.RECEIVE_MAX_MESSAGES));
         long timeout = Math.min(Integer.MAX_VALUE, Math.max(0, fields.number(Protocol.RECEIVE_TIMEOUT_MILLIS)));
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+        awaitFirst(reading, seeks, timeout);
+        if (reading.seeks.get() != seeks) {
+            return batch(List.of(), 0); // overtaken by a seek, which drops what was read
+        }
+        List<RawdataMessage> taken = take(reading, max);
+        if (taken.isEmpty()) {
+            return batch(List.of(), 0); // none came in time
+        }
+        reading.answered = taken.size();
+        reading.batch++;
+        return batch(taken, reading.batch);
+    }
+
+    /**
+     * Waits until a message is pending, the time is up, or a seek sent after the receive is seen, in slices so that
+     * the seek is seen within one.
+     */
+    private static void awaitFirst(Reading reading, long seeks, long timeoutMillis) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         for (boolean first = true; reading.pending.isEmpty() && reading.seeks.get() == seeks; first = false) {
             long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
             if (!first && remaining <= 0) {
-                break;
+                return;
             }
-            // in slices, so that a seek sent meanwhile is seen within one
             RawdataMessage message = reading.consumer.receive((int) Math.min(Math.max(0, remaining), WAIT_SLICE_MILLIS),
                     TimeUnit.MILLISECONDS);
             if (message != null) {
                 reading.pending.addLast(message);
             }
         }
-        if (reading.seeks.get() != seeks) {
-            return batch(List.of(), 0); // overtaken by a seek, which drops what was read
-        }
+    }
+
+    /**
+     * The pending messages, then those already there, up to the count and {@link #MAX_RECEIVE_BYTES}; one past the
+     * limit stays pending for the next receive.
+     */
+    private static List<RawdataMessage> take(Reading reading, long max) throws InterruptedException {
         List<RawdataMessage> taken = new ArrayList<>();
         long bytes = 0;
         Iterator<RawdataMessage> read = reading.pending.iterator();
@@ -462,17 +483,12 @@ public final class RawdataBridge {
         for (int i = 0; taken.size() < max; i++) {
             RawdataMessage message = i < known ? read.next() : readMore(reading);
             if (message == null || !taken.isEmpty() && bytes + size(message) > MAX_RECEIVE_BYTES) {
-                break; // none more yet; or one past the limit, which stays pending for the next receive
+                break;
             }
             taken.add(message);
             bytes += size(message);
         }
-        if (taken.isEmpty()) {
-            return batch(List.of(), 0); // none came in time
-        }
-        reading.answered = taken.size();
-        reading.batch++;
-        return batch(taken, reading.batch);
+        return taken;
     }
 
     /**

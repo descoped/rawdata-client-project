@@ -38,6 +38,7 @@ final class GcsClient {
     static final String DEFAULT_ENDPOINT = "https://storage.googleapis.com";
 
     private static final String AUTHORIZATION = "Authorization";
+    private static final String DOWNLOADING = "Downloading ";
     private static final int OK = 200;
     private static final int NO_CONTENT = 204;
     private static final int PARTIAL_CONTENT = 206;
@@ -143,7 +144,7 @@ final class GcsClient {
         if (response.statusCode() == NOT_FOUND) {
             return Optional.empty();
         }
-        expect(response, "Downloading " + object);
+        expect(response, DOWNLOADING + object);
         return Optional.of(response.body());
     }
 
@@ -158,13 +159,31 @@ final class GcsClient {
     }
 
     /**
-     * The first bytes of an object, with the generation and the size the response named.
-     *
-     * @param generation the generation the bytes are of
-     * @param size       the object's size in bytes
-     * @param start      its first bytes: as many as were asked for, or all of a smaller object
+     * The first bytes of an object (as many as were asked for, or all of a smaller object), with the generation they
+     * are of and the object's size, as the response named them. Not a record: its bytes are not compared by value.
      */
-    record ObjectStart(long generation, long size, byte[] start) {
+    static final class ObjectStart {
+        private final long generation;
+        private final long size;
+        private final byte[] start;
+
+        ObjectStart(long generation, long size, byte[] start) {
+            this.generation = generation;
+            this.size = size;
+            this.start = start;
+        }
+
+        long generation() {
+            return generation;
+        }
+
+        long size() {
+            return size;
+        }
+
+        byte[] start() {
+            return start;
+        }
     }
 
     /**
@@ -221,7 +240,7 @@ final class GcsClient {
             return info(bucket, object).map(info -> new ObjectStart(info.generation(), info.size(), new byte[0]));
         }
         if (status != PARTIAL_CONTENT && status != OK) {
-            expect(response, "Downloading " + range + " of " + object);
+            expect(response, DOWNLOADING + range + " of " + object);
         }
         byte[] body = response.body();
         long generation = header(response, "x-goog-generation", object);
@@ -272,7 +291,7 @@ final class GcsClient {
             throw new IOException("Generation " + generation + " of " + object + " is gone: it was replaced or deleted");
         }
         if (response.statusCode() != PARTIAL_CONTENT) {
-            expect(response, "Downloading " + range + " of " + object);
+            expect(response, DOWNLOADING + range + " of " + object);
         }
         byte[] body = response.body();
         if (response.statusCode() == OK && (offset > 0 || body.length > length)) {

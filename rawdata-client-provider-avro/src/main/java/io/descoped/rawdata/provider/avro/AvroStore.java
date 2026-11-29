@@ -34,7 +34,8 @@ public interface AvroStore extends AutoCloseable {
 
     /**
      * Opens a segment for reading in ranges. The segment is pinned to the object found now: its reads return that
-     * object's bytes, or fail, never another object's. It holds no open resources, so it needs no closing.
+     * object's bytes, or fail, never another object's. It holds no open resources, so it needs no closing;
+     * it may keep a few KiB of the segment's start on the heap, so a reader holds only the segments it reads.
      *
      * @param topic   the topic
      * @param segment the segment number

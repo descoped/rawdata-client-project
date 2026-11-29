@@ -145,7 +145,7 @@ class GcsClientTest {
      * A start GCS does not describe, or sends wrong, fails instead of being guessed at.
      */
     @Test
-    void aStartThatIsNotDescribedFails() throws Exception {
+    void aStartThatIsNotDescribedFails() {
         try (LocalHttp gcs = new LocalHttp(request -> switch (request.path().substring(request.path().lastIndexOf('/') + 1)) {
             case "nogeneration" -> new LocalHttp.Response(206, "abcd", Map.of("Content-Range", "bytes 0-3/100"));
             case "badgeneration" -> new LocalHttp.Response(206, "abcd", Map.of("x-goog-generation", "x", "Content-Range", "bytes 0-3/100"));

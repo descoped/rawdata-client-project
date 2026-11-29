@@ -35,7 +35,9 @@ final class GcsAvroStore implements AvroStore {
 
     /**
      * How much of a segment {@link #open} reads: its header, which is a few hundred bytes of schema and the
-     * summary, with room to spare. A reader reads at least this much first, so nothing read is wasted.
+     * summary, with room to spare. The same as the engine's first header range ({@code AvroSegmentReader.HEADER_RANGE},
+     * not visible here), so a seek's header read is the open itself; change both together. A read that starts within
+     * it takes those bytes and downloads only the rest, so nothing is downloaded twice.
      */
     static final int START = 8 * 1024;
 
@@ -126,7 +128,16 @@ final class GcsAvroStore implements AvroStore {
                 if (offset + available <= start.length) {
                     return Arrays.copyOfRange(start, (int) offset, (int) offset + available);
                 }
-                return client.downloadRange(bucket, name, opened.generation(), offset, available);
+                if (offset >= start.length) {
+                    return client.downloadRange(bucket, name, opened.generation(), offset, available);
+                }
+                // the start that open read, then the rest from the same generation
+                int kept = start.length - (int) offset;
+                byte[] rest = client.downloadRange(bucket, name, opened.generation(), start.length,
+                        available - kept);
+                byte[] range = Arrays.copyOfRange(start, (int) offset, (int) offset + available);
+                System.arraycopy(rest, 0, range, kept, rest.length);
+                return range;
             }
         });
     }

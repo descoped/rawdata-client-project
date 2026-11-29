@@ -162,11 +162,12 @@ This is why every request can be retried safely: a retried upload never overwrit
 
 When a consumer opens a segment, the store downloads its first 8 KiB, which hold the header, and learns the object's
 generation and size from that response (`x-goog-generation`, and the total in `Content-Range`). It reads every later
-range from that generation (`generation=<n>` on each download), and a read within the first 8 KiB costs no request.
-A segment is large (up to `avro-file.max.bytes`), so it is read in ranges: a seek reads only its header, which is the
-open itself, one request; `lastMessage` adds its last block. Pinning makes sure all those ranges come from the same
-object. The engine never replaces a segment, but if one is replaced by hand, reads beyond the first 8 KiB fail with an
-`IOException` ("Generation … is gone") instead of mixing the bytes of two objects.
+range from that generation (`generation=<n>` on each download). A read within the first 8 KiB costs no request, and one
+that starts in them downloads only the rest. A segment is large (up to `avro-file.max.bytes`), so it is read in ranges:
+a seek reads only its header, which is the open itself, one request; `lastMessage` adds its last block. Pinning makes
+sure all those ranges come from the same object. The engine never replaces a segment, but if one is replaced by hand,
+reads beyond the first 8 KiB fail with an `IOException` ("Generation … is gone") instead of mixing the bytes of two
+objects.
 
 ### The CRC32C upload hash
 

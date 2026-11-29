@@ -40,6 +40,8 @@ class GcsStoreContractTest extends AvroStoreContractTest {
         assertTrue(store.create(topic, 0, content));
         AvroStore.Segment opened = store.open(topic, 0).orElseThrow();
         assertEquals(content.length, opened.size());
+        assertArrayEquals(Arrays.copyOfRange(content, GcsAvroStore.START - 2, GcsAvroStore.START + 3),
+                opened.read(GcsAvroStore.START - 2, 5), "across the start: its kept bytes, then the rest");
         String name = "store/" + topic + "/segments/0000000000000000000.avro";
         long generation = client.generation(FakeGcs.BUCKET, name).orElseThrow();
         byte[] other = new byte[content.length];

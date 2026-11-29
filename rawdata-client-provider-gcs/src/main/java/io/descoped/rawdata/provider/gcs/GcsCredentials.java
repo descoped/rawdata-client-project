@@ -55,6 +55,9 @@ abstract class GcsCredentials {
     /** Google's STS, where a workforce identity federation user's refresh token is exchanged. */
     static final String GOOGLE_STS_URI = "https://sts.googleapis.com/v1/oauthtoken";
     private static final String IMPERSONATED = "impersonated_service_account";
+    private static final String CLIENT_ID = "client_id";
+    private static final String CLIENT_SECRET = "client_secret";
+    private static final String GRANT_TYPE = "grant_type";
     static final String METADATA_HOST = "metadata.google.internal";
 
     private static final String REFRESH_TOKEN = "refresh_token";
@@ -144,13 +147,30 @@ abstract class GcsCredentials {
 
         private static final long serialVersionUID = 1L;
 
+        private final int status;
+
         RefusedException(String message) {
+            this(message, -1);
+        }
+
+        RefusedException(String message, int status) {
             super(message);
+            this.status = status;
+        }
+
+        /**
+         * The HTTP status the endpoint refused with.
+         *
+         * @return the status, or -1 if the refusal was not an endpoint's answer
+         */
+        int status() {
+            return status;
         }
     }
 
     /**
-     * Reads a credentials file: a service account key or a gcloud user's application default credentials.
+     * Reads a credentials file: a service account key, or one gcloud writes: a user's application default credentials,
+     * a workforce identity federation user's, or an impersonated service account's.
      *
      * @param file the JSON file
      * @param http the client for the token endpoint
@@ -189,10 +209,10 @@ abstract class GcsCredentials {
                 return new ServiceAccount(text(json, "client_email", file), privateKey(text(json, "private_key", file), file),
                         json.path("private_key_id").asText(null), tokenUri(json, file), http, clock);
             case "authorized_user":
-                return new AuthorizedUser(text(json, "client_id", file), text(json, "client_secret", file),
+                return new AuthorizedUser(text(json, CLIENT_ID, file), text(json, CLIENT_SECRET, file),
                         text(json, REFRESH_TOKEN, file), tokenUri(json, file), http, clock);
             case "external_account_authorized_user":
-                return new WorkforceUser(json.path("client_id").asText(""), json.path("client_secret").asText(""),
+                return new WorkforceUser(json.path(CLIENT_ID).asText(""), json.path(CLIENT_SECRET).asText(""),
                         text(json, REFRESH_TOKEN, file),
                         secureUri(json.path("token_url").asText(GOOGLE_STS_URI), "token_url", file), http, clock);
             default:
@@ -324,8 +344,7 @@ abstract class GcsCredentials {
         }
 
         /**
-         * Builds the request for a new token, whose response is Google's JSON with {@code access_token} and
-         * {@code expires_in}.
+         * Builds the request for a new token; {@link #issue()} reads its answer (by default Google's OAuth JSON).
          */
         abstract HttpRequest tokenRequest() throws IOException;
 
@@ -342,7 +361,13 @@ abstract class GcsCredentials {
          * Asks for a new token: by default {@link #tokenRequest()}, answered with Google's OAuth JSON.
          */
         Issued issue() throws IOException {
-            JsonNode response = call(tokenRequest());
+            return oauth(call(tokenRequest()));
+        }
+
+        /**
+         * A token from Google's OAuth JSON: {@code access_token} and {@code expires_in}.
+         */
+        final Issued oauth(JsonNode response) throws TokenException {
             String fetched = response.path("access_token").asText("");
             if (fetched.isEmpty()) {
                 throw new TokenException("The token response of " + this + " has no access_token");
@@ -501,7 +526,7 @@ abstract class GcsCredentials {
                     // the body of an OAuth error names the problem (invalid_grant, …) and holds no secret
                     String message = TOKEN_FAILED + this + " failed: HTTP " + status + " "
                             + new String(response.body(), StandardCharsets.UTF_8);
-                    throw GcsClient.retryable(status) ? new TokenException(message) : new RefusedException(message);
+                    throw GcsClient.retryable(status) ? new TokenException(message) : new RefusedException(message, status);
                 }
                 return JSON.readTree(response.body());
             } catch (InterruptedException e) {
@@ -557,7 +582,7 @@ abstract class GcsCredentials {
             claims.put("exp", now + 3600);
             String unsigned = base64Url(JSON.writeValueAsBytes(header)) + "." + base64Url(JSON.writeValueAsBytes(claims));
             Map<String, String> fields = new LinkedHashMap<>();
-            fields.put("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer");
+            fields.put(GRANT_TYPE, "urn:ietf:params:oauth:grant-type:jwt-bearer");
             fields.put("assertion", unsigned + "." + base64Url(sign(unsigned)));
             return form(tokenUri, fields);
         }
@@ -604,9 +629,9 @@ abstract class GcsCredentials {
         @Override
         HttpRequest tokenRequest() {
             Map<String, String> fields = new LinkedHashMap<>();
-            fields.put("grant_type", REFRESH_TOKEN);
-            fields.put("client_id", clientId);
-            fields.put("client_secret", clientSecret);
+            fields.put(GRANT_TYPE, REFRESH_TOKEN);
+            fields.put(CLIENT_ID, clientId);
+            fields.put(CLIENT_SECRET, clientSecret);
             fields.put(REFRESH_TOKEN, refreshToken);
             return form(tokenUri, fields);
         }
@@ -641,13 +666,13 @@ abstract class GcsCredentials {
         @Override
         HttpRequest tokenRequest() {
             Map<String, String> fields = new LinkedHashMap<>();
-            fields.put("grant_type", REFRESH_TOKEN);
+            fields.put(GRANT_TYPE, REFRESH_TOKEN);
             synchronized (this) {
                 fields.put(REFRESH_TOKEN, refreshToken);
             }
             HttpRequest form = form(tokenUrl, fields);
-            if (clientId.isEmpty()) {
-                return form;
+            if (clientId.isEmpty() || clientSecret.isEmpty()) {
+                return form; // HTTP Basic only with both, as Google's libraries send it
             }
             String basic = Base64.getEncoder().encodeToString((clientId + ":" + clientSecret).getBytes(StandardCharsets.UTF_8));
             return HttpRequest.newBuilder(form, (name, value) -> true).header("Authorization", "Basic " + basic).build();
@@ -656,17 +681,14 @@ abstract class GcsCredentials {
         @Override
         Issued issue() throws IOException {
             JsonNode response = call(tokenRequest());
-            String fetched = response.path("access_token").asText("");
-            if (fetched.isEmpty()) {
-                throw new TokenException("The token response of " + this + " has no access_token");
-            }
+            Issued issued = oauth(response);
             String rotated = response.path(REFRESH_TOKEN).asText("");
             if (!rotated.isEmpty()) {
                 synchronized (this) {
                     refreshToken = rotated;
                 }
             }
-            return new Issued(fetched, Duration.ofSeconds(Math.max(0, response.path("expires_in").asLong(0))));
+            return issued;
         }
 
         @Override
@@ -697,13 +719,16 @@ abstract class GcsCredentials {
 
         @Override
         HttpRequest tokenRequest() throws IOException {
+            return request(source.authorization().orElseThrow(() -> new RefusedException(
+                    "Impersonating a service account needs source credentials that give a token")));
+        }
+
+        private HttpRequest request(String authorization) throws IOException {
             ObjectNode body = JSON.createObjectNode();
             body.putArray("scope").add(SCOPE);
             ArrayNode chain = body.putArray("delegates");
             delegates.forEach(chain::add);
             body.put("lifetime", LIFETIME.toSeconds() + "s");
-            String authorization = source.authorization().orElseThrow(() -> new RefusedException(
-                    "Impersonating a service account needs source credentials that give a token"));
             return HttpRequest.newBuilder(URI.create(url)).timeout(TIMEOUT)
                     .header("Content-Type", "application/json").header("Authorization", authorization)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body))).build();
@@ -712,14 +737,27 @@ abstract class GcsCredentials {
         @Override
         Issued issue() throws IOException {
             Instant asked = clock().instant();
-            JsonNode response = call(tokenRequest());
+            String authorization = source.authorization().orElseThrow(() -> new RefusedException(
+                    "Impersonating a service account needs source credentials that give a token"));
+            JsonNode response;
+            try {
+                response = call(request(authorization));
+            } catch (RefusedException e) {
+                if (e.status() != 401) {
+                    throw e;
+                }
+                // IAM refused the source's token (revoked, or the clock is off): once more with a new one
+                source.invalidate(authorization);
+                response = call(request(source.authorization().orElseThrow(() -> e)));
+            }
             String fetched = response.path("accessToken").asText("");
             String expires = response.path("expireTime").asText("");
             if (fetched.isEmpty() || expires.isEmpty()) {
                 throw new TokenException("The generateAccessToken response of " + this + " has no accessToken or expireTime");
             }
             try {
-                return new Issued(fetched, Duration.between(asked, Instant.parse(expires)));
+                Duration lifetime = Duration.between(asked, Instant.parse(expires));
+                return new Issued(fetched, lifetime.isNegative() ? Duration.ZERO : lifetime);
             } catch (DateTimeParseException e) {
                 throw new TokenException("The generateAccessToken response of " + this + " has an expireTime that is"
                         + " not RFC 3339: " + expires, e);

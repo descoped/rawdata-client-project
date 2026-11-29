@@ -95,8 +95,7 @@ class GcsFederatedCredentialsTest {
                 ? LocalHttp.Response.json(200, "{\"access_token\":\"public\",\"expires_in\":3600}")
                 : LocalHttp.Response.json(400, "{}"))) {
             ObjectNode file = workforceUser(sts.root() + "/v1/oauthtoken");
-            file.remove("client_id");
-            file.remove("client_secret");
+            file.remove("client_secret"); // a client id without its secret: no HTTP Basic, as Google's libraries
             assertEquals(Optional.of("Bearer public"), GcsCredentials.fromFile(write("public.json", file), HTTP, clock).authorization());
         }
         try (LocalHttp sts = new LocalHttp(request -> LocalHttp.Response.json(400, "{\"error\":\"invalid_grant\"}"))) {
@@ -183,6 +182,32 @@ class GcsFederatedCredentialsTest {
         Path clear = write("clear.json", impersonating("http://iam.example.com", user));
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> GcsCredentials.fromFile(clear, HTTP));
         assertTrue(refused.getMessage().contains("service_account_impersonation_url"), refused.getMessage());
+    }
+
+    /**
+     * When IAM refuses the source's token (401: revoked, or the clock is off), the source is asked for a new token and
+     * the impersonation tried once more, instead of failing with the refused token until it expires.
+     */
+    @Test
+    void aRefusedSourceTokenIsReplacedOnce() throws IOException {
+        AtomicInteger userTokens = new AtomicInteger();
+        try (LocalHttp google = new LocalHttp(request -> {
+            if (request.path().equals("/token")) {
+                return LocalHttp.Response.json(200, "{\"access_token\":\"user-" + userTokens.incrementAndGet()
+                        + "\",\"expires_in\":3600}");
+            }
+            return "Bearer user-1".equals(request.header("Authorization"))
+                    ? LocalHttp.Response.json(401, "{\"error\":{\"code\":401}}")
+                    : LocalHttp.Response.json(200, "{\"accessToken\":\"sa\",\"expireTime\":\"2026-11-18T11:00:00Z\"}");
+        })) {
+            ObjectNode user = JSON.createObjectNode().put("type", "authorized_user").put("client_id", "c")
+                    .put("client_secret", "s").put("refresh_token", "r").put("token_uri", google.root() + "/token");
+            GcsCredentials credentials = GcsCredentials.fromFile(write("imp.json", impersonating(google.root(), user)), HTTP, clock);
+            assertEquals(Optional.of("Bearer sa"), credentials.authorization());
+            assertEquals(2, userTokens.get(), "the refused user token was replaced");
+            // an expireTime already past gives no negative lifetime: the next call fetches again, it does not fail
+            assertEquals(Optional.of("Bearer sa"), credentials.authorization());
+        }
     }
 
     /**

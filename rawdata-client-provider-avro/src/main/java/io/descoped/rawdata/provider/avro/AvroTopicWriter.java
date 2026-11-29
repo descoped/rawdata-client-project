@@ -650,8 +650,7 @@ final class AvroTopicWriter {
             // the store's retries are spent: the window is uploaded again later
             int failures;
             synchronized (this) {
-                failures = ++failedInARow;
-                notifyAll(); // a flush or close waiting for the uploads sees the failures
+                failures = failedInARow + 1;
             }
             boolean heldBack = failures > settings.breakerFailures();
             if (heldBack) {
@@ -661,6 +660,10 @@ final class AvroTopicWriter {
                 breaker.abandoned();
             } else {
                 breaker.failed(e);
+            }
+            synchronized (this) {
+                failedInARow = failures; // only this drain changes it, one upload at a time
+                notifyAll(); // a flush or close waiting for the uploads sees the failures, and the breaker as they left it
             }
             LOG.log(System.Logger.Level.WARNING, "Uploading segment " + next.segment() + OF_TOPIC + topic + FAILED
                     + " (" + failures + " in a row); it stays in " + folder + " and is tried again: " + e);

@@ -28,6 +28,21 @@
                         <arg>-Werror</arg>
                     </compilerArgs>
                 </configuration>
+                <!-- The native client's tests play S3 with the JDK's HTTP server; the tests are compiled into the
+                     module, which reads it only for them. -->
+                <executions>
+                    <execution>
+                        <id>default-testCompile</id>
+                        <configuration>
+                            <compilerArgs combine.children="append">
+                                <arg>--add-modules</arg>
+                                <arg>jdk.httpserver</arg>
+                                <arg>--add-reads</arg>
+                                <arg>io.descoped.rawdata.provider.s3=jdk.httpserver</arg>
+                            </compilerArgs>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <!-- The tests run S3Mock in Docker through Testcontainers, whose dependencies are automatic modules with
                  split packages, so they run on the class path. The module path is covered by the JPMS smoke test.
@@ -187,6 +202,12 @@
                 </exclusion>
             </exclusions>
         </dependency>
+        <!-- The native client reads the JSON of the credentials endpoints, as gcs does. -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
+        </dependency>
         <!-- The SDK logs through slf4j; the version every module uses. -->
         <dependency>
             <groupId>org.slf4j</groupId>
@@ -237,7 +258,7 @@
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-surefire-plugin</artifactId>
                         <configuration>
-                            <argLine>@{argLine} --add-reads io.descoped.rawdata.provider.s3=ALL-UNNAMED,org.junit.jupiter.api --add-opens io.descoped.rawdata.provider.s3/io.descoped.rawdata.provider.s3=ALL-UNNAMED,org.junit.platform.commons --add-opens io.descoped.rawdata.provider.s3/io.descoped.rawdata.provider.s3.test=ALL-UNNAMED,org.junit.platform.commons --add-exports org.junit.platform.commons/org.junit.platform.commons.util=ALL-UNNAMED --add-exports org.junit.platform.commons/org.junit.platform.commons.logging=ALL-UNNAMED</argLine>
+                            <argLine>@{argLine} --add-modules jdk.httpserver --add-reads io.descoped.rawdata.provider.s3=ALL-UNNAMED,org.junit.jupiter.api,jdk.httpserver --add-opens io.descoped.rawdata.provider.s3/io.descoped.rawdata.provider.s3=ALL-UNNAMED,org.junit.platform.commons --add-opens io.descoped.rawdata.provider.s3/io.descoped.rawdata.provider.s3.test=ALL-UNNAMED,org.junit.platform.commons --add-exports org.junit.platform.commons/org.junit.platform.commons.util=ALL-UNNAMED --add-exports org.junit.platform.commons/org.junit.platform.commons.logging=ALL-UNNAMED</argLine>
                         </configuration>
                     </plugin>
                 </plugins>

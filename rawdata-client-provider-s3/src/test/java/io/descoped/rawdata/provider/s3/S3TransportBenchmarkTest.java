@@ -1,8 +1,12 @@
 package io.descoped.rawdata.provider.s3;
 
 import io.descoped.rawdata.provider.avro.AvroStore;
+import io.descoped.rawdata.api.spi.RawdataLimits;
+import io.descoped.rawdata.provider.avro.AvroUploadWindow;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import software.amazon.awssdk.utils.SdkAutoCloseable;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Object;
 
@@ -27,9 +31,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * uses the provider's own S3 client ({@link S3RawdataClientInitializer#clientBuilder}): retries, timeouts and the
  * throttling interceptor. Run only by hand, with {@code -Drawdata.s3.bench=true} and the live tests' bucket and region
  * ({@code -Drawdata.s3.live.bucket}, {@code -Drawdata.s3.live.region}; {@code descoped-rawdata-test} in
- * {@code eu-north-1} by default), with credentials from the SDK's default chain. {@code -Drawdata.s3.bench.segments},
- * {@code .segment-mib} and {@code .concurrency} choose the run. It writes under
- * {@code rawdata-client-test/bench-<uuid>/} and deletes what it wrote.
+ * {@code eu-north-1} by default), with credentials from the SDK's default chain. {@code -Drawdata.s3.bench.concurrency}
+ * (16 by default), {@code .segments} (4 times the concurrency by default, so the uploads run in waves and the slowest
+ * one does not decide the figure; fewer segments than the concurrency run fewer at once) and {@code .segment-mib} (4)
+ * choose the run. It writes under {@code rawdata-client-test/bench-<uuid>/} and deletes what it wrote.
  */
 @EnabledIfSystemProperty(named = "rawdata.s3.bench", matches = "true")
 class S3TransportBenchmarkTest {
@@ -42,27 +47,53 @@ class S3TransportBenchmarkTest {
     void uploadsAndRangeReads() throws Exception {
         String bucket = System.getProperty("rawdata.s3.live.bucket", "descoped-rawdata-test");
         String region = System.getProperty("rawdata.s3.live.region", "eu-north-1");
-        int segments = Integer.getInteger("rawdata.s3.bench.segments", 16);
-        int segmentBytes = Integer.getInteger("rawdata.s3.bench.segment-mib", 4) << 20;
         int concurrency = Integer.getInteger("rawdata.s3.bench.concurrency", 16);
+        int segments = Integer.getInteger("rawdata.s3.bench.segments", 4 * concurrency);
+        int segmentBytes = Integer.getInteger("rawdata.s3.bench.segment-mib", 4) << 20;
         String prefix = "rawdata-client-test/bench-" + UUID.randomUUID() + "/";
 
         Map<String, String> configuration = new HashMap<>();
         configuration.put(S3RawdataClientInitializer.BUCKET, bucket);
         configuration.put(S3RawdataClientInitializer.REGION, region);
+        // only for the window's size below, as the provider reads it; the benchmark buffers nothing on disk
+        configuration.put(AvroUploadWindow.LOCAL_TEMP_FOLDER, System.getProperty("java.io.tmpdir"));
         S3Throttling throttling = new S3Throttling();
         AtomicInteger throttled = new AtomicInteger();
-        try (S3Client s3 = S3RawdataClientInitializer.clientBuilder(configuration, segmentBytes,
-                S3RawdataClientInitializer.credentials(configuration), throttling).build()) {
+        // the provider's own socket timeout: a window and the largest publish that closes it
+        long largestUpload = AvroUploadWindow.of(configuration).maxBytes() + RawdataLimits.of(configuration).maxPublishBytes();
+        AwsCredentialsProvider credentials = S3RawdataClientInitializer.credentialsProvider(configuration);
+        try (S3Client s3 = S3RawdataClientInitializer.clientBuilder(configuration, largestUpload, credentials, throttling).build()) {
             S3AvroStore store = new S3AvroStore(s3, bucket, prefix, null, null, null, throttling);
             store.onThrottled(throttled::incrementAndGet);
+            Throwable failure = null;
             try {
                 run(store, region, segments, segmentBytes, concurrency, throttled);
+            } catch (Exception | Error e) { // NOSONAR java:S1181: kept as the first failure, the cleanup's added to it
+                failure = e;
+                throw e;
             } finally {
-                for (S3Object object : s3.listObjectsV2Paginator(list -> list.bucket(bucket).prefix(prefix)).contents()) {
-                    s3.deleteObject(delete -> delete.bucket(bucket).key(object.key()));
-                }
+                remove(s3, bucket, prefix, failure);
             }
+        } finally {
+            if (credentials instanceof SdkAutoCloseable closeable) {
+                closeable.close(); // the SDK does not close a provider it is given
+            }
+        }
+    }
+
+    /**
+     * Deletes what the run wrote; a failure here is added to the run's own failure, if it had one, not put in its place.
+     */
+    private static void remove(S3Client s3, String bucket, String prefix, Throwable failure) {
+        try {
+            for (S3Object object : s3.listObjectsV2Paginator(list -> list.bucket(bucket).prefix(prefix)).contents()) {
+                s3.deleteObject(delete -> delete.bucket(bucket).key(object.key()));
+            }
+        } catch (RuntimeException e) {
+            if (failure == null) {
+                throw e;
+            }
+            failure.addSuppressed(e);
         }
     }
 
@@ -133,9 +164,10 @@ class S3TransportBenchmarkTest {
         double mib = (double) segments * segmentBytes / (1 << 20);
         List<Long> sorted = new ArrayList<>(readNanos);
         sorted.sort(null);
-        System.out.printf(Locale.ROOT, "BENCH java=%s region=%s segments=%dx%dMiB concurrency=%d %s upload=%.1fs"
+        System.out.printf(Locale.ROOT, "BENCH java=%s region=%s segments=%dx%dMiB concurrency=%d in-flight=%d %s upload=%.1fs"
                         + " %.1fMiB/s throttled=%d reads=%d read-p50=%.0fms read-p95=%.0fms read-max=%.0fms%n",
-                Runtime.version().feature(), region, segments, segmentBytes >> 20, concurrency, sequential, seconds,
+                Runtime.version().feature(), region, segments, segmentBytes >> 20, concurrency, Math.min(segments, concurrency),
+                sequential, seconds,
                 mib / seconds, throttled, sorted.size(), millis(sorted, 0.5), millis(sorted, 0.95), millis(sorted, 1.0));
     }
 

@@ -10,13 +10,12 @@ import io.descoped.rawdata.provider.avro.AvroUploadWindow;
 import io.descoped.service.provider.api.ProviderName;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.retry.AwsRetryStrategy;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
-import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
-import software.amazon.awssdk.identity.spi.IdentityProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.retries.StandardRetryStrategy;
 import software.amazon.awssdk.retries.api.BackoffStrategy;
@@ -112,7 +111,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         if (kmsKeyId != null && encryption != ServerSideEncryption.AWS_KMS) {
             throw new IllegalArgumentException("Configuration '" + SSE_KMS_KEY_ID + "' needs '" + SSE + "' aws:kms");
         }
-        IdentityProvider<? extends AwsCredentialsIdentity> credentials = credentials(configuration);
+        AwsCredentialsProvider credentials = credentialsProvider(configuration);
         S3Throttling throttling = new S3Throttling();
         // a window closes once it reaches its size, so it exceeds it by at most its last publish
         S3ClientBuilder builder = clientBuilder(configuration, window.maxBytes() + limits.maxPublishBytes(), credentials, throttling);
@@ -140,10 +139,14 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
      * endpoint and the addressing style the configuration gives. The provider and the transport benchmark build it
      * here, so the benchmark measures what the provider runs.
      *
+     * @param configuration the provider's configuration
      * @param largestUpload the largest object one request uploads, in bytes
+     * @param credentials   the credentials, which the caller closes
+     * @param throttling    the interceptor that reports throttling of segment uploads
+     * @return the builder, configured
      */
     static S3ClientBuilder clientBuilder(Map<String, String> configuration, long largestUpload,
-                                         IdentityProvider<? extends AwsCredentialsIdentity> credentials, S3Throttling throttling) {
+                                         AwsCredentialsProvider credentials, S3Throttling throttling) {
         S3ClientBuilder builder = S3Client.builder()
                 .httpClientBuilder(UrlConnectionHttpClient.builder()
                         .connectionTimeout(Duration.ofSeconds(10))
@@ -230,7 +233,14 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         };
     }
 
-    static IdentityProvider<? extends AwsCredentialsIdentity> credentials(Map<String, String> configuration) {
+    /**
+     * The credentials the configuration names ({@code s3.credentials}: the SDK's default chain, a profile, static
+     * keys or anonymous). The caller closes it if it is {@link SdkAutoCloseable}: the SDK does not close a provider it
+     * is given.
+     *
+     * @return the provider
+     */
+    static AwsCredentialsProvider credentialsProvider(Map<String, String> configuration) {
         String kind = AvroConfiguration.optional(configuration, CREDENTIALS, "default");
         return switch (kind) {
             case "default" -> DefaultCredentialsProvider.builder().build();

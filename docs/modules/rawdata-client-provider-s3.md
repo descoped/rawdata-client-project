@@ -421,8 +421,9 @@ The bucket and region default to `descoped-rawdata-test` in `eu-north-1`; change
 removes it afterwards.
 
 The **transport benchmark** runs only with `-Drawdata.s3.bench=true`, on the same bucket and credentials, and prints
-one `BENCH` line; `-Drawdata.s3.bench.segments`, `.segment-mib` and `.concurrency` choose the run (16 segments of
-4 MiB at 16 at once by default):
+one `BENCH` line; `-Drawdata.s3.bench.concurrency` (16), `.segments` (4 times the concurrency, so the uploads run in
+waves and the slowest does not decide the figure) and `.segment-mib` (4) choose the run. Raise `.segments` with
+`.concurrency`: fewer segments than the concurrency run fewer at once, and the line's `in-flight` says how many did.
 
 ```sh
 AWS_PROFILE=<profile> ./mvnw verify -pl rawdata-client-provider-s3 -am -Drawdata.s3.bench=true \

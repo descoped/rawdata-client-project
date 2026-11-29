@@ -34,6 +34,11 @@
   reads it, instead of reading the whole segment (up to 1 GiB) into memory beside the window's own bytes.
   `AvroStore.read(topic, segment)`, a whole-segment read that nothing in the engine calls any more, is removed; stores
   are read through `open` in ranges only.
+- gcs (concurrency review): requests refused together with 401 fetch one new token, not one each: only the refused
+  token is dropped. A token endpoint that fails or times out is a `TokenException`, retried with the request and
+  never reported as throttling of segment uploads (a timeout of the fetching request was, its waiters' not). An
+  interrupted request stops at once instead of spending its retries. A token fetch completes its waiting requests on
+  every path. An interrupt while looking for a metadata server is reported as one, not as missing credentials.
 - `gcs` has opt-in live tests against a real bucket (`-Drawdata.gcs.live=true`, never in CI): the contract, and a
   token fetched again on expiry and on a 401. Both pass against Google.
 - Two guarantees in every provider, checked by the TCK (`aReturnedPublishSurvivesACrashAndLastMessageHoldsItOnceAProducerExists`,

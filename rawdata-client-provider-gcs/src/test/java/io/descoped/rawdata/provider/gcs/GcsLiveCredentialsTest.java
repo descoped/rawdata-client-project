@@ -100,9 +100,9 @@ class GcsLiveCredentialsTest {
             }
 
             @Override
-            void invalidate() {
+            void invalidate(String rejected) {
                 invalidated.incrementAndGet();
-                real.invalidate();
+                real.invalidate(rejected);
             }
         };
         GcsClient gcs = new GcsClient(http, GcsClient.DEFAULT_ENDPOINT, refusedFirst);

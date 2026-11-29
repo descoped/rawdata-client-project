@@ -37,6 +37,7 @@ final class GcsClient {
 
     static final String DEFAULT_ENDPOINT = "https://storage.googleapis.com";
 
+    private static final String AUTHORIZATION = "Authorization";
     private static final int OK = 200;
     private static final int NO_CONTENT = 204;
     private static final int PARTIAL_CONTENT = 206;
@@ -307,8 +308,10 @@ final class GcsClient {
      */
     private HttpResponse<byte[]> send(Supplier<HttpRequest.Builder> request, boolean reported) throws IOException {
         HttpResponse<byte[]> response = sendWithRetries(request, reported);
-        if (response.statusCode() == UNAUTHORIZED && credentials.authorization().isPresent()) {
-            credentials.invalidate(); // revoked, or the clock is off: once more with a new token
+        if (response.statusCode() == UNAUTHORIZED && credentials.authorizes()) {
+            // revoked, or the clock is off: once more with a new token; only the refused token is dropped, so a
+            // token another refused request fetched meanwhile is used, not fetched again
+            credentials.invalidate(response.request().headers().firstValue(AUTHORIZATION).orElse(null));
             response = sendWithRetries(request, reported);
         }
         return response;
@@ -345,23 +348,31 @@ final class GcsClient {
             return !retryable(status) || last ? response : null;
         } catch (GcsCredentials.RefusedException e) {
             throw e;
+        } catch (GcsCredentials.TokenException e) {
+            // the token endpoint, not the bucket: retried, never reported as throttling
+            return retryOrThrow(e, last);
         } catch (HttpTimeoutException e) {
             throttledAttempt.run();
-            if (last) {
-                throw e;
-            }
-            return null;
+            return retryOrThrow(e, last);
         } catch (IOException e) {
-            if (last) {
-                throw e;
-            }
-            return null;
+            return retryOrThrow(e, last);
         }
+    }
+
+    /**
+     * Null to try again, unless this was the last attempt or the thread was interrupted (a client closing): an
+     * interrupted request stops at once instead of spending its attempts.
+     */
+    private static HttpResponse<byte[]> retryOrThrow(IOException e, boolean last) throws IOException {
+        if (last || Thread.currentThread().isInterrupted()) {
+            throw e;
+        }
+        return null;
     }
 
     private HttpResponse<byte[]> sendOnce(Supplier<HttpRequest.Builder> request) throws IOException {
         HttpRequest.Builder builder = request.get().timeout(REQUEST_TIMEOUT);
-        credentials.authorization().ifPresent(value -> builder.header("Authorization", value)); // a token request is retried like the call
+        credentials.authorization().ifPresent(value -> builder.header(AUTHORIZATION, value)); // a token request is retried like the call
         try {
             return http.next().send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
         } catch (InterruptedException e) {

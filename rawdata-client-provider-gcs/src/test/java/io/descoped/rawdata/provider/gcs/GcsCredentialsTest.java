@@ -232,16 +232,23 @@ class GcsCredentialsTest {
         assertEquals(java.time.Duration.ofMinutes(55), GcsCredentials.Token.lifetime(java.time.Duration.ofHours(1)));
         assertEquals(java.time.Duration.ofSeconds(120), GcsCredentials.Token.lifetime(java.time.Duration.ofSeconds(240)));
         assertEquals(java.time.Duration.ZERO, GcsCredentials.Token.lifetime(java.time.Duration.ZERO));
-        try (LocalHttp google = new LocalHttp(request -> LocalHttp.Response.json(200, "{\"access_token\":\"t\",\"expires_in\":240}"))) {
+        AtomicInteger issued = new AtomicInteger(); // Google issues a new token each time
+        try (LocalHttp google = new LocalHttp(request -> LocalHttp.Response.json(200,
+                "{\"access_token\":\"t" + issued.incrementAndGet() + "\",\"expires_in\":240}"))) {
             MutableClock clock = new MutableClock();
             GcsCredentials credentials = new GcsCredentials.MetadataServer(google.root(), HTTP, clock);
             credentials.authorization();
             clock.now = clock.now.plusSeconds(119);
             credentials.authorization();
             assertEquals(1, google.requests.size());
-            credentials.invalidate();
-            credentials.authorization();
+            String refused = credentials.authorization().orElseThrow();
+            credentials.invalidate(refused);
+            String fresh = credentials.authorization().orElseThrow();
             assertEquals(2, google.requests.size());
+            // a request refused with the old token, answered after the new one was fetched, keeps the new one
+            credentials.invalidate(refused);
+            assertEquals(fresh, credentials.authorization().orElseThrow());
+            assertEquals(2, google.requests.size(), "requests refused together fetch one new token");
         }
     }
 
@@ -352,24 +359,5 @@ class GcsCredentialsTest {
         assertTrue(refused.getMessage().contains("external_account") && refused.getMessage().contains("service_account"), refused.getMessage());
         Path broken = write("broken.json", Map.of("type", "service_account", "client_email", "a@b", "private_key", "not a key"));
         assertThrows(IllegalArgumentException.class, () -> GcsCredentials.fromFile(broken, HTTP));
-    }
-
-    private static final class MutableClock extends Clock {
-        Instant now = Instant.parse("2026-11-18T12:00:00Z");
-
-        @Override
-        public ZoneOffset getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(java.time.ZoneId zone) {
-            return this;
-        }
-
-        @Override
-        public Instant instant() {
-            return now;
-        }
     }
 }

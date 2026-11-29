@@ -466,11 +466,12 @@ returns), it looks at the windows the crash left, in segment order:
 - A window that no longer belongs, because another writer went on in the meantime, is set aside as `*.invalid` and
   never uploaded, and so is every window after it. The writer fails fast once with `RawdataWriterConflictException`;
   the next publish starts a writer again, from the topic's end. 2.x left its temporary files on disk the same way.
-- Recovery's uploads are uploads like any other: they go through the client's circuit breaker and take a place
-  among its uploads at once (`avro-file.upload.max-concurrency`). While the breaker is open, `producer` fails fast
-  with "the store is unavailable: the circuit breaker is open" and uploads nothing; the windows stay in the folder,
-  and the topic's next `producer` after the breaker's pause recovers them. A recovery upload that fails counts
-  toward the breaker, and one that succeeds closes it.
+- Recovery's uploads are uploads like any other: they go through the client's circuit breaker and take a place among its
+  uploads at once (`avro-file.upload.max-concurrency`). While the breaker is open, or another upload is its half-open
+  trial, `producer` fails fast with "the store is unavailable: the circuit breaker is open" and uploads nothing; the
+  windows stay in the folder, and the topic's next `producer` after the breaker's pause recovers them. A recovery upload
+  that fails counts toward the breaker, and one that succeeds closes it. A thread with its interrupt flag set waits for
+  a place like any other, and keeps the flag.
 
 Recovery logs each window it uploads at INFO, and each it sets aside at ERROR, through `System.Logger` (see
 [logging](../logging-and-the-module-path.md#logging)).

@@ -1120,22 +1120,37 @@ class AvroTopicWriterTest {
             for (int i = 0; i < places; i++) {
                 limiter.acquire();
             }
-            Thread recovering = new Thread(() -> client.producer("t"));
+            AtomicReference<Throwable> failed = new AtomicReference<>();
+            Thread recovering = new Thread(() -> {
+                Thread.currentThread().interrupt(); // a thread with its flag set waits for a place like any other
+                try {
+                    client.producer("t");
+                    assertTrue(Thread.currentThread().isInterrupted(), "the interrupt is kept");
+                } catch (Throwable e) {
+                    failed.set(e);
+                }
+            });
             recovering.start();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (recovering.getState() != Thread.State.WAITING) {
-                assertTrue(System.nanoTime() < deadline, "recovery waits for a place");
+            while (!waitsInTheLimiter(recovering)) {
+                assertTrue(System.nanoTime() < deadline, "recovery waits for a place in the limiter");
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
             }
             assertEquals(1, store.uploading.getCount(), "nothing was uploaded while every place was taken");
             limiter.release(false, false);
             recovering.join(TimeUnit.SECONDS.toMillis(30));
             assertFalse(recovering.isAlive());
+            assertNull(failed.get(), () -> "recovery failed: " + failed.get());
             assertEquals(Set.of("t/0"), store.segments.keySet());
             for (int i = 1; i < places; i++) {
                 limiter.release(false, false);
             }
         }
+    }
+
+    private static boolean waitsInTheLimiter(Thread thread) {
+        return thread.getState() == Thread.State.WAITING && Arrays.stream(thread.getStackTrace()).anyMatch(frame ->
+                frame.getClassName().equals(AvroUploadLimiter.class.getName()) && frame.getMethodName().startsWith("acquire"));
     }
 
     /**

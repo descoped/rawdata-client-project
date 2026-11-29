@@ -118,19 +118,21 @@ final class AvroRecovery {
     /**
      * Uploads a leftover window as any window is uploaded: if the client's circuit breaker lets it, as one of the
      * client's uploads at once ({@link AvroUploadLimiter}), telling the breaker how it went. While the breaker is
-     * open, the writer does not start; the window stays in the folder for the topic's next producer.
+     * open, or another upload is its half-open trial, the writer does not start; the window stays in the folder for
+     * the topic's next producer. An interrupt flag of the caller's thread does not end the wait for a place.
      *
      * @return false if the segment was taken
      */
     private boolean upload(long segment, byte[] content) throws IOException {
         AvroCircuitBreaker breaker = client.breaker();
         if (!breaker.tryStart()) {
-            throw new IOException("the store is unavailable: the circuit breaker is open after uploads failed. The window of"
-                    + " segment " + segment + " stays in " + folder + " and is uploaded when the topic's next producer starts");
+            throw new IOException("the store is unavailable: the circuit breaker is open after uploads failed, or trying one"
+                    + " upload. The window of segment " + segment + " stays in " + folder + " and is uploaded when the topic's"
+                    + " next producer starts");
         }
         boolean reported = false;
         try {
-            boolean created = client.limiter().create(store, topic, segment, content);
+            boolean created = client.limiter().createUninterruptibly(store, topic, segment, content);
             breaker.succeeded(); // the store answered, also for a segment another writer took
             reported = true;
             return created;

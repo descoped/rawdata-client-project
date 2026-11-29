@@ -76,8 +76,31 @@ final class AvroUploadLimiter {
     }
 
     /**
+     * Waits until another upload may start, as {@link #acquire()}, but an interrupt does not end the wait: it is kept
+     * for the caller.
+     *
+     * @return true if it took the last free place
+     */
+    synchronized boolean acquireUninterruptibly() {
+        boolean interrupted = false;
+        while (running >= limit) {
+            try {
+                wait();
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        running++;
+        return running == limit;
+    }
+
+    /**
      * Creates a segment as one of the uploads that may run at once: waits for a place, and gives it back after,
-     * counting a success toward the next round. The writer's uploads and recovery's both come through here.
+     * counting a success toward the next round. The writer's background uploads come through here; an interrupt
+     * there is the client shutting down.
      *
      * @return what {@link AvroStore#create} returned: false if the segment was taken
      * @throws InterruptedIOException if interrupted while waiting for a place
@@ -91,6 +114,21 @@ final class AvroUploadLimiter {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("Interrupted while waiting to upload segment " + segment + " of topic " + topic);
         }
+        return createAt(store, topic, segment, content, atLimit);
+    }
+
+    /**
+     * As {@link #create}, for recovery on the caller's thread: an interrupt flag the caller's thread carries does not
+     * end the wait for a place, since a thread with its flag set gets a producer like any other. The flag is kept.
+     *
+     * @return what {@link AvroStore#create} returned: false if the segment was taken
+     * @throws IOException if the store fails
+     */
+    boolean createUninterruptibly(AvroStore store, String topic, long segment, byte[] content) throws IOException {
+        return createAt(store, topic, segment, content, acquireUninterruptibly());
+    }
+
+    private boolean createAt(AvroStore store, String topic, long segment, byte[] content, boolean atLimit) throws IOException {
         boolean created = false;
         try {
             created = store.create(topic, segment, content);

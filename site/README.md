@@ -8,6 +8,7 @@ cd site
 pnpm install
 pnpm dev       # http://localhost:3000, read again when a file changes
 pnpm build     # the whole site, as static files in out/
+pnpm check-links   # every link of out/ leads to a page, a heading or a file of the repository that exists
 ```
 
 The build reads the Markdown files as they are in the working tree. `.github/workflows/pages.yml` builds the site and

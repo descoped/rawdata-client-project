@@ -1,7 +1,7 @@
 name: Release
 
 # The GitHub release of a version that is already on Maven Central. Run by the owner, by hand, after the Central
-# deployment is published (see docs/releasing.md):
+# deployment is published (see RELEASING.md):
 #
 #   gh workflow run release.yml -f version=3.0.0
 #

@@ -47,10 +47,11 @@ this repository.
   registered both with `provides` in `module-info.java` and in `META-INF/services`, so they work on the module path
   and the class path.
 - **Only one process writes a topic** (owner's principle, 2026-11-18). Several producers of that process's client may
-  publish; consumers may be anywhere. A provider detects another writer the same way in all of them: a client
-  remembers where it last wrote a topic (before it first writes, where the topic ended: postgres at its first publish,
-  the Avro providers when its first producer is created); finding more after that
-  fails with `RawdataWriterConflictException`. postgres throws from that `publish`, writing nothing. The Avro
+  publish; consumers may be anywhere. Every provider detects another writer and fails with
+  `RawdataWriterConflictException`: postgres records its client as the topic's writer in the registry
+  (`rawdata_topic.writer`), so another writer is found whatever ids it gave; the Avro providers remember where they
+  last wrote the topic (before the first write, where it ended, when their first producer is created) and find what
+  was added after it. postgres throws from that `publish`, writing nothing. The Avro
   providers find it when a window opens or uploads, so a later `publish`, `flush` or `close` throws, and the windows
   not uploaded are kept as `*.invalid`, never written. Nothing supports or tests several writing processes keeping
   a common order.
@@ -82,7 +83,7 @@ this repository.
 - **Releases only with the owner's go-ahead.** A release (`release:prepare`/`release:perform`, an upload to the
   Central Portal) is made by the owner or on his explicit word.
 - **Publishing.** Releases go only to Maven Central, SNAPSHOTs only to `https://maven.descoped.io/`. The copy tool is
-  not on Central; its zip goes on the GitHub release. How it is done: [releasing](../docs/releasing.md).
+  not on Central; its zip goes on the GitHub release. How it is done: [releasing](../RELEASING.md).
 - **SonarCloud**: one project, `descoped_rawdata-client-project`, for the whole reactor.
 
 ## Testing

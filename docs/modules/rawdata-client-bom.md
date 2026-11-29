@@ -1,3 +1,10 @@
+---
+title: "rawdata-client-bom"
+description: "The BOM that aligns the versions of the rawdata modules in a Maven or Gradle build."
+order: 2
+section: "Core"
+---
+
 # rawdata-client-bom
 
 `rawdata-client-bom` is a bill of materials: a POM with no code that pins the version of every rawdata library
@@ -27,7 +34,7 @@ This page also covers `rawdata-client-project`, the parent POM of every module, 
         <dependency>
             <groupId>io.descoped.rawdata</groupId>
             <artifactId>rawdata-client-bom</artifactId>
-            <version>3.0.1</version>
+            <version>3.1.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -61,7 +68,7 @@ Gradle reads a BOM's `dependencyManagement` as a platform:
 
 ```kotlin
 dependencies {
-    implementation(platform("io.descoped.rawdata:rawdata-client-bom:3.0.1"))
+    implementation(platform("io.descoped.rawdata:rawdata-client-bom:3.1.0"))
     implementation("io.descoped.rawdata:rawdata-client-api")
     runtimeOnly("io.descoped.rawdata:rawdata-client-provider-postgres")
     testImplementation("io.descoped.rawdata:rawdata-client-tck")
@@ -209,7 +216,7 @@ use the `memory` provider in `rawdata-client-api`; see [rawdata-client-tck](rawd
 - [Concepts](../concepts.md) and the [tutorial](../tutorial.md)
 - [Logging and the module path](../logging-and-the-module-path.md): routing the client's logging, JPMS
 - [Dependencies](../dependencies.md): one version of each library, exclusions and bans
-- [Releasing](../releasing.md): what is published, and by whom
+- [Releasing](../../RELEASING.md): what is published, and by whom
 - Modules: [rawdata-client-api](rawdata-client-api.md), [rawdata-client-tck](rawdata-client-tck.md),
   [rawdata-client-provider-postgres](rawdata-client-provider-postgres.md),
   [rawdata-client-provider-avro](rawdata-client-provider-avro.md),

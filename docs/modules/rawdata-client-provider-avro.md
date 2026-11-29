@@ -1,3 +1,10 @@
+---
+title: "The Avro engine"
+description: "The engine of filesystem, gcs and s3: the upload window, segments, ranged reads, durability, recovery and the circuit breaker."
+order: 7
+section: "Providers"
+---
+
 # rawdata-client-provider-avro
 
 `rawdata-client-provider-avro` is the Avro engine: one `RawdataClient`, `AvroRawdataClient`, that keeps topics as
@@ -437,7 +444,7 @@ random sync marker, so equal bytes on a retry mean the write was yours.
   metadata write says nothing about the bucket's upload capacity. The limit grows back by one after each round of
   uploads at the limit: as many successful uploads as the limit, while uploads keep it full. A limit that uploads do
   not reach does not grow, so a burst across many topics starts where the limit was earned.
-- **Damaged uploads.** Every GCS and S3 upload carries its CRC32C (`X-Goog-Hash` on GCS, `x-amz-checksum-crc32c` on
+- **Damaged uploads.** Every segment upload to GCS and S3 carries its CRC32C (`X-Goog-Hash` on GCS, `x-amz-checksum-crc32c` on
   S3); the service refuses bytes that changed on the way, and the upload is retried.
 - **One process per buffer folder.** A writer holds an OS file lock on `.lock` in its topic's folder. A second
   client using the same folder for the topic, in this process or another, fails with "The buffer folder … is in use
@@ -527,13 +534,16 @@ case-insensitive file systems.
 
 ### How the module is tested
 
-The module has three test classes of its own, in the engine's package on the class path
+The module has six test classes of its own, in the engine's package on the class path
 (`useModulePath=false`), for what a real store cannot be made to do on cue:
 
 | Test | Covers |
 |---|---|
 | [`AvroTopicWriterTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroTopicWriterTest.java) | the window's failure paths, with an in-memory store whose uploads can be held back, failed or refused: a failed upload keeps every window sealed, a taken segment sets every window aside, back-pressure, the close timeout and recovery by the next writer (through the breaker and the limiter), leftovers without messages, interrupted publishers and an interrupted writer start |
 | [`AvroRangedReadTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroRangedReadTest.java) | the header summary, `lastMessage` reading only the last block, a seek reading only headers, a consumer going on after a failed read, malformed ranges |
+| [`AvroCircuitBreakerTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroCircuitBreakerTest.java) | the circuit breaker's states, on a clock the test moves |
+| [`AvroSegmentsMemoryTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroSegmentsMemoryTest.java) | opening a segment costs about one block, not Avro's buffer for the largest sync interval, and Avro never ends a block by itself |
+| [`AvroUploadWindowTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroUploadWindowTest.java) | the window's configuration limits |
 | [`AvroUploadLimiterTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroUploadLimiterTest.java) | AIMD: start at 4, one more per round at the limit up to the cap, halving at most once a second, never below 1 |
 
 The provider contract is tested through the providers: `filesystem` (offline), `gcs` (a fake GCS server) and `s3`
@@ -573,9 +583,9 @@ Public types (package `io.descoped.rawdata.provider.avro`):
 
 | Type | Key members |
 |---|---|
-| [`AvroRawdataClient`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroRawdataClient.java) | `AvroRawdataClient(AvroStore store, AvroUploadWindow window, long pollIntervalMillis)`; `void flush(String topic)`; the `RawdataClient` methods: `producer`, `consumer`, `cursorOf`, `lastMessage`, `metadata`, `isClosed`, `close` |
-| [`AvroUploadWindow`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroUploadWindow.java) | record `AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBytes, int syncInterval, int maxPendingUploads, long closeTimeoutSeconds, int maxUploadConcurrency)`; `static AvroUploadWindow of(Map<String, String> configuration)`; key constants `LOCAL_TEMP_FOLDER`, `MAX_SECONDS`, `MAX_BYTES`, `SYNC_INTERVAL`, `MAX_PENDING_UPLOADS`, `CLOSE_TIMEOUT_SECONDS`, `MAX_UPLOAD_CONCURRENCY` |
-| [`AvroStore`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroStore.java) | `boolean create(String topic, long segment, byte[] content)`; `Optional<Segment> open(String topic, long segment)`; `default Optional<byte[]> read(String topic, long segment)`; `boolean exists(String topic, long segment)`; `Set<String> metadataNames(String topic)`; `Optional<byte[]> readMetadata(String topic, String name)`; `void writeMetadata(String topic, String name, byte[] value)`; `void deleteMetadata(String topic, String name)`; `default void onThrottled(Runnable listener)`; `void close()` |
+| [`AvroRawdataClient`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroRawdataClient.java) | `AvroRawdataClient(AvroStore store, AvroUploadWindow window, RawdataLimits limits, long pollIntervalMillis)`; `void flush(String topic)`; the `RawdataClient` methods: `producer`, `consumer`, `cursorOf`, `lastMessage`, `metadata`, `isClosed`, `close` |
+| [`AvroUploadWindow`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroUploadWindow.java) | record `AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBytes, int syncInterval, int maxPendingUploads, long closeTimeoutSeconds, int maxUploadConcurrency, int breakerFailures, long breakerOpenSeconds)`; `static AvroUploadWindow of(Map<String, String> configuration)`; key constants `LOCAL_TEMP_FOLDER`, `MAX_SECONDS`, `MAX_BYTES`, `SYNC_INTERVAL`, `MAX_PENDING_UPLOADS`, `CLOSE_TIMEOUT_SECONDS`, `MAX_UPLOAD_CONCURRENCY`, `BREAKER_FAILURES`, `BREAKER_OPEN_SECONDS`; `MAX_BYTES_LIMIT` (1 GiB) |
+| [`AvroStore`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroStore.java) | `boolean create(String topic, long segment, byte[] content)`; `Optional<Segment> open(String topic, long segment)`; `boolean exists(String topic, long segment)`; `Set<String> metadataNames(String topic)`; `Optional<byte[]> readMetadata(String topic, String name)`; `void writeMetadata(String topic, String name, byte[] value)`; `void deleteMetadata(String topic, String name)`; `default void onThrottled(Runnable listener)`; `void close()` |
 | `AvroStore.Segment` | `long size()`; `byte[] read(long offset, int length)` |
 | [`AvroConfiguration`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroConfiguration.java) | `static String required(Map<String, String>, String key)`; `static String optional(Map<String, String>, String key, String defaultValue)`; `static long positive(Map<String, String>, String key, long defaultValue)`; `static long nonNegative(Map<String, String>, String key, long defaultValue)`; `static <E extends Enum<E>> E enumValue(Map<String, String>, String key, Class<E> type, E defaultValue)`; `static long pollIntervalMillis(Map<String, String>, String key, long defaultSeconds)`; `static String prefix(Map<String, String>, String key)`; `MIN_POLL_MILLIS` (10), `MAX_PREFIX_BYTES` (659) |
 | [`AvroChecksums`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroChecksums.java) | `static String crc32c(byte[] content)`: base64 of the 4 bytes, big-endian, as GCS and S3 expect |

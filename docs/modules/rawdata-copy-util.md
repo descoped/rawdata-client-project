@@ -1,3 +1,10 @@
+---
+title: "rawdata-copy"
+description: "The copy tool: copies topics between stores and clouds, and resumes after the target's last id."
+order: 9
+section: "Tools"
+---
+
 # rawdata-copy-util: the copy tool
 
 `rawdata-copy` is a command-line tool that copies topics from one rawdata store to another. It keeps every message's
@@ -21,7 +28,7 @@ If you want to copy topics from your own Java code instead, you do not need this
 
 The tool is a program, not a library. It is **not** published to Maven Central and **not** in `rawdata-client-bom`:
 the root POM leaves it out of the Central bundle. Each release gets a zip on its GitHub release page, built from
-the release tag by the `Release` workflow (see [Releasing](../releasing.md)). Its SNAPSHOT jar is published to
+the release tag by the `Release` workflow (see [Releasing](../../RELEASING.md)). Its SNAPSHOT jar is published to
 `https://maven.descoped.io/` with the other modules; the zip is made for releases only.
 
 The zip holds one folder:
@@ -212,7 +219,8 @@ flowchart TD
     A --> B[read the configuration file]
     B -->|unreadable| U
     B --> C["open the source client (source.*), then the target client (target.*)"]
-    C -->|no provider key, provider refuses, store does not answer| U
+    C -->|no provider key, provider refuses| U
+    C -->|store does not answer| X
     C --> D{next topic}
     D -->|none left| OK[close both clients, exit 0]
     D --> E["open the target's producer, then last = target.lastMessage(target topic)"]
@@ -224,6 +232,7 @@ flowchart TD
     M --> R
     R --> D
     G -->|exception| X[print the error, close both clients, exit 1]
+    G -->|"target refuses: limits, duplicate id, another writer"| Y[print the error, close both clients, exit 3]
     H -->|exception| X
     M -->|exception| X
 ```
@@ -280,7 +289,7 @@ The words are singular for 1 (`1 message`, `1 metadata entry`).
 
 Only one process writes a topic (see [One writer per topic](../contract.md#one-writer-per-topic)). During a copy, that
 process is the tool. If another process writes the target topic while the tool copies it, the target provider detects
-it on the next publish and throws `RawdataWriterConflictException`; the tool reports the copy as failed (status 1).
+it on the next publish and throws `RawdataWriterConflictException`; the tool reports the copy as refused (status 3).
 The source may have its own writer while you copy: the tool only reads it.
 
 ### Visibility of the source
@@ -471,9 +480,6 @@ run, and do not point a second process at it at the same time (it is locked).
 the same topic with the same `local-temp-folder`. Give each process its own folder, and make sure only one writes
 the topic.
 
-**A stack trace instead of a `rawdata-copy:` line.** An exception from closing a client at the end of the run is not
-caught by the tool; Java prints it and exits with status 1. Run again: the copy continues after what the target has.
-
 ## Testing
 
 ### How the module is tested
@@ -523,8 +529,9 @@ reactor (`rawdata-copy-util/target/site/jacoco-aggregate`). See [Building and te
 | [`RawdataCopyTool`](../../rawdata-copy-util/src/main/java/io/descoped/rawdata/copy/RawdataCopyTool.java) | `public static void main(String[] args)` | runs the tool and exits the JVM with its status |
 | | `public static int run(String[] args, PrintStream out, PrintStream err)` | runs the tool and returns its status; the report goes to `out`, errors and usage to `err` |
 | | `public static final int OK = 0` | every topic was copied |
-| | `public static final int FAILED = 1` | a copy failed; run again to continue |
-| | `public static final int USAGE = 2` | wrong arguments or configuration, or a store that cannot be opened |
+| | `public static final int FAILED = 1` | a copy failed, or a store could not be opened; run again to continue |
+| | `public static final int USAGE = 2` | wrong arguments or configuration |
+| | `public static final int REFUSED = 3` | the target refused what was copied, or another process writes the target topic |
 | [`RawdataCopy`](../../rawdata-client-api/src/main/java/io/descoped/rawdata/api/RawdataCopy.java) (API) | `public static long copy(RawdataConsumer from, RawdataProducer to, int batchSize, RawdataLimits targetLimits, Duration idleTimeout) throws InterruptedException` | the copy loop the tool runs, in calls that fit the target's publish limit; returns the number of messages copied |
 
 The module exports no package ([`module-info.java`](../../rawdata-copy-util/src/main/java/module-info.java)), so
@@ -545,4 +552,4 @@ Build files: [`pom.xml`](../../rawdata-copy-util/pom.xml) (the runnable jar, `li
 - The providers: [postgres](rawdata-client-provider-postgres.md), [filesystem](rawdata-client-provider-filesystem.md),
   [gcs](rawdata-client-provider-gcs.md), [s3](rawdata-client-provider-s3.md), and the Avro engine they share,
   [rawdata-client-provider-avro](rawdata-client-provider-avro.md).
-- [Releasing](../releasing.md): how the zip gets onto the GitHub release.
+- [Releasing](../../RELEASING.md): how the zip gets onto the GitHub release.

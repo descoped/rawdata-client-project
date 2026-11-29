@@ -2,6 +2,12 @@
 
 ## 3.2.0
 
+- A documentation site at https://rdc.descoped.io: a landing page and the pages of `docs/`, a krantho static site
+  (`site/`) published to GitHub Pages by `.github/workflows/pages.yml`. Every page of `docs/` has front matter
+  (title, description, order, section); the release procedure moved to `RELEASING.md`. The docs were checked against
+  the code before publishing, and corrected: the BOM version (3.1.0), the TCK samples and their hooks, the Avro
+  engine's reference, postgres's tables per topic, unique ids, the copy tool's exit statuses, the memory and discard
+  providers' keys, and the test tables.
 - s3: a transport benchmark (`S3TransportBenchmarkTest`, `-Drawdata.s3.bench=true`) through the provider's own S3
   client. Measured against eu-north-1, S3 throttled no upload at up to 32 at once, and throughput grew with every
   step: within the region 252, 450, 522 and 789 MiB/s at 4, 8, 16 and 32, from a client in Norway 31 to 71 MiB/s.

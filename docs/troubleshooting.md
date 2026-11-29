@@ -1,3 +1,10 @@
+---
+title: "Troubleshooting"
+description: "Build, test and usage problems of the rawdata client, and what to do about them."
+order: 5
+section: "Reference"
+---
+
 # Troubleshooting
 
 ## The build
@@ -60,10 +67,10 @@ wrote it: only one process may write a topic. Find the other writer (two instanc
 running after a restart) and stop one; a new client then starts from the topic's end. See
 [one writer per topic](contract.md#one-writer-per-topic).
 
-In `postgres` it can also follow a commit whose acknowledgement was lost: the client does not know it wrote, and its
-next publish reports a conflict. Check the topic's last message (`lastMessage`), and create a new client to go on.
-In `filesystem`, `gcs` and `s3` that case is handled for you: the window stays on disk, sealed, and the next writer
-recognises it in the store by its bytes.
+A commit whose acknowledgement was lost is not a conflict. In `postgres` the transaction recorded this client as the
+topic's writer, so its next publish goes on; repeating the lost publish is a no-op if the message was stored. In
+`filesystem`, `gcs` and `s3` the window stays on disk, sealed, and the next writer recognises it in the store by its
+bytes.
 
 **A publish, flush or producer close throws "The store is unavailable: … held back by the circuit breaker".** Uploads
 failed after the store's retries three times in a row (`avro-file.upload.circuit-breaker.failures`), for example

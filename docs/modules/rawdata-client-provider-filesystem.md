@@ -1,3 +1,10 @@
+---
+title: "filesystem"
+description: "The filesystem provider: topics as Avro segments in a local folder."
+order: 4
+section: "Providers"
+---
+
 # rawdata-client-provider-filesystem
 
 The `filesystem` provider keeps topics as Avro files in a folder on a local disk. It is the Avro engine
@@ -35,7 +42,7 @@ Import the BOM once, then add the API for your code and the provider at runtime:
         <dependency>
             <groupId>io.descoped.rawdata</groupId>
             <artifactId>rawdata-client-bom</artifactId>
-            <version>3.0.1</version>
+            <version>3.1.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>

@@ -1,3 +1,10 @@
+---
+title: "s3"
+description: "The s3 provider: topics as Avro segments in an Amazon S3 bucket, through the AWS SDK for Java 2."
+order: 6
+section: "Providers"
+---
+
 # rawdata-client-provider-s3
 
 The `s3` provider keeps topics as Avro files in an Amazon S3 bucket. It is the Avro engine
@@ -22,7 +29,7 @@ region handling.
            <dependency>
                <groupId>io.descoped.rawdata</groupId>
                <artifactId>rawdata-client-bom</artifactId>
-               <version>3.0.1</version>
+               <version>3.1.0</version>
                <type>pom</type>
                <scope>import</scope>
            </dependency>
@@ -422,6 +429,7 @@ packages); the JPMS smoke test (`src/it/jpms/run.sh`) covers the module path aga
 |---|---|
 | `S3ContractTest` | the provider contract (`RawdataClientContractTest`, through `AvroClientContractTest`) against [S3Mock](https://github.com/adobe/S3Mock) (`adobe/s3mock`) in Docker |
 | `S3StoreContractTest` | the Avro store contract (`AvroStoreContractTest`) for `S3AvroStore`, including a missing bucket |
+| `S3RetryTest` | the retry budget (`retry.max-seconds`) as attempts, the SDK's own circuit breaker turned off, and the attempt timeouts |
 | `S3ProviderTest` | the object layout and content types, `AES256` on every put, configuration checks, every credential kind |
 | `S3AvroStoreTest` | failures as `IOException` (`NoSuchBucket`, unreachable endpoint), the KMS key on the put, 409 retries (a stub, as S3Mock never answers 409), ETag pinning, the size and CRC32C check before a download, throttling reports |
 | `S3LiveContractTest` | the same contract against real S3, only on request |

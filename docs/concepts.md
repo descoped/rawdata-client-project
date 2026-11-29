@@ -1,3 +1,10 @@
+---
+title: "Concepts"
+description: "Every idea the rawdata client rests on, in teaching order: topics, messages, ids, producers, consumers, metadata, the one writer, visibility and the Avro engine."
+order: 2
+section: "Start here"
+---
+
 # Concepts
 
 This page explains every idea in the rawdata client, from a topic to the TCK. It goes in teaching order, so read it
@@ -37,13 +44,14 @@ name, and every method that takes a topic refuses an invalid one with `IllegalAr
 
 **Why.** A provider puts the name into a table row, a file path or an object name. A strict rule (no `/`, no
 whitespace, no `..`) means a name can never escape its place in any store, and the same name works everywhere. The
-`postgres` provider keeps the topic in a column and always binds it as a parameter, never as SQL text; the
+`postgres` provider keeps the name only in its registry of topics, always bound as a parameter, never SQL text, and
+names each topic's tables by its number; the
 `filesystem` provider encodes upper-case letters in the folder name, so two topics never share a folder on a
 case-insensitive file system.
 
 **Read more.** [API: topic](modules/rawdata-client-api.md#topic),
 [filesystem: the topic folder](modules/rawdata-client-provider-filesystem.md#the-topic-folder),
-[postgres: topics are rows, not tables](modules/rawdata-client-provider-postgres.md#topics-are-rows-not-tables).
+[postgres: each topic has tables of its own](modules/rawdata-client-provider-postgres.md#each-topic-has-tables-of-its-own).
 
 ### Message
 
@@ -92,7 +100,8 @@ Ids are ordered by `RawdataIds.ORDER`: the 128 bits compared as an unsigned numb
   now if that is greater than the previous one, otherwise the previous id plus one. So ids keep increasing also
   within one millisecond and when the clock moves back.
 - An id you give is kept as it is, in any order, as in 2.x. An application that makes its ids before it publishes,
-  from several threads, publishes them as they come. Ids must be unique, which is the caller's to keep.
+  from several threads, publishes them as they come. Ids are unique within a topic: the same message again is a no-op, and a different
+  message under an id already taken is refused with `RawdataDuplicateIdException`.
 
 `RawdataIds` also has `generate()`, `isValid(id)`, `timestamp(id)`, `beginningOf(millis)` (the smallest id of a
 millisecond) and `beginningOfTime()`.
@@ -394,7 +403,7 @@ How each provider sees the other writer:
 | Provider | Check | When it shows |
 |---|---|---|
 | `postgres` | under the topic's advisory lock, the registry names another client as the topic's last writer | that `publish`, which writes nothing |
-| `filesystem`, `gcs`, `s3` | the next segment number is already taken when a window opens or uploads | that `publish`, or a later `publish`, `flush` or `close`; the windows not uploaded are kept as `*.invalid` files |
+| `filesystem`, `gcs`, `s3` | the next segment number is already taken when a window opens or uploads | that `publish`, or a later `publish`, `AvroRawdataClient.flush(topic)` or `close`; the windows not uploaded are kept as `*.invalid` files |
 | `memory`, `discard` | none: nothing a second process could see | never |
 
 The create of a segment is atomic in each store: a hard link in `filesystem`, an upload with `ifGenerationMatch=0` in

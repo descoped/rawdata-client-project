@@ -97,6 +97,9 @@ final class S3AvroStore implements AvroStore {
      */
     static final Duration MIN_ATTEMPT_TIMEOUT = Duration.ofSeconds(60);
 
+    /** How much of a taken segment is compared at a time. */
+    static final int COMPARE_RANGE = 8 << 20;
+
     /**
      * The slowest upload an attempt allows for, in bytes a second: a segment's attempt may take as long as its bytes
      * need at this rate, and at least {@link #MIN_ATTEMPT_TIMEOUT}, so a large window is not given up half sent and a
@@ -161,7 +164,33 @@ final class S3AvroStore implements AvroStore {
                 || head.checksumCRC32C() != null && !head.checksumCRC32C().equals(AvroChecksums.crc32c(content))) {
             return false;
         }
-        return get(key).map(stored -> Arrays.equals(content, stored)).orElse(false);
+        return sameBytes(key, head.eTag(), content);
+    }
+
+    /**
+     * Compares the object with the bytes a range at a time, pinned to the object the HEAD saw, so a taken segment is
+     * never held whole in memory next to the window.
+     */
+    private boolean sameBytes(String key, String eTag, byte[] content) throws IOException {
+        for (int offset = 0; offset < content.length; offset += COMPARE_RANGE) {
+            int length = Math.min(COMPARE_RANGE, content.length - offset);
+            String range = "bytes=" + offset + "-" + (offset + length - 1);
+            byte[] stored;
+            try {
+                stored = s3.getObjectAsBytes(get -> get.bucket(bucket).key(key).range(range).ifMatch(eTag)).asByteArray();
+            } catch (AwsServiceException e) {
+                if (e.statusCode() == PRECONDITION_FAILED || e.statusCode() == NOT_FOUND) {
+                    throw new IOException("Segment " + key + " changed while it was compared (ETag " + eTag + ")", e);
+                }
+                throw failed(GETTING + range + " of " + key, e);
+            } catch (SdkException e) {
+                throw failed(GETTING + range + " of " + key, e);
+            }
+            if (!Arrays.equals(content, offset, offset + length, stored, 0, stored.length)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override

@@ -327,7 +327,7 @@ Pass the keys to `RawdataClient.create(Map<String, String>)`. The provider's own
 | `gcs.prefix` | none | a folder in the bucket for the topics, for example `rawdata/`; a `/` is added if missing; must not start with `/`; at most 659 bytes in UTF-8 with the `/` |
 | `gcs.credential-provider` | `service-account` | `service-account`, `compute-engine`, `application-default` or `none`; see [credentials](#credentials) |
 | `gcs.service-account.key-file` | | the service account's JSON key file; required with `service-account` |
-| `gcs.endpoint` | `https://storage.googleapis.com` | another API root, for example an emulator's `http://localhost:4443`; a trailing `/` is removed |
+| `gcs.endpoint` | `https://storage.googleapis.com` | another API root, for example an emulator's `http://localhost:4443`; a trailing `/` is removed. A plain `http://` endpoint is refused unless `gcs.credential-provider` is `none`: it would carry an access token in clear text |
 | `gcs.listing.min-interval-seconds` | `1` | how often a waiting consumer looks for new messages, in whole seconds; `0` as often as it asks (at least 10 ms apart) |
 
 The Avro engine's upload window keys, the same in `filesystem`, `gcs` and `s3`; the
@@ -393,7 +393,7 @@ The default is `service-account`, as in 2.x, so a configuration without `gcs.cre
    `GCE_METADATA_HOST` overrides its address (default `metadata.google.internal`), for both `application-default`
    and `compute-engine`.
 
-If none is there, creating the client fails with `UncheckedIOException` ("Cannot load the application-default
+If none is there, creating the client fails with `RawdataException` ("Cannot load the application-default
 credentials"), whose cause says what to do: set `GOOGLE_APPLICATION_CREDENTIALS`, run `gcloud auth
 application-default login`, or run on Google Cloud.
 
@@ -405,11 +405,19 @@ application-default login`, or run on Google Cloud.
   The private key must be RSA in PKCS#8 PEM, as Google issues it.
 - **gcloud user** (`"type": "authorized_user"`): the refresh token, client id and client secret are exchanged for an
   access token at `token_uri`.
+- A `token_uri` must be https, or this machine's loopback address (`localhost`, `127.0.0.1`, `[::1]`, for a local
+  test server): a file with another `http://` one is refused when the client starts, since the request carries the
+  signed assertion, or the client secret and refresh token.
 - **Metadata server**: `GET /computeMetadata/v1/instance/service-accounts/default/token` with
   `Metadata-Flavor: Google` gives a token for the runtime's service account.
 
 A token is kept until five minutes before it expires, or for half its lifetime if that is shorter, and shared by all
-requests of the client. A failed token request (an I/O error, a 5xx) is retried with the request that needed it. A
+requests of the client. One fetch runs at a time, outside any lock, and every request that needs a token meanwhile
+takes its outcome: the token, or its failure, which stays the answer for a second, so that while Google's token
+endpoint is down or hangs the waiting requests do not each ask it again, one after another. If the thread that fetches
+is interrupted (a client closing), that is not the endpoint's failure: nothing is kept, and a waiting request fetches
+again. A failed token request
+(an I/O error, a 5xx) is retried with the request that needed it. A
 refusal from Google (a 4xx such as `invalid_grant`) fails at once and is not retried: retrying cannot help. No
 credential's `toString` shows a secret.
 
@@ -429,10 +437,10 @@ Overwriting a metadata entry replaces an object, which GCS counts as a delete to
 | `IllegalArgumentException: Provider 'gcs' is missing configuration: [gcs.bucket-name, local-temp-folder]` | a required key is missing (the list names the missing ones); add it |
 | `IllegalArgumentException: Missing configuration 'gcs.bucket-name'` (or `local-temp-folder`) | a required key is blank; give it a value |
 | `IllegalArgumentException` naming `gcs.service-account.key-file` | `gcs.credential-provider` is `service-account`, the default, and no key file is set; set it, or choose another credential provider |
-| `UncheckedIOException: Cannot load the service-account credentials` | the key file cannot be read; check the path and permissions |
+| `RawdataException: Cannot load the service-account credentials` | the key file cannot be read; check the path and permissions |
 | `IllegalArgumentException: Credentials file … has type 'external_account'` | workload identity federation files are not supported; use a key, gcloud, or the metadata server |
 | `IllegalArgumentException: … has no RSA private key in PKCS#8 PEM` | the key file is damaged or not a Google service account key |
-| `UncheckedIOException: Cannot load the application-default credentials` | none of the three sources was found; see [Application Default Credentials](#application-default-credentials) |
+| `RawdataException: Cannot load the application-default credentials` | none of the three sources was found; see [Application Default Credentials](#application-default-credentials) |
 | `IllegalArgumentException` naming `gcs.prefix` | the prefix starts with `/`, or is longer than 659 bytes |
 | `RawdataException … Listing the bucket … failed: HTTP 404` (or `Uploading … failed: HTTP 404`) | the bucket does not exist, or the name is wrong |
 | `RawdataException … HTTP 403 …` | the account may not do that in the bucket; grant `roles/storage.objectUser` or equivalent |

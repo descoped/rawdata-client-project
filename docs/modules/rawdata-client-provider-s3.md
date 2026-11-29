@@ -112,7 +112,8 @@ the key holds:
 
 1. a `HeadObject` with checksum mode on gives the object's size and CRC32C;
 2. if either differs from the bytes the store tried to put, it is another writer's segment (one HEAD, no download);
-3. if both match, the store downloads the object and compares it byte for byte.
+3. if both match, the store reads the object in 8 MiB ranges pinned to the ETag the HEAD saw (`If-Match`) and
+   compares each byte for byte, so the segment is never held whole in memory next to the window.
 
 Only identical bytes count as "created". No other writer's file can be identical, because every Avro file carries a
 random 16-byte sync marker.
@@ -308,7 +309,7 @@ missing.
 | `s3.profile` | | Required for `profile`: the profile in `~/.aws/config` and `~/.aws/credentials`. |
 | `s3.access-key-id` | | Required for `static`. |
 | `s3.secret-access-key` | | Required for `static`. |
-| `s3.endpoint` | AWS's | Another endpoint URI, for an S3-compatible store or an emulator, for example `http://localhost:9090`. The store must honour `If-None-Match: *` on `PutObject`: one that ignores it overwrites another writer's segment instead of refusing it, and the one-writer check cannot work. |
+| `s3.endpoint` | AWS's | Another endpoint URI with a scheme and a host, for an S3-compatible store or an emulator, for example `http://localhost:9090`; another value is refused, naming the key. The store must honour `If-None-Match: *` on `PutObject`: one that ignores it overwrites another writer's segment instead of refusing it, and the one-writer check cannot work. |
 | `s3.path-style-access` | `true` if the bucket name has a dot, else `false` | `true` or `false` (exact): path-style requests. |
 | `s3.sse` | the bucket's default encryption | `AES256` or `aws:kms` (exact), asked for on every put. |
 | `s3.sse-kms-key-id` | the account's default KMS key | The KMS key for `aws:kms`; refused with any other `s3.sse`. |
@@ -368,7 +369,7 @@ configuration.put("s3.sse-kms-key-id", "alias/rawdata");
 | `IllegalArgumentException: Provider 's3' is missing configuration: [s3.bucket-name, local-temp-folder]` | a required key is missing (the list names the missing ones) | set it |
 | `IllegalArgumentException: Missing configuration 's3.bucket-name'` (or `local-temp-folder`, `s3.profile`, `s3.access-key-id`, `s3.secret-access-key`) | a required key is blank, or a key the chosen `s3.credentials` needs is missing | set it |
 | `IllegalArgumentException` naming `s3.credentials`, `s3.path-style-access` or `s3.sse` | a value outside the allowed set; they are case-sensitive | use exactly the values in the table |
-| `Unable to load region` from `RawdataClient.create` | no `s3.region`, and the SDK's region chain found nothing | set `s3.region` or `AWS_REGION` |
+| `RawdataException: Starting the s3 client failed … Unable to load region` from `RawdataClient.create` | no `s3.region`, and the SDK's region chain found nothing | set `s3.region` or `AWS_REGION` |
 | `Unable to load credentials from any of the providers in the chain` on the first call | the default chain found nothing | set `AWS_PROFILE` (and `aws sso login`), the `AWS_*` variables, or use a role |
 | a `RawdataException` whose cause is `NoSuchBucket` | the bucket name is wrong, or the bucket is in another account | fix `s3.bucket-name`; the provider never creates a bucket |
 | `AccessDenied` | the role lacks a permission in the table above, or the KMS key's | grant it |

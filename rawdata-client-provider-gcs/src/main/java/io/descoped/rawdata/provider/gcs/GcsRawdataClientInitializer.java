@@ -1,6 +1,7 @@
 package io.descoped.rawdata.provider.gcs;
 
 import io.descoped.rawdata.api.RawdataClient;
+import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataClientInitializer;
 import io.descoped.rawdata.api.spi.RawdataLimits;
 import io.descoped.rawdata.provider.avro.AvroConfiguration;
@@ -9,7 +10,6 @@ import io.descoped.rawdata.provider.avro.AvroUploadWindow;
 import io.descoped.service.provider.api.ProviderName;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.util.Map;
@@ -88,6 +88,13 @@ public final class GcsRawdataClientInitializer implements RawdataClientInitializ
         long pollInterval = AvroConfiguration.pollIntervalMillis(configuration, POLL_INTERVAL, 1);
         AvroUploadWindow window = AvroUploadWindow.of(configuration);
         String endpoint = AvroConfiguration.optional(configuration, ENDPOINT, GcsClient.DEFAULT_ENDPOINT);
+        CredentialProvider kind = AvroConfiguration.enumValue(configuration, CREDENTIALS, CredentialProvider.class,
+                CredentialProvider.SERVICE_ACCOUNT);
+        if (endpoint.regionMatches(true, 0, "http://", 0, 7) && kind != CredentialProvider.NONE) {
+            // a bearer token would go in clear text; an emulator on http takes none
+            throw new IllegalArgumentException("Configuration '" + ENDPOINT + "' is plain http (" + endpoint
+                    + "): it would carry an access token in clear text; use https, or '" + CREDENTIALS + "' none for an emulator");
+        }
         HttpClient http = GcsClient.defaultHttp();
         long retryMillis = TimeUnit.SECONDS.toMillis(AvroConfiguration.retryMaxSeconds(configuration));
         GcsClient client = new GcsClient(http, endpoint, loadCredentials(configuration, http), retryMillis);
@@ -105,8 +112,8 @@ public final class GcsRawdataClientInitializer implements RawdataClientInitializ
                 case NONE -> GcsCredentials.NONE;
             };
         } catch (IOException e) {
-            throw new UncheckedIOException("Cannot load the " + kind.name().toLowerCase(java.util.Locale.ROOT).replace('_', '-')
-                    + " credentials", e);
+            throw new RawdataException("Cannot load the " + kind.name().toLowerCase(java.util.Locale.ROOT).replace('_', '-')
+                    + " credentials (" + CREDENTIALS + "): " + e.getMessage(), e);
         }
     }
 }

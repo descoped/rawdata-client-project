@@ -17,11 +17,21 @@ import java.security.Signature;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -100,6 +110,103 @@ class GcsCredentialsTest {
     }
 
     /**
+     * Requests that need a token while the token endpoint hangs wait for one fetch, and all take its failure; the
+     * failure is the answer for a second, then one request fetches again.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void requestsShareOneTokenFetchAndItsFailure() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (LocalHttp google = new LocalHttp(request -> {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return LocalHttp.Response.json(503, "{\"error\":\"backendError\"}");
+        })) {
+            MutableClock clock = new MutableClock();
+            GcsCredentials credentials = new GcsCredentials.MetadataServer(google.root(), HTTP, clock);
+            int threads = 8;
+            ExecutorService pool = Executors.newFixedThreadPool(threads);
+            try {
+                List<Future<Optional<String>>> asked = new ArrayList<>();
+                for (int i = 0; i < threads; i++) {
+                    asked.add(pool.submit(credentials::authorization));
+                }
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                release.countDown();
+                for (Future<Optional<String>> request : asked) {
+                    ExecutionException failed = assertThrows(ExecutionException.class, () -> request.get(30, TimeUnit.SECONDS));
+                    assertInstanceOf(IOException.class, failed.getCause());
+                }
+                assertEquals(1, google.requests.size(), "one fetch for every waiting request");
+                assertThrows(IOException.class, credentials::authorization, "the failure is kept for a moment");
+                assertEquals(1, google.requests.size());
+                clock.now = clock.now.plus(GcsCredentials.Token.FAILURE_KEPT);
+                assertThrows(IOException.class, credentials::authorization);
+                assertEquals(2, google.requests.size(), "then one request fetches again");
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+    }
+
+    /**
+     * An interrupt of the thread that fetches is its own: it is not kept as the fetch's failure, and a request waiting
+     * for that fetch fetches again and gets a token.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aFetchersInterruptIsNotSharedWithItsWaiters() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        try (LocalHttp google = new LocalHttp(request -> {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown();
+                try {
+                    release.await(); // the first fetch hangs until its thread was interrupted (the server is serial)
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return LocalHttp.Response.json(200, "{\"access_token\":\"t\",\"expires_in\":3600}");
+        })) {
+            GcsCredentials credentials = new GcsCredentials.MetadataServer(google.root(), HTTP, new MutableClock());
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            try {
+                Future<Optional<String>> fetcher = pool.submit(credentials::authorization);
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                CompletableFuture<Optional<String>> waiter = new CompletableFuture<>();
+                Thread waiting = new Thread(() -> {
+                    try {
+                        waiter.complete(credentials.authorization());
+                    } catch (IOException | RuntimeException e) {
+                        waiter.completeExceptionally(e);
+                    }
+                }, "token-waiter");
+                waiting.start();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (waiting.getState() != Thread.State.WAITING) { // parked on the fetch in flight
+                    assertTrue(System.nanoTime() < deadline, "the second request waits for the fetch");
+                    waiting.join(10);
+                }
+                fetcher.cancel(true); // interrupts the fetching thread
+                release.countDown();
+                assertEquals(Optional.of("Bearer t"), waiter.get(30, TimeUnit.SECONDS), "the waiter fetches again");
+                assertEquals(Optional.of("Bearer t"), credentials.authorization(), "no failure was kept");
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+    }
+
+    /**
      * A token is fetched again once it is within five minutes of expiring.
      */
     @Test
@@ -160,6 +267,27 @@ class GcsCredentialsTest {
             assertEquals(Optional.of("Bearer user-token"), credentials.authorization());
             assertFalse(credentials.toString().contains("secret"), credentials.toString());
         }
+    }
+
+    /**
+     * A token_uri that is not https, unless it is this machine's loopback address, is refused when the file is read:
+     * the request would carry the client secret and the refresh token in clear text.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aTokenUriInClearTextIsRefused() throws Exception {
+        Map<String, String> user = new HashMap<>();
+        user.put("type", "authorized_user");
+        user.put("client_id", "client-1");
+        user.put("client_secret", "secret-1");
+        user.put("refresh_token", "refresh-1");
+        user.put("token_uri", "http://tokens.example.com/token");
+        Path file = write("cleartext.json", user);
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> GcsCredentials.fromFile(file, HTTP));
+        assertTrue(refused.getMessage().contains("not https") && !refused.getMessage().contains("secret-1"), refused.getMessage());
+        user.put("token_uri", "https://oauth2.googleapis.com/token");
+        GcsCredentials.fromFile(write("https.json", user), HTTP); // read; no token is asked for until a request
     }
 
     /**

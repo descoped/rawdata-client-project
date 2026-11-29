@@ -129,6 +129,13 @@ A key is any string without NUL, the empty string, `..` and `/` included, and ca
 UTF-8 (`RawdataMetadataClient.MAX_KEY_BYTES`) in every provider. A longer key, or one with NUL, is refused by `put`,
 `get` and `remove` with `IllegalArgumentException`.
 
+## Starting a client
+
+`RawdataClient.create` fails the same way in every provider: `IllegalArgumentException` for a configuration that is
+wrong (a missing or malformed key, named in the message), and `RawdataException`, with the cause kept, when the
+provider cannot start (a database that does not answer, credentials that cannot be loaded, no region found). Whatever
+a provider's libraries throw is wrapped so.
+
 ## A store that does not exist
 
 A client on a store that does not exist (a missing bucket or database, a folder that cannot be created) fails with

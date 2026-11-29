@@ -25,6 +25,8 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 /**
@@ -119,14 +121,35 @@ abstract class GcsCredentials {
         switch (type) {
             case "service_account":
                 return new ServiceAccount(text(json, "client_email", file), privateKey(text(json, "private_key", file), file),
-                        json.path("private_key_id").asText(null), json.path("token_uri").asText(GOOGLE_TOKEN_URI), http, clock);
+                        json.path("private_key_id").asText(null), tokenUri(json, file), http, clock);
             case "authorized_user":
                 return new AuthorizedUser(text(json, "client_id", file), text(json, "client_secret", file),
-                        text(json, REFRESH_TOKEN, file), json.path("token_uri").asText(GOOGLE_TOKEN_URI), http, clock);
+                        text(json, REFRESH_TOKEN, file), tokenUri(json, file), http, clock);
             default:
                 throw new IllegalArgumentException("Credentials file " + file + " has type '" + type
                         + "'; the gcs provider supports service_account and authorized_user files, and the metadata server");
         }
+    }
+
+    /**
+     * The file's {@code token_uri}, Google's by default. A token request carries a signed assertion or a client secret
+     * and a refresh token, so it goes only over https, or to this machine's loopback address (a test's local server).
+     */
+    static String tokenUri(JsonNode json, Path file) {
+        String uri = json.path("token_uri").asText(GOOGLE_TOKEN_URI);
+        URI parsed;
+        try {
+            parsed = URI.create(uri);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Credentials file " + file + " has a token_uri that is not a URI: " + uri, e);
+        }
+        boolean loopback = "http".equalsIgnoreCase(parsed.getScheme()) && parsed.getHost() != null
+                && (parsed.getHost().equals("localhost") || parsed.getHost().equals("127.0.0.1") || parsed.getHost().equals("[::1]"));
+        if (!"https".equalsIgnoreCase(parsed.getScheme()) && !loopback) {
+            throw new IllegalArgumentException("Credentials file " + file + " has a token_uri that is not https: " + uri
+                    + "; its secrets would be sent in clear text");
+        }
+        return uri;
     }
 
     /**
@@ -200,14 +223,23 @@ abstract class GcsCredentials {
     }
 
     /**
-     * Credentials that fetch an access token and keep it until shortly before it expires.
+     * Credentials that fetch an access token and keep it until shortly before it expires. One fetch runs at a time,
+     * and every request that needs a token meanwhile takes its outcome: the token, or the failure, which is kept for
+     * {@link #FAILURE_KEPT} so that requests failing at once do not each ask the token endpoint again, one after
+     * another, while it is down or hangs.
      */
     abstract static class Token extends GcsCredentials {
+
+        /** How long a failed fetch is the answer for every request, before one fetches again. */
+        static final Duration FAILURE_KEPT = Duration.ofSeconds(1);
 
         private final HttpClient http;
         private final Clock clock;
         private String accessToken; // guarded by this
         private Instant refreshAt = Instant.MIN; // guarded by this
+        private CompletableFuture<String> fetching; // guarded by this: the fetch in flight
+        private IOException failed; // guarded by this: the last fetch's failure
+        private Instant failedUntil = Instant.MIN; // guarded by this
 
         Token(HttpClient http, Clock clock) {
             this.http = http;
@@ -221,18 +253,106 @@ abstract class GcsCredentials {
         abstract HttpRequest tokenRequest() throws IOException;
 
         @Override
-        final synchronized Optional<String> authorization() throws IOException {
-            if (accessToken == null || !clock.instant().isBefore(refreshAt)) {
-                Instant asked = clock.instant();
+        final Optional<String> authorization() throws IOException {
+            while (true) {
+                CompletableFuture<String> outcome;
+                boolean fetcher = false;
+                synchronized (this) {
+                    Instant now = clock.instant();
+                    if (accessToken != null && now.isBefore(refreshAt)) {
+                        return Optional.of("Bearer " + accessToken);
+                    }
+                    if (failed != null && now.isBefore(failedUntil)) {
+                        throw copy(failed);
+                    }
+                    if (fetching == null) {
+                        fetching = new CompletableFuture<>();
+                        fetcher = true;
+                    }
+                    outcome = fetching;
+                }
+                String token = fetcher ? fetch(outcome) : await(outcome);
+                if (token != null) {
+                    return Optional.of("Bearer " + token);
+                }
+                // the fetcher was interrupted: its interrupt is its own, so this request fetches again
+            }
+        }
+
+        /**
+         * The outcome a fetcher that was interrupted hands its waiters: no token and no failure of theirs.
+         */
+        private static final class FetcherInterrupted extends IOException {
+            private static final long serialVersionUID = 1L;
+
+            FetcherInterrupted() {
+                super("the fetching thread was interrupted");
+            }
+        }
+
+        /**
+         * Fetches a token, outside the lock, and hands its outcome to every request waiting for it.
+         */
+        private String fetch(CompletableFuture<String> outcome) throws IOException {
+            Instant asked = clock.instant();
+            try {
                 JsonNode response = call(tokenRequest());
                 String fetched = response.path("access_token").asText("");
                 if (fetched.isEmpty()) {
                     throw new IOException("The token response of " + this + " has no access_token");
                 }
-                accessToken = fetched;
-                refreshAt = asked.plus(lifetime(Duration.ofSeconds(Math.max(0, response.path("expires_in").asLong(0)))));
+                synchronized (this) {
+                    accessToken = fetched;
+                    refreshAt = asked.plus(lifetime(Duration.ofSeconds(Math.max(0, response.path("expires_in").asLong(0)))));
+                    failed = null;
+                    fetching = null;
+                }
+                outcome.complete(fetched);
+                return fetched;
+            } catch (IOException | RuntimeException | Error e) { // NOSONAR: every waiter gets the outcome, then it is rethrown
+                if (e instanceof InterruptedIOException) { // this thread's interrupt, not the token endpoint's failure
+                    synchronized (this) {
+                        fetching = null;
+                    }
+                    outcome.completeExceptionally(new FetcherInterrupted());
+                    throw e;
+                }
+                IOException failure = e instanceof IOException io ? io : new IOException("Getting an access token for "
+                        + this + " failed: " + e, e);
+                synchronized (this) {
+                    failed = failure;
+                    failedUntil = clock.instant().plus(FAILURE_KEPT);
+                    fetching = null;
+                }
+                outcome.completeExceptionally(failure);
+                throw e;
             }
-            return Optional.of("Bearer " + accessToken);
+        }
+
+        private String await(CompletableFuture<String> outcome) throws IOException {
+            try {
+                return outcome.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                InterruptedIOException interrupted = new InterruptedIOException("Interrupted while waiting for an access token");
+                interrupted.initCause(e);
+                throw interrupted;
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof FetcherInterrupted) {
+                    return null;
+                }
+                throw copy((IOException) e.getCause());
+            }
+        }
+
+        /**
+         * A shared failure for this request's thread, of the same kind (a refusal stays a refusal, not retried).
+         */
+        private static IOException copy(IOException failure) {
+            IOException copy = failure instanceof RefusedException ? new RefusedException(failure.getMessage())
+                    : new IOException(failure.getMessage());
+            copy.initCause(failure);
+            return copy;
         }
 
         /**

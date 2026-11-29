@@ -143,6 +143,18 @@
     and the same count of attempts (16 at the default), instead of six attempts (3 to 6 s in gcs, about 1.6 s in s3).
   - s3: the AWS SDK's circuit breaker, which stopped retries for the whole client after about 100 failed attempts, is
     off; an attempt times out after 60 s, a segment put after as long as its bytes need at 1 MiB/s.
+- `RawdataClient.create` fails the same way in every provider (design review gcs-5, s3-5): `IllegalArgumentException`
+  for a wrong configuration, `RawdataException` with the cause when the provider cannot start. gcs threw
+  `UncheckedIOException` for credentials that cannot be loaded, s3 the SDK's exceptions (no region); a malformed
+  `s3.endpoint` is refused naming the key.
+- gcs (design review gcs-4, gcs-6): a plain `http://` endpoint is refused unless `gcs.credential-provider` is `none`,
+  so no access token goes in clear text; one token fetch runs at a time, outside the lock, and every request waiting
+  for it takes its outcome, its failure too, kept for a second, instead of each fetching again in turn. A fetch whose
+  own thread was interrupted is not kept as a failure: a waiting request fetches again. A credentials file whose
+  `token_uri` is not https (other than this machine's loopback address) is refused, since the request carries the
+  key's assertion or the client secret and refresh token.
+- s3 (design review s3-4): a taken segment whose size and CRC32C match is compared in 8 MiB ranges pinned to its ETag,
+  never downloaded whole.
 - Metadata `keys()` is sorted in `String` order in every provider, as the contract says: `memory` returned them in
   hash order, and `postgres` in the database's collation, which orders case and `_` differently.
 - TCK (design review tck-3 to tck-5, tck-7 to tck-9):

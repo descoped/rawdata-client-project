@@ -184,7 +184,7 @@ The copy tool: `./mvnw -pl rawdata-copy-util -am package -DskipTests` writes
   providers and round-trips a topic through `filesystem`, `postgres`, `gcs` and `s3`, with everything on the module
   path and with everything on the class path; `jdeps --check` must find nothing to change. Run it after changing a
   `module-info`, a dependency or how providers are found. It needs Docker.
-- **Live S3 tests**, opt in and never in CI: `-Drawdata.s3.live=true`, with credentials from the AWS SDK's default
+- **Live S3 tests**, opt in and never in CI: `-Drawdata.s3.live=true`, with credentials from the provider's default
   chain, for example
   `AWS_PROFILE=<profile> ./mvnw verify -pl rawdata-client-provider-s3 -am -Drawdata.s3.live=true`.
 

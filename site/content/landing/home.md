@@ -88,8 +88,8 @@ libraries. [gcs](/docs/modules/rawdata-client-provider-gcs/)
 
 ### Amazon S3
 
-Avro segments in a bucket through the AWS SDK, each put with `If-None-Match: *` and a CRC32C, and the SDK's
-credential and region chains. [s3](/docs/modules/rawdata-client-provider-s3/)
+Avro segments in a bucket over S3's REST API on the JDK's HTTP clients, each put with `If-None-Match: *` and a
+CRC32C, and AWS's credential and region chains. No AWS SDK. [s3](/docs/modules/rawdata-client-provider-s3/)
 
 ## Copy between stores and clouds
 

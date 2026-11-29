@@ -114,7 +114,7 @@ own.
 
 ### Why the BOM manages only rawdata modules
 
-The BOM does not pin slf4j, Jackson, Avro, HikariCP, pgjdbc, the AWS SDK or any other library. Your application has
+The BOM does not pin slf4j, Jackson, Avro, HikariCP, pgjdbc or any other library. Your application has
 its own versions of these, and a BOM that pinned them would override your choices wherever you import it, often
 silently. So the root POM keeps every third-party version in a property (`slf4j.version`, `jackson.version`, …), not
 in `dependencyManagement`. The BOM inherits from the root POM; had the root POM a `dependencyManagement`, the BOM

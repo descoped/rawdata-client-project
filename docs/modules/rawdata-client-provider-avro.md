@@ -253,8 +253,8 @@ store at once and is visible when it returns.
    force, the file is forced to disk, so a crash of the machine loses the calls written since: about that much, more after a larger call. Never through the file's
    NIO channel, which an interrupted publisher would close. The client's store calls from an application's thread
    and its waits there (for uploads in `flush` and `close`, for room among the pending uploads in `publish`) clear a
-   pending interrupt flag for the call and set it again after (`AvroCallerStore`): a file channel, the GCS HTTP
-   client and the AWS SDK would fail at once on such a thread. The client's own upload and timer threads keep it,
+   pending interrupt flag for the call and set it again after (`AvroCallerStore`): a file channel and the JDK's
+   HTTP clients of `gcs` and `s3` would fail at once on such a thread. The client's own upload and timer threads keep it,
    so closing the client stops them.
 3. **Window closes.** The window is closed (sealed) when, after a call, it is at least `avro-file.max.bytes`; when a
    timer finds it `avro-file.max.seconds` old (so a producer that goes quiet still uploads; a publish to a window

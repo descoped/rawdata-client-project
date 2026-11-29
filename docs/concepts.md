@@ -350,7 +350,7 @@ is not on the class path or module path.
 | `postgres` | `postgres.driver.user`, `postgres.driver.password`, `postgres.driver.database` | [postgres](modules/rawdata-client-provider-postgres.md#configuration) |
 | `filesystem` | `filesystem.storage-folder`, `local-temp-folder` | [filesystem](modules/rawdata-client-provider-filesystem.md#configuration) |
 | `gcs` | `gcs.bucket-name`, `local-temp-folder`, and with the default credentials `gcs.service-account.key-file` | [gcs](modules/rawdata-client-provider-gcs.md#configuration) |
-| `s3` | `s3.bucket-name`, `local-temp-folder`, and a region from `s3.region` or the AWS SDK's chain | [s3](modules/rawdata-client-provider-s3.md#configuration) |
+| `s3` | `s3.bucket-name`, `local-temp-folder`, and a region from `s3.region` or AWS's region chain | [s3](modules/rawdata-client-provider-s3.md#configuration) |
 
 The upload window keys (`avro-file.*`) are the same in `filesystem`, `gcs` and `s3`; see
 [the upload window](#the-upload-window).

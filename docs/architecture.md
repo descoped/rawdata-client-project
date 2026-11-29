@@ -21,7 +21,7 @@ topic and its one writer.
         (HikariCP, pgjdbc)                 (the Avro engine: AvroRawdataClient, AvroStore)
                                               ▲              ▲              ▲
                          rawdata-client-provider-filesystem  -gcs           -s3
-                         (local folder)        (java.net.http, Jackson)   (AWS SDK for Java 2)
+                         (local folder)        (java.net.http, Jackson)   (java.net.http, Jackson)
 
    rawdata-copy-util: the API at compile time, every provider at run time
 ```
@@ -103,7 +103,8 @@ segment `n` does not exist, and readers see the whole segment or nothing.
 - **filesystem:** a hard link from a temporary file.
 - **gcs:** an upload with the `ifGenerationMatch=0` precondition, through GCS's JSON API on the JDK's HTTP client
   (`GcsClient`), with tokens from `GcsCredentials`.
-- **s3:** a `PutObject` with `If-None-Match: *`, through the AWS SDK for Java 2.
+- **s3:** a `PutObject` with `If-None-Match: *`, through the S3 REST API on the JDK's HTTP clients (`S3Client`),
+  signed with SigV4 (`S3Signer`), with credentials from `S3Credentials`.
 
 Producers buffer in an [upload window](modules/rawdata-client-provider-avro.md#upload-window) (`AvroTopicWriter`, one
 per topic and client):

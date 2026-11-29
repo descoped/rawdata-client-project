@@ -47,10 +47,10 @@ driver's `java.util.logging` there too, see [logging](logging-and-the-module-pat
 `GOOGLE_APPLICATION_CREDENTIALS` to a key file, run `gcloud auth application-default login`, or run on Google Cloud.
 See the [`gcs` credentials](modules/rawdata-client-provider-gcs.md#credentials).
 
-**`s3` fails with "Unable to load credentials from any of the providers in the chain" or "Unable to load region".** The
-SDK's default chains found nothing: set `AWS_PROFILE` (and run `aws sso login` for an SSO profile), or the `AWS_*`
-environment variables, or `s3.region`. See the [`s3`
-credentials](modules/rawdata-client-provider-s3.md#credentials-and-region-come-from-the-sdk).
+**`s3` fails with "No AWS credentials found" or "No region".** The default chains found nothing: set `AWS_PROFILE`,
+or the `AWS_*` environment variables, or `s3.region`. An SSO profile is refused; give it
+`credential_process = aws configure export-credentials --profile <name> --format process`. See the [`s3`
+credentials](modules/rawdata-client-provider-s3.md#credentials-and-region).
 
 **`s3` fails with a TLS error on a bucket name with dots.** Virtual-hosted HTTPS cannot serve such names; don't set
 `s3.path-style-access=false` for them. See [bucket names with

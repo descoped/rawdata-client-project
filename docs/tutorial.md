@@ -922,7 +922,8 @@ local-temp-folder=data/buffer-s3
 ```
 
 The output is the same as for `filesystem`. On real S3, set `s3.bucket-name` and `s3.region` and leave out the rest:
-credentials then come from the AWS SDK's default chain (environment, profile, SSO, container or instance role). See
+credentials then come from the provider's default chain, where the AWS CLI looks (environment, profile, container
+or instance role; an SSO profile through `credential_process`). See
 [the s3 provider](modules/rawdata-client-provider-s3.md#configuration).
 
 The same code now runs on four stores. That is what the TCK promises, and why [the copy

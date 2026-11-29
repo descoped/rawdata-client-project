@@ -6,8 +6,8 @@ import java.util.Set;
 
 /**
  * The store as an application's thread calls it, through the client: a store call is not failed by an interrupt
- * already pending when it starts, as in postgres, whose JDBC driver does not look at the flag. A file channel, the GCS
- * HTTP client and the AWS SDK all fail at once on a thread whose flag is set; here the flag is cleared for the call and
+ * already pending when it starts, as in postgres, whose JDBC driver does not look at the flag. A file channel and the
+ * JDK's HTTP clients of gcs and s3 all fail at once on a thread whose flag is set; here the flag is cleared for the call and
  * set again after it, so the application still sees it. An interrupt that arrives during the call stops it as before.
  * <p>
  * The client's waits on an application's thread, for uploads ({@code flush}, {@code close}) and for room among the

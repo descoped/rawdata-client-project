@@ -287,6 +287,13 @@ final class GcsClient {
         return endpoint + "/storage/v1/b/" + encode(bucket);
     }
 
+    /**
+     * Shuts down the HTTP clients this client's configuration made; one a caller gave stays open.
+     */
+    void close() {
+        http.close();
+    }
+
     private String objectUri(String bucket, String object) {
         return bucketUri(bucket) + "/o/" + encode(object);
     }

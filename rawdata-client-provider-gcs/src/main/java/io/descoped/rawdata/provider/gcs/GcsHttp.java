@@ -1,5 +1,8 @@
 package io.descoped.rawdata.provider.gcs;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -12,7 +15,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  * host for HTTP/2 and HTTP/3, so a client's requests are streams on that one connection; several clients give several
  * connections. HTTP/1.1 opens a connection per concurrent request from the client's own pool, so it needs one.
  */
-final class GcsHttp {
+final class GcsHttp implements AutoCloseable {
+
+    /**
+     * {@code HttpClient.shutdown()}, on a runtime that has it (Java 21 and later): it starts closing a client without
+     * waiting, so its connections and selector thread end once the requests in flight are done. Looked up by name, as
+     * HTTP/3 is, so the class files stay Java 17; on Java 17 a client's thread ends when it is collected.
+     */
+    private static final MethodHandle SHUTDOWN = shutdown();
 
     /**
      * The values of {@code gcs.http.version}.
@@ -37,17 +47,19 @@ final class GcsHttp {
     }
 
     private final List<HttpClient> clients;
+    private final boolean owned;
     private final AtomicInteger next = new AtomicInteger();
 
-    private GcsHttp(List<HttpClient> clients) {
+    private GcsHttp(List<HttpClient> clients, boolean owned) {
         this.clients = List.copyOf(clients);
+        this.owned = owned;
     }
 
     /**
-     * One client, as the tests and the credentials use.
+     * One client the caller owns, as the tests give: {@link #close()} leaves it open.
      */
     static GcsHttp of(HttpClient client) {
-        return new GcsHttp(List.of(client));
+        return new GcsHttp(List.of(client), false);
     }
 
     /**
@@ -62,7 +74,7 @@ final class GcsHttp {
         for (int i = 0; i < connections; i++) {
             clients.add(HttpClient.newBuilder().version(version).connectTimeout(connectTimeout).build());
         }
-        return new GcsHttp(clients);
+        return new GcsHttp(clients, true);
     }
 
     /**
@@ -81,5 +93,37 @@ final class GcsHttp {
 
     int size() {
         return clients.size();
+    }
+
+    /**
+     * Shuts down the clients this made, without waiting for requests in flight.
+     */
+    @Override
+    public void close() {
+        if (owned && SHUTDOWN != null) {
+            clients.forEach(GcsHttp::shutdown);
+        }
+    }
+
+    private static void shutdown(HttpClient client) {
+        try {
+            SHUTDOWN.invokeExact(client);
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) { // NOSONAR: shutdown() declares no checked exception
+            throw new IllegalStateException("Shutting down an HTTP client failed", e);
+        }
+    }
+
+    private static MethodHandle shutdown() {
+        try {
+            return MethodHandles.publicLookup().findVirtual(HttpClient.class, "shutdown", MethodType.methodType(void.class));
+        } catch (NoSuchMethodException | IllegalAccessException e) {
+            return null; // Java 17 to 20
+        }
+    }
+
+    static boolean shutsDown() {
+        return SHUTDOWN != null;
     }
 }

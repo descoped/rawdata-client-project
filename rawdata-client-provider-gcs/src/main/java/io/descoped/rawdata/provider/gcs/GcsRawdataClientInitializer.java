@@ -73,6 +73,11 @@ public final class GcsRawdataClientInitializer implements RawdataClientInitializ
     static final int DEFAULT_HTTP2_CONNECTIONS = 8;
 
     /**
+     * The most HTTP clients of one gcs client, a fixed ceiling: each holds its own connections and selector thread.
+     */
+    static final int MAX_HTTP_CONNECTIONS = 64;
+
+    /**
      * The values of {@code gcs.credential-provider}.
      */
     enum CredentialProvider {
@@ -132,11 +137,6 @@ public final class GcsRawdataClientInitializer implements RawdataClientInitializ
         }
         return GcsHttp.of(jdk, (int) connections, GcsClient.CONNECT_TIMEOUT);
     }
-
-    /**
-     * The most HTTP clients: as many as the upload limiter's cap runs uploads.
-     */
-    static final int MAX_HTTP_CONNECTIONS = 64;
 
     static GcsCredentials loadCredentials(Map<String, String> configuration, HttpClient http) {
         CredentialProvider kind = AvroConfiguration.enumValue(configuration, CREDENTIALS, CredentialProvider.class,

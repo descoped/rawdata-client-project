@@ -273,9 +273,12 @@ more connections take that back. HTTP/3 runs on QUIC, whose streams do not hold 
   17, so the same jar runs on 17; on a runtime before 26, `http-3` is refused when the client starts, naming the
   key. The JDK's client starts on HTTP/2 and moves to HTTP/3 once GCS advertises it (`Alt-Svc`), after the first
   request. CI builds and tests on Java 17, so `http-3` is tested only by hand, with the live tests on a newer
-  runtime.
+  runtime; on Java 26 and later the provider's tests round-trip it over the fake's `http://` (in HTTP/1.1).
 
-The benchmark is `GcsTransportBenchmark`, run by hand (see [testing](#testing)); measure in the environment the
+Closing the client shuts its HTTP clients down on Java 21 and later (`HttpClient.shutdown()`, without waiting for
+requests in flight), so their connections and selector threads end; on Java 17 to 20 they end when collected.
+
+The benchmark is `GcsTransportBenchmarkTest`, run by hand (see [testing](#testing)); measure in the environment the
 client runs in, since a Compute Engine VM next to the bucket has far more bandwidth than the numbers above.
 
 ### Publishing
@@ -521,7 +524,7 @@ Things to keep in mind:
 | `GcsCredentialsTest` | the JWT, refresh tokens, the metadata server, token lifetimes, Application Default Credentials in Google's order, refused file types | a local server playing Google's token endpoint and the metadata server |
 | `GcsHttpTest` | requests spread over the HTTP clients in turn | nothing |
 | `GcsLiveContractTest` | the provider contract, unchanged, on the default HTTP version or `-Drawdata.gcs.live.http-version` | a real bucket, only with `-Drawdata.gcs.live=true` |
-| `GcsTransportBenchmark` | upload throughput and range-read latency of an HTTP version and number of connections; reports, asserts nothing | a real bucket, only with `-Drawdata.gcs.bench=true` |
+| `GcsTransportBenchmarkTest` | upload throughput and range-read latency of an HTTP version and number of connections; reports, asserts nothing | a real bucket, only with `-Drawdata.gcs.bench=true` |
 | `GcsLiveCredentialsTest` | a token fetched again when GCS refuses it (401), for the credentials file of the run (a gcloud user or a service account key); a gcloud user's token fetched again when it expires | Google, only with `-Drawdata.gcs.live=true` |
 
 The tests run on the class path, because Testcontainers' dependencies are automatic modules with split packages; the
@@ -553,7 +556,7 @@ The **benchmark** prints one line per run. It takes the live tests' bucket and k
 `.concurrency`:
 
 ```sh
-./mvnw test -pl rawdata-client-provider-gcs -Dtest=GcsTransportBenchmark -Drawdata.gcs.bench=true \
+./mvnw test -pl rawdata-client-provider-gcs -Dtest=GcsTransportBenchmarkTest -Drawdata.gcs.bench=true \
     -Drawdata.gcs.live.bucket=<bucket> -Drawdata.gcs.live.key-file=<key file> \
     -Drawdata.gcs.bench.version=HTTP_2 -Drawdata.gcs.bench.clients=8 -Drawdata.gcs.bench.segments=32
 ```

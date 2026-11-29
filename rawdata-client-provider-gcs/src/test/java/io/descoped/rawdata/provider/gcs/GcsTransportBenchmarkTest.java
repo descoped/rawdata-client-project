@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * wrote.
  */
 @EnabledIfSystemProperty(named = "rawdata.gcs.bench", matches = "true")
-class GcsTransportBenchmark {
+class GcsTransportBenchmarkTest {
 
     /** Requests of the sequential phase, of each kind. */
     private static final int SEQUENTIAL = 30;
@@ -79,15 +79,15 @@ class GcsTransportBenchmark {
             store.create("small", i, content(4 << 10, i));
             sequentialUploads.add(System.nanoTime() - start);
         }
-        Collections.sort(sequentialReads);
-        Collections.sort(sequentialUploads);
+        sequentialReads.sort(null);
+        sequentialUploads.sort(null);
         String sequential = String.format(Locale.ROOT, "sequential-info-p50=%.0fms sequential-small-upload-p50=%.0fms",
                 millis(sequentialReads, 0.5), millis(sequentialUploads, 0.5));
 
         ExecutorService pool = Executors.newFixedThreadPool(concurrency + 1);
         AtomicBoolean uploading = new AtomicBoolean(true);
         List<Long> readNanos = Collections.synchronizedList(new ArrayList<>());
-        try {
+        try { // NOSONAR java:S2093: an ExecutorService is AutoCloseable from Java 19 only, and the baseline is 17
             Future<?> reader = pool.submit(() -> {
                 while (uploading.get()) {
                     long start = System.nanoTime();
@@ -145,7 +145,7 @@ class GcsTransportBenchmark {
         double seconds = elapsedNanos / 1e9;
         double mib = (double) segments * segmentBytes / (1 << 20);
         List<Long> sorted = new ArrayList<>(readNanos);
-        Collections.sort(sorted);
+        sorted.sort(null);
         System.out.printf(Locale.ROOT, "BENCH java=%s version=%s negotiated=%s clients=%d segments=%dx%dMiB concurrency=%d"
                         + " %s upload=%.1fs %.1fMiB/s reads=%d read-p50=%.0fms read-p95=%.0fms read-max=%.0fms%n",
                 Runtime.version().feature(), version, negotiated, clients, segments, segmentBytes >> 20, concurrency,

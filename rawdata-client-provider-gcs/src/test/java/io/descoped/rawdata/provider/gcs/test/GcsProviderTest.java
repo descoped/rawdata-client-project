@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -60,7 +61,12 @@ class GcsProviderTest {
      */
     @Test
     void theHttpVersionAndConnectionsAreConfigurable() {
-        for (String[] variant : new String[][]{{"http-1-1", "1"}, {"HTTP_2", "3"}, {"http-2", null}}) {
+        List<String[]> variants = new ArrayList<>(List.of(new String[]{"http-1-1", "1"}, new String[]{"HTTP_2", "3"},
+                new String[]{"http-2", null}));
+        if (Runtime.version().feature() >= 26) {
+            variants.add(new String[]{"http-3", null}); // over the fake's http://, the client falls back to HTTP/1.1
+        }
+        for (String[] variant : variants) {
             Map<String, String> configuration = FakeGcs.configuration(prefix());
             configuration.put("gcs.http.version", variant[0]);
             if (variant[1] != null) {
@@ -80,8 +86,6 @@ class GcsProviderTest {
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(http3));
             assertTrue(refused.getMessage().contains("gcs.http.version") && refused.getMessage().contains("Java 26"),
                     refused.getMessage());
-        } else {
-            RawdataClient.create(http3).close();
         }
         for (String[] wrong : new String[][]{{"gcs.http.version", "http-1-0"}, {"gcs.http.connections", "0"},
                 {"gcs.http.connections", "65"}}) {

@@ -71,17 +71,11 @@ final class BridgeConsumer implements RawdataConsumer {
                 }
                 RawdataMessage message = poll();
                 if (message != null) {
-                    if (future != null && !future.complete(message)) {
-                        synchronized (buffer) {
-                            buffer.addFirst(message); // cancelled or timed out meanwhile: kept for the next receive
-                        }
-                        return null;
-                    }
-                    return message;
+                    return handOver(message, future);
                 }
-                long remaining = deadline - System.nanoTime();
                 CompletableFuture<Void> request = asking;
                 if (request == null || request.isDone()) {
+                    long remaining = deadline - System.nanoTime();
                     if (asked && remaining <= 0) {
                         return null;
                     }
@@ -89,19 +83,43 @@ final class BridgeConsumer implements RawdataConsumer {
                     asking = request;
                     asked = true;
                 }
-                turn.unlock();
-                try {
-                    request.get();
-                } catch (ExecutionException e) {
-                    throw isClosed() ? new RawdataClosedException("The consumer of '" + topic + "' is closed")
-                            : BridgeRawdataClient.unwrap(e.getCause());
-                } finally {
-                    turn.lock();
-                }
+                awaitUnlocked(request);
             }
         } finally {
             turn.unlock();
         }
+    }
+
+    /**
+     * The message for a receive; for an asynchronous one, handed to its future, or kept for the next receive if the
+     * future is done meanwhile (cancelled or timed out).
+     */
+    private RawdataMessage handOver(RawdataMessage message, CompletableFuture<RawdataMessage> future) {
+        if (future == null || future.complete(message)) {
+            return message;
+        }
+        synchronized (buffer) {
+            buffer.addFirst(message);
+        }
+        return null;
+    }
+
+    /**
+     * Waits for the request in the bridge without holding the turn, so a seek can go meanwhile.
+     */
+    private void awaitUnlocked(CompletableFuture<Void> request) throws InterruptedException {
+        turn.unlock();
+        try {
+            request.get();
+        } catch (ExecutionException e) {
+            throw isClosed() ? closed() : BridgeRawdataClient.unwrap(e.getCause());
+        } finally {
+            turn.lock();
+        }
+    }
+
+    private RawdataClosedException closed() {
+        return new RawdataClosedException("The consumer of '" + topic + "' is closed");
     }
 
     private RawdataMessage poll() {
@@ -122,7 +140,7 @@ final class BridgeConsumer implements RawdataConsumer {
         ProtoWriter receive = new ProtoWriter().number(Protocol.HANDLE, handle).number(Protocol.RECEIVE_MAX_MESSAGES, BATCH)
                 .number(Protocol.RECEIVE_TIMEOUT_MILLIS, Math.min(timeoutMillis, SLICE_MILLIS));
         return client.connection().send(Protocol.RECEIVE, receive).thenAccept(result -> {
-            List<RawdataMessage> messages = Protocol.messages(result.message());
+            List<RawdataMessage> messages = Protocol.readMessages(result.message());
             synchronized (buffer) {
                 if (generation == asked) {
                     buffer.addAll(messages);
@@ -138,7 +156,7 @@ final class BridgeConsumer implements RawdataConsumer {
         try {
             client.threads().execute(() -> receiveInto(result));
         } catch (RejectedExecutionException e) {
-            result.completeExceptionally(new RawdataClosedException("The consumer of '" + topic + "' is closed"));
+            result.completeExceptionally(closed());
         }
         return result;
     }
@@ -151,7 +169,7 @@ final class BridgeConsumer implements RawdataConsumer {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt(); // the client is closing
-            result.completeExceptionally(new RawdataClosedException("The consumer of '" + topic + "' is closed"));
+            result.completeExceptionally(closed());
         } catch (RuntimeException e) {
             result.completeExceptionally(e);
         } catch (Error e) { // NOSONAR: the task's entry point; the caller's future gets the Error, which is rethrown
@@ -177,7 +195,7 @@ final class BridgeConsumer implements RawdataConsumer {
 
     private void checkOpen() {
         if (isClosed()) {
-            throw new RawdataClosedException("The consumer of '" + topic + "' is closed");
+            throw closed();
         }
     }
 

@@ -22,17 +22,20 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The rawdata bridge: a process that runs one rawdata client for a host in another language, which talks to it with
@@ -41,14 +44,22 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>
  * Each request runs on a thread of the bridge's own, so a receive that waits holds up no other request. The publishes,
  * receives and seeks of one handle run one at a time in the order they came, which keeps a producer's messages in the
- * order the host sent them; closing a handle runs at once, so closing a consumer wakes its receive.
+ * order the host sent them; closing a producer waits behind its publishes, closing a consumer runs at once and wakes
+ * its receive. {@code Close} waits for the requests that write (all but receives) before it closes the client.
  */
 public final class RawdataBridge {
 
     /**
-     * The most a receive puts in one answer, besides its first message (a single message may be larger).
+     * The most a receive puts in one answer; a single message may be larger, and is then answered alone.
      */
     static final int MAX_RECEIVE_BYTES = 16 * 1024 * 1024;
+
+    /**
+     * How long {@code Close} waits for the requests that write before it closes the client.
+     */
+    static final Duration CLOSE_WAIT = Duration.ofMinutes(1);
+
+    private static final System.Logger LOG = System.getLogger(RawdataBridge.class.getName());
 
     private final InputStream in;
     private final OutputStream out;
@@ -56,18 +67,19 @@ public final class RawdataBridge {
     private final Map<Long, Object> handles = new ConcurrentHashMap<>();
     private final Map<Long, Serial> serials = new ConcurrentHashMap<>();
     private final AtomicLong lastHandle = new AtomicLong();
-    private volatile RawdataClient client;
+    private final AtomicReference<RawdataClient> client = new AtomicReference<>();
+    private final Object writing = new Object();
+    private int writes; // guarded by writing: requests that write, running or queued
 
     RawdataBridge(InputStream in, OutputStream out) {
         this.in = in;
         this.out = out;
         AtomicInteger count = new AtomicInteger();
-        ThreadFactory factory = task -> {
+        this.threads = Executors.newCachedThreadPool(task -> {
             Thread thread = new Thread(task, "rawdata-bridge-" + count.incrementAndGet());
             thread.setDaemon(true);
             return thread;
-        };
-        this.threads = Executors.newCachedThreadPool(factory);
+        });
     }
 
     /**
@@ -87,21 +99,37 @@ public final class RawdataBridge {
     /**
      * Serves requests until {@code Close} or the end of the input, then closes the client.
      *
-     * @return the process's exit status: 0, or 1 if the input broke the protocol or failed
+     * @return the process's exit status: 0, or 1 if the input broke the protocol, the host could not be answered, or
+     * closing the client failed
      */
     int serve() {
+        int status = read();
+        return shutDown(status);
+    }
+
+    private int read() {
         try {
-            for (byte[] frame; (frame = Frames.read(in)) != null; ) {
-                if (!dispatch(frame)) {
+            Optional<byte[]> frame;
+            while ((frame = Frames.read(in)).isPresent()) {
+                if (!dispatch(frame.get())) {
                     return 0;
                 }
             }
             return 0; // the host's end of the pipe closed: it exited, or let go of the bridge
-        } catch (IOException | ProtocolException e) {
-            System.err.println("rawdata-bridge: " + e.getMessage());
+        } catch (IOException | UncheckedIOException | ProtocolException e) {
+            LOG.log(System.Logger.Level.ERROR, "rawdata-bridge stops: " + e.getMessage());
+            return 1;
+        }
+    }
+
+    private int shutDown(int status) {
+        try {
+            closeClient();
+            return status;
+        } catch (RuntimeException e) {
+            LOG.log(System.Logger.Level.ERROR, "rawdata-bridge: closing the client failed: " + e.getMessage());
             return 1;
         } finally {
-            closeClient();
             threads.shutdownNow();
         }
     }
@@ -137,26 +165,64 @@ public final class RawdataBridge {
                 answer(requestId, () -> open(args)); // before any other request: the client exists after it
                 return true;
             case Protocol.CLOSE:
+                awaitWrites();
                 answer(requestId, () -> {
                     closeClient();
                     return ok();
                 });
                 return false;
-            case Protocol.PUBLISH:
-            case Protocol.RECEIVE:
-            case Protocol.SEEK:
+            case Protocol.PUBLISH, Protocol.RECEIVE, Protocol.SEEK:
                 inOrder(requestId, requested, args);
                 return true;
             case Protocol.CLOSE_HANDLE:
                 if (handles.get(handleOf(args)) instanceof RawdataProducer) {
                     inOrder(requestId, requested, args); // after the publishes sent before it, asynchronous ones too
                 } else {
-                    threads.execute(() -> answer(requestId, () -> call(requested, args))); // wakes a receive that waits
+                    threads.execute(task(requestId, requested, args)); // wakes a receive that waits
                 }
                 return true;
             default:
-                threads.execute(() -> answer(requestId, () -> call(requested, args)));
+                threads.execute(task(requestId, requested, args));
                 return true;
+        }
+    }
+
+    /**
+     * A request as a task that answers it, counted among the writes unless it is a receive.
+     */
+    private Runnable task(long requestId, int call, ProtoReader arguments) {
+        if (call == Protocol.RECEIVE) {
+            return () -> answer(requestId, () -> call(call, arguments));
+        }
+        synchronized (writing) {
+            writes++;
+        }
+        return () -> {
+            try {
+                answer(requestId, () -> call(call, arguments));
+            } finally {
+                synchronized (writing) {
+                    writes--;
+                    writing.notifyAll();
+                }
+            }
+        };
+    }
+
+    /**
+     * Waits, at most {@link #CLOSE_WAIT}, until the requests that write are answered: a host that sends {@code Close}
+     * after a publish without waiting for its answer still gets the publish.
+     */
+    private void awaitWrites() {
+        long deadline = System.nanoTime() + CLOSE_WAIT.toNanos();
+        synchronized (writing) {
+            try {
+                for (long left = CLOSE_WAIT.toNanos(); writes > 0 && left > 0; left = deadline - System.nanoTime()) {
+                    TimeUnit.NANOSECONDS.timedWait(writing, left);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -172,7 +238,7 @@ public final class RawdataBridge {
             });
             return;
         }
-        serial.execute(() -> answer(requestId, () -> call(call, arguments)));
+        serial.execute(task(requestId, call, arguments));
     }
 
     private static long handleOf(ProtoReader arguments) {
@@ -198,21 +264,12 @@ public final class RawdataBridge {
                 return consumer(Fields.of(arguments));
             case Protocol.RECEIVE:
                 return receive(Fields.of(arguments));
-            case Protocol.SEEK: {
-                Fields fields = Fields.of(arguments);
-                handle(fields.number(Protocol.HANDLE), RawdataConsumer.class).seek(fields.number(Protocol.SEEK_TIMESTAMP));
-                return ok();
-            }
+            case Protocol.SEEK:
+                return seek(Fields.of(arguments));
             case Protocol.CLOSE_HANDLE:
                 return closeHandle(Fields.of(arguments).number(Protocol.HANDLE));
-            case Protocol.LAST_MESSAGE: {
-                RawdataMessage last = client().lastMessage(Fields.of(arguments).string(Protocol.TOPIC));
-                ProtoWriter messages = new ProtoWriter();
-                if (last != null) {
-                    messages.message(Protocol.MESSAGES, Protocol.message(last));
-                }
-                return new ProtoWriter().message(Protocol.MESSAGES_RESULT, messages);
-            }
+            case Protocol.LAST_MESSAGE:
+                return lastMessage(Fields.of(arguments).string(Protocol.TOPIC));
             case Protocol.FLUSH:
                 return flush(Fields.of(arguments).string(Protocol.TOPIC));
             default:
@@ -221,9 +278,6 @@ public final class RawdataBridge {
     }
 
     private ProtoWriter open(ProtoReader arguments) {
-        if (client != null) {
-            throw new IllegalStateException("The bridge's client is open already");
-        }
         Map<String, String> configuration = new LinkedHashMap<>();
         while (arguments.next()) {
             if (arguments.field() == Protocol.CONFIGURATION) {
@@ -233,7 +287,10 @@ public final class RawdataBridge {
                 arguments.skip();
             }
         }
-        client = RawdataClient.create(configuration);
+        if (client.get() != null) {
+            throw new IllegalStateException("The bridge's client is open already");
+        }
+        client.set(RawdataClient.create(configuration));
         return ok();
     }
 
@@ -269,38 +326,70 @@ public final class RawdataBridge {
         long cursor = fields.number(Protocol.CONSUMER_CURSOR);
         RawdataConsumer consumer = client().consumer(fields.string(Protocol.TOPIC),
                 cursor == 0 ? null : handle(cursor, RawdataCursor.class));
-        return handle(consumer, true);
+        return handle(new Reading(consumer), true);
     }
 
+    /**
+     * Answers the message held back by the last receive, or waits for one; then takes the messages already there,
+     * up to the count asked for and {@link #MAX_RECEIVE_BYTES}. A message that would carry the answer past that is held
+     * back for the next receive, so an answer is never larger than its first message or that limit.
+     */
     private ProtoWriter receive(Fields fields) throws InterruptedException {
-        RawdataConsumer consumer = handle(fields.number(Protocol.HANDLE), RawdataConsumer.class);
+        Reading reading = handle(fields.number(Protocol.HANDLE), Reading.class);
         long max = Math.max(1, fields.number(Protocol.RECEIVE_MAX_MESSAGES));
         long timeout = Math.min(Integer.MAX_VALUE, Math.max(0, fields.number(Protocol.RECEIVE_TIMEOUT_MILLIS)));
+        RawdataMessage message = reading.held != null ? reading.held : reading.consumer.receive((int) timeout, TimeUnit.MILLISECONDS);
+        reading.held = null;
         ProtoWriter messages = new ProtoWriter();
-        RawdataMessage message = consumer.receive((int) timeout, TimeUnit.MILLISECONDS);
         long count = 0;
         long bytes = 0;
         while (message != null) {
             messages.message(Protocol.MESSAGES, Protocol.message(message));
             count++;
-            for (String key : message.keys()) {
-                bytes += message.length(key);
-            }
-            if (count >= max || bytes >= MAX_RECEIVE_BYTES) {
-                break;
-            }
-            try {
-                message = consumer.receive(0, TimeUnit.MILLISECONDS);
-            } catch (RuntimeException e) {
-                break; // closed, or a failed read: the messages taken are answered; the next receive reads again
+            bytes += size(message);
+            message = count < max ? next(reading.consumer) : null;
+            if (message != null && bytes + size(message) > MAX_RECEIVE_BYTES) {
+                reading.held = message;
+                message = null;
             }
         }
         return new ProtoWriter().message(Protocol.MESSAGES_RESULT, messages);
     }
 
+    private static RawdataMessage next(RawdataConsumer consumer) throws InterruptedException {
+        try {
+            return consumer.receive(0, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException e) {
+            return null; // closed, or a failed read: the messages taken are answered; the next receive reads again
+        }
+    }
+
+    private static long size(RawdataMessage message) {
+        long bytes = 0;
+        for (String key : message.keys()) {
+            bytes += message.length(key);
+        }
+        return bytes;
+    }
+
+    private ProtoWriter seek(Fields fields) {
+        Reading reading = handle(fields.number(Protocol.HANDLE), Reading.class);
+        reading.held = null; // read before the seek, as a consumer's read-ahead
+        reading.consumer.seek(fields.number(Protocol.SEEK_TIMESTAMP));
+        return ok();
+    }
+
+    private ProtoWriter lastMessage(String topic) {
+        RawdataMessage last = client().lastMessage(topic);
+        ProtoWriter messages = new ProtoWriter();
+        if (last != null) {
+            messages.message(Protocol.MESSAGES, Protocol.message(last));
+        }
+        return new ProtoWriter().message(Protocol.MESSAGES_RESULT, messages);
+    }
+
     private ProtoWriter flush(String topic) {
-        RawdataClient open = client();
-        if (open instanceof AvroRawdataClient avro) {
+        if (client() instanceof AvroRawdataClient avro) {
             avro.flush(topic);
         }
         return ok();
@@ -350,20 +439,16 @@ public final class RawdataBridge {
     private ProtoWriter closeHandle(long handle) {
         Object opened = handles.remove(handle);
         serials.remove(handle);
-        if (opened instanceof AutoCloseable) {
-            try {
-                ((AutoCloseable) opened).close();
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Exception e) {
-                throw new IllegalStateException("Closing handle " + handle + " failed: " + e.getMessage(), e);
-            }
+        if (opened instanceof RawdataProducer producer) {
+            producer.close();
+        } else if (opened instanceof Reading reading) {
+            reading.consumer.close();
         }
         return ok();
     }
 
     private RawdataClient client() {
-        RawdataClient open = client;
+        RawdataClient open = client.get();
         if (open == null) {
             throw new IllegalStateException("The bridge's client is not open: the first request must be Open");
         }
@@ -371,7 +456,7 @@ public final class RawdataBridge {
     }
 
     private void closeClient() {
-        RawdataClient open = client;
+        RawdataClient open = client.getAndSet(null);
         if (open != null) {
             open.close();
         }
@@ -382,7 +467,8 @@ public final class RawdataBridge {
     }
 
     /**
-     * Runs a call and writes its answer, or its failure as an {@code Error}.
+     * Runs a call and writes its answer, or its failure as an {@code Error}. Every request is answered: a malformed
+     * call's fields too ({@code INVALID_ARGUMENT}), and an {@code Error}, which is then rethrown.
      */
     private void answer(long requestId, Call call) {
         byte[] result;
@@ -391,29 +477,24 @@ public final class RawdataBridge {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt(); // the bridge is closing
             result = failure(new RawdataClosedException("The rawdata bridge is closing"));
-        } catch (ProtocolException e) {
-            throw e;
         } catch (RuntimeException e) {
             result = failure(e);
         } catch (Error e) { // NOSONAR: answered, so that the host does not wait for ever, then rethrown
-            write(concat(new ProtoWriter().number(Protocol.RESPONSE_ID, requestId).toByteArray(), failure(e)));
+            write(requestId, failure(e));
             throw e;
         }
-        write(concat(new ProtoWriter().number(Protocol.RESPONSE_ID, requestId).toByteArray(), result));
+        write(requestId, result);
     }
 
     private static byte[] failure(Throwable failure) {
-        return new ProtoWriter().message(Protocol.ERROR, Protocol.error(failure)).toByteArray();
+        return new ProtoWriter().message(Protocol.ERROR, Protocol.errorOf(failure)).toByteArray();
     }
 
-    private static byte[] concat(byte[] first, byte[] second) {
-        byte[] both = new byte[first.length + second.length];
-        System.arraycopy(first, 0, both, 0, first.length);
-        System.arraycopy(second, 0, both, first.length, second.length);
-        return both;
-    }
-
-    private void write(byte[] response) {
+    private void write(long requestId, byte[] result) {
+        byte[] id = new ProtoWriter().number(Protocol.RESPONSE_ID, requestId).toByteArray();
+        byte[] response = new byte[id.length + result.length];
+        System.arraycopy(id, 0, response, 0, id.length);
+        System.arraycopy(result, 0, response, id.length, result.length);
         synchronized (out) {
             try {
                 Frames.write(out, response);
@@ -433,7 +514,22 @@ public final class RawdataBridge {
     }
 
     /**
-     * Runs one handle's tasks one at a time, in order, on the bridge's threads.
+     * A consumer, and the message its last receive held back. Only the handle's receives and seeks, one at a time,
+     * touch the held message.
+     */
+    private static final class Reading {
+
+        final RawdataConsumer consumer;
+        RawdataMessage held;
+
+        Reading(RawdataConsumer consumer) {
+            this.consumer = consumer;
+        }
+    }
+
+    /**
+     * Runs one handle's tasks one at a time, in order, on the bridge's threads. Each task runs on a task of its own,
+     * so a task that fails, even with an {@code Error}, holds up none after it.
      */
     private final class Serial {
 
@@ -448,20 +544,30 @@ public final class RawdataBridge {
                 }
                 running = true;
             }
-            threads.execute(this::drain);
+            schedule();
         }
 
-        private void drain() {
-            for (; ; ) {
-                Runnable task;
-                synchronized (tasks) {
-                    task = tasks.poll();
-                    if (task == null) {
-                        running = false;
-                        return;
-                    }
+        private void schedule() {
+            try {
+                threads.execute(this::runNext);
+            } catch (RejectedExecutionException e) {
+                // the bridge is shutting down: the tasks left are not answered, as the host is gone or closed it
+            }
+        }
+
+        private void runNext() {
+            Runnable task;
+            synchronized (tasks) {
+                task = tasks.poll();
+                if (task == null) {
+                    running = false;
+                    return;
                 }
+            }
+            try {
                 task.run();
+            } finally {
+                schedule();
             }
         }
     }
@@ -471,7 +577,7 @@ public final class RawdataBridge {
      */
     private static final class Fields {
 
-        private final Map<Integer, Object> values = new java.util.HashMap<>();
+        private final Map<Integer, Object> values = new HashMap<>();
 
         static Fields of(ProtoReader reader) {
             Fields fields = new Fields();

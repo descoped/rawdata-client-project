@@ -102,7 +102,7 @@ public final class BridgeRawdataClient implements RawdataClient {
     /**
      * The command that starts the bridge.
      */
-    static List<String> command(Map<String, String> configuration) {
+    static List<String> commandOf(Map<String, String> configuration) {
         String configured = configuration.get(COMMAND);
         if (configured != null && !configured.isBlank()) {
             return Arrays.asList(configured.trim().split("\\s+"));
@@ -127,7 +127,7 @@ public final class BridgeRawdataClient implements RawdataClient {
         Objects.requireNonNull(configuration, "configuration");
         providerConfiguration(configuration); // refuses a missing provider before a process starts
         try {
-            Process process = new ProcessBuilder(command(configuration)).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+            Process process = new ProcessBuilder(commandOf(configuration)).redirectError(ProcessBuilder.Redirect.INHERIT).start();
             return new BridgeConnection(process);
         } catch (IOException e) {
             throw new RawdataException("Starting the rawdata bridge failed: " + e.getMessage(), e);
@@ -262,7 +262,7 @@ public final class BridgeRawdataClient implements RawdataClient {
     public RawdataMessage lastMessage(String topic) {
         checkOpen();
         RawdataTopics.requireValid(topic);
-        List<RawdataMessage> last = Protocol.messages(call(Protocol.LAST_MESSAGE, new ProtoWriter().string(Protocol.TOPIC, topic)).message());
+        List<RawdataMessage> last = Protocol.readMessages(call(Protocol.LAST_MESSAGE, new ProtoWriter().string(Protocol.TOPIC, topic)).message());
         return last.isEmpty() ? null : last.get(0);
     }
 

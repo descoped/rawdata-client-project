@@ -101,11 +101,11 @@ final class Protocol {
     }
 
     /**
-     * An id as 16 bytes, big endian; null as null.
+     * An id as 16 bytes, big endian; null as no bytes (an absent id).
      */
     static byte[] bytes(UUID id) {
         if (id == null) {
-            return null;
+            return new byte[0];
         }
         return ByteBuffer.allocate(16).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits()).array();
     }
@@ -131,7 +131,7 @@ final class Protocol {
      */
     static ProtoWriter message(RawdataMessage message) {
         ProtoWriter writer = new ProtoWriter()
-                .bytes(MESSAGE_ID, bytes(message.id()))
+                .bytes(MESSAGE_ID, message.id() == null ? null : bytes(message.id()))
                 .string(MESSAGE_ORDERING_GROUP, message.orderingGroup())
                 .number(MESSAGE_SEQUENCE_NUMBER, message.sequenceNumber())
                 .string(MESSAGE_POSITION, message.position());
@@ -188,7 +188,7 @@ final class Protocol {
     /**
      * The messages of a {@code Messages}.
      */
-    static List<RawdataMessage> messages(ProtoReader reader) {
+    static List<RawdataMessage> readMessages(ProtoReader reader) {
         List<RawdataMessage> messages = new ArrayList<>();
         while (reader.next()) {
             if (reader.field() == MESSAGES) {
@@ -203,7 +203,7 @@ final class Protocol {
     /**
      * A failure as an {@code Error}, keeping what the host needs to throw the same exception.
      */
-    static ProtoWriter error(Throwable failure) {
+    static ProtoWriter errorOf(Throwable failure) {
         Code code;
         String topic = null;
         byte[] id = null;
@@ -222,7 +222,7 @@ final class Protocol {
             code = Code.RAWDATA;
         } else if (failure instanceof NullPointerException) {
             code = Code.NULL_ARGUMENT;
-        } else if (failure instanceof IllegalArgumentException) {
+        } else if (failure instanceof IllegalArgumentException || failure instanceof ProtocolException) {
             code = Code.INVALID_ARGUMENT;
         } else if (failure instanceof IllegalStateException) {
             code = Code.ILLEGAL_STATE;

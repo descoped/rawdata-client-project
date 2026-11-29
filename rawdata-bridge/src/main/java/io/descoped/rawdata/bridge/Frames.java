@@ -5,6 +5,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Optional;
 
 /**
  * Length-delimited frames on a stream: a varint byte count, then the message, as protobuf's delimited form.
@@ -23,18 +24,18 @@ final class Frames {
      * Reads the next frame.
      *
      * @param in the stream
-     * @return the message's bytes, or null if the stream ended between frames
+     * @return the message's bytes, or empty if the stream ended between frames
      * @throws IOException       if the stream fails
      * @throws EOFException      if it ends inside a frame
      * @throws ProtocolException if the length is malformed or larger than {@link #MAX_BYTES}
      */
-    static byte[] read(InputStream in) throws IOException {
+    static Optional<byte[]> read(InputStream in) throws IOException {
         long length = 0;
         for (int shift = 0; ; shift += 7) {
             int b = in.read();
             if (b < 0) {
                 if (shift == 0) {
-                    return null;
+                    return Optional.empty();
                 }
                 throw new EOFException("The stream ended inside a frame's length");
             }
@@ -53,7 +54,7 @@ final class Frames {
         if (frame.length < length) {
             throw new EOFException("The stream ended inside a frame of " + length + " bytes");
         }
-        return frame;
+        return Optional.of(frame);
     }
 
     /**

@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -130,7 +131,8 @@ class ProtocolTest {
      */
     @Test
     void aMalformedMessageIsAProtocolViolation() {
-        assertThrows(ProtocolException.class, () -> new ProtoReader(new byte[]{0x00}).next(), "field 0");
+        ProtoReader fieldZero = new ProtoReader(new byte[]{0x00});
+        assertThrows(ProtocolException.class, fieldZero::next, "field 0");
         ProtoReader groups = new ProtoReader(new byte[]{(byte) (1 << 3 | 3)});
         groups.next();
         assertThrows(ProtocolException.class, groups::skip, "wire type 3 (a group)");
@@ -177,7 +179,7 @@ class ProtocolTest {
         assertEquals("g", grouped.orderingGroup());
         assertNull(grouped.id(), "no id: the provider gives one");
         assertArrayEquals(new byte[0], grouped.get(""), "an entry with no key or value, and an unknown field");
-        assertEquals(List.of(), Protocol.messages(new ProtoReader(new ProtoWriter().number(9, 1).toByteArray())));
+        assertEquals(List.of(), Protocol.readMessages(new ProtoReader(new ProtoWriter().number(9, 1).toByteArray())));
     }
 
     /**
@@ -198,6 +200,7 @@ class ProtocolTest {
         roundTrip(new IllegalStateException("s"), IllegalStateException.class);
         roundTrip(new UnsupportedOperationException("u"), UnsupportedOperationException.class);
         roundTrip(new Protocol.NoSuchHandleException(7), RawdataClosedException.class);
+        roundTrip(new ProtocolException("a 15-byte id"), IllegalArgumentException.class);
         RawdataException internal = roundTrip(new ArithmeticException(), RawdataException.class);
         assertTrue(internal.getMessage().contains(ArithmeticException.class.getName()), internal.getMessage());
         assertEquals(Protocol.Code.INTERNAL, Protocol.Code.of(99));
@@ -206,7 +209,7 @@ class ProtocolTest {
     }
 
     private static <T extends RuntimeException> T roundTrip(RuntimeException failure, Class<T> type) {
-        return assertInstanceOf(type, Protocol.exception(new ProtoReader(Protocol.error(failure).toByteArray())));
+        return assertInstanceOf(type, Protocol.exception(new ProtoReader(Protocol.errorOf(failure).toByteArray())));
     }
 
     /**
@@ -222,16 +225,19 @@ class ProtocolTest {
         CodedInputStream coded = CodedInputStream.newInstance(out.toByteArray());
         assertEquals(300, coded.readRawVarint32(), "the length as protobuf reads it");
         ByteArrayInputStream in = new ByteArrayInputStream(out.toByteArray());
-        assertArrayEquals(large, Frames.read(in));
-        assertArrayEquals(new byte[0], Frames.read(in));
-        assertNull(Frames.read(in), "the end between frames");
-        assertThrows(EOFException.class, () -> Frames.read(new ByteArrayInputStream(new byte[]{(byte) 0x80})));
-        assertThrows(EOFException.class, () -> Frames.read(new ByteArrayInputStream(new byte[]{5, 1, 2})));
+        assertArrayEquals(large, Frames.read(in).orElseThrow());
+        assertArrayEquals(new byte[0], Frames.read(in).orElseThrow());
+        assertTrue(Frames.read(in).isEmpty(), "the end between frames");
+        ByteArrayInputStream cutLength = new ByteArrayInputStream(new byte[]{(byte) 0x80});
+        assertThrows(EOFException.class, () -> Frames.read(cutLength));
+        ByteArrayInputStream cutFrame = new ByteArrayInputStream(new byte[]{5, 1, 2});
+        assertThrows(EOFException.class, () -> Frames.read(cutFrame));
         ByteArrayOutputStream huge = new ByteArrayOutputStream();
         ProtoWriter.varint(huge, Frames.MAX_BYTES + 1L);
-        assertThrows(ProtocolException.class, () -> Frames.read(new ByteArrayInputStream(huge.toByteArray())));
-        byte[] sixBytes = {(byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, 1};
-        assertThrows(ProtocolException.class, () -> Frames.read(new ByteArrayInputStream(sixBytes)));
+        ByteArrayInputStream tooLarge = new ByteArrayInputStream(huge.toByteArray());
+        assertThrows(ProtocolException.class, () -> Frames.read(tooLarge));
+        ByteArrayInputStream sixBytes = new ByteArrayInputStream(new byte[]{(byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, 1});
+        assertThrows(ProtocolException.class, () -> Frames.read(sixBytes));
     }
 
     /**
@@ -243,7 +249,7 @@ class ProtocolTest {
         String proto = Files.readString(Path.of("src/main/proto/rawdata_bridge.proto"));
         Map<String, Integer> declared = new HashMap<>();
         Pattern message = Pattern.compile("message (\\w+) \\{(.*?)\\n}", Pattern.DOTALL);
-        Pattern field = Pattern.compile("(?m)^\\s+(?:optional |repeated )?[\\w.<>, ]+ (\\w+) = (\\d+);");
+        Pattern field = Pattern.compile("(?m)^ +(?:optional |repeated )?(?:map<\\w+, \\w+>|[\\w.]+) (\\w+) = (\\d+);");
         for (Matcher m = message.matcher(proto); m.find(); ) {
             for (Matcher f = field.matcher(m.group(2)); f.find(); ) {
                 declared.put(m.group(1) + "." + f.group(1), Integer.parseInt(f.group(2)));
@@ -280,7 +286,7 @@ class ProtocolTest {
         for (Field constant : Protocol.class.getDeclaredFields()) {
             if (Modifier.isStatic(constant.getModifiers()) && constant.getType() == int.class && !constant.getName().startsWith("MAP_")) {
                 String name = names.get(constant.getName());
-                assertTrue(name != null, "a name in the .proto for " + constant.getName());
+                assertNotNull(name, "a name in the .proto for " + constant.getName());
                 assertEquals(declared.get(name), constant.getInt(null), constant.getName() + " is " + name);
                 checked++;
             }

@@ -17,7 +17,7 @@ cd "$ROOT"
 echo "== build"
 ./mvnw --batch-mode --no-transfer-progress --quiet package -DskipTests \
   dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime.classpath \
-  -pl rawdata-client-api,rawdata-client-provider-avro,rawdata-client-provider-filesystem,rawdata-client-provider-postgres,rawdata-client-provider-gcs,rawdata-client-provider-s3 -am
+  -pl rawdata-client-api,rawdata-client-provider-avro,rawdata-client-provider-filesystem,rawdata-client-provider-postgres,rawdata-client-provider-gcs,rawdata-client-provider-s3,rawdata-bridge -am
 rm -rf "$WORK" && mkdir -p "$WORK/app"
 
 version="$(./mvnw --batch-mode --no-transfer-progress --quiet help:evaluate -Dexpression=project.version -DforceStdout)"
@@ -42,6 +42,9 @@ echo "   $(wc -l < "$WORK/modules.txt" | tr -d ' ') jars"
 echo "== jdeps"
 jdeps --multi-release 17 --module-path "$MODULES" --check io.descoped.rawdata.api,io.descoped.rawdata.provider.avro,io.descoped.rawdata.provider.filesystem,io.descoped.rawdata.provider.postgres,io.descoped.rawdata.provider.gcs,io.descoped.rawdata.provider.s3 \
   > "$WORK/jdeps.txt" 2>&1 || { cat "$WORK/jdeps.txt"; exit 1; }
+# The bridge is a program, not one of the providers the application finds: checked on a module path of its own.
+jdeps --multi-release 17 --module-path "$MODULES:$(jar_of rawdata-bridge)" --check io.descoped.rawdata.bridge \
+  >> "$WORK/jdeps.txt" 2>&1 || { cat "$WORK/jdeps.txt"; exit 1; }
 if grep -q -E 'unused|missing' "$WORK/jdeps.txt"; then
   cat "$WORK/jdeps.txt"
   echo "jdeps: the module declarations do not match the code"

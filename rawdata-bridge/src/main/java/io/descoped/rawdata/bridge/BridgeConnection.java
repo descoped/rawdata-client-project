@@ -10,7 +10,9 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The host's end of the bridge protocol: sends requests on the bridge's input and completes each request's future
@@ -29,7 +31,7 @@ final class BridgeConnection implements AutoCloseable {
     private final InputStream fromBridge;
     private final Map<Long, CompletableFuture<Result>> waiting = new ConcurrentHashMap<>();
     private final AtomicLong lastId = new AtomicLong();
-    private volatile RuntimeException ended; // why no response can come any more
+    private final AtomicReference<RuntimeException> ended = new AtomicReference<>(); // why no answer can come any more
 
     /**
      * A connection on a bridge process's standard input and output.
@@ -77,7 +79,7 @@ final class BridgeConnection implements AutoCloseable {
         } catch (IOException e) {
             end(new RawdataException("The rawdata bridge does not take requests: " + e.getMessage(), e));
         }
-        RuntimeException failure = ended; // after the put: a reader that ended meanwhile may have missed this one
+        RuntimeException failure = ended.get(); // after the put: a reader that ended meanwhile may have missed this one
         if (failure != null && waiting.remove(id) != null) {
             result.completeExceptionally(failure);
         }
@@ -86,8 +88,9 @@ final class BridgeConnection implements AutoCloseable {
 
     private void read() {
         try {
-            for (byte[] frame; (frame = Frames.read(fromBridge)) != null; ) {
-                answered(new ProtoReader(frame));
+            Optional<byte[]> frame;
+            while ((frame = Frames.read(fromBridge)).isPresent()) {
+                answered(new ProtoReader(frame.get()));
             }
             end(new RawdataException("The rawdata bridge ended" + exit()));
         } catch (IOException | RuntimeException e) {
@@ -138,13 +141,12 @@ final class BridgeConnection implements AutoCloseable {
     }
 
     private void end(RuntimeException failure) {
-        if (ended == null) {
-            ended = failure;
-        }
+        ended.compareAndSet(null, failure);
+        RuntimeException first = ended.get();
         for (Long id : waiting.keySet()) {
             CompletableFuture<Result> waiter = waiting.remove(id);
             if (waiter != null) {
-                waiter.completeExceptionally(ended);
+                waiter.completeExceptionally(first);
             }
         }
     }
@@ -153,7 +155,7 @@ final class BridgeConnection implements AutoCloseable {
      * Whether the bridge can still answer.
      */
     boolean isOpen() {
-        return ended == null;
+        return ended.get() == null;
     }
 
     /**

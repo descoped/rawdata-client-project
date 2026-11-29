@@ -44,7 +44,7 @@ Build it with `./mvnw -pl rawdata-bridge -am package -DskipTests`.
 A host starts it as:
 
 ```sh
-java -Xmx256m -XX:+UseSerialGC -jar rawdata-bridge-<version>/rawdata-bridge-<version>.jar
+java -Xmx1g -XX:+UseSerialGC -jar rawdata-bridge-<version>/rawdata-bridge-<version>.jar
 ```
 
 and writes requests to its standard input. The bridge needs Java 17 or later. Logs (warnings and errors of the
@@ -52,8 +52,9 @@ providers and their libraries) go to standard error; standard output carries the
 
 **Set the heap.** Without `-Xmx` the JVM sizes its heap from the machine's memory and keeps what it takes: in the
 measurement below, a bridge that published and read 20 MiB grew to about 430 MiB. With `-Xmx128m -XX:+UseSerialGC` it
-stayed at 142 MiB, equally fast. Size the heap to the largest publish (`rawdata.limits.max-publish-bytes`) and the
-consumers' read-ahead.
+stayed at 142 MiB, equally fast. A publish is held in the bridge as its frame and as the messages decoded from it, so
+give the heap at least three times the largest publish (`rawdata.limits.max-publish-bytes`, 256 MiB by default, so
+about 1 GiB), plus 16 MiB for each consumer that reads. With a smaller limit, such as 16 MiB, 128 MiB is enough.
 
 ## The protocol
 
@@ -81,7 +82,12 @@ Google's.
 Responses carry the id of their request and may come in any order, so a host may send the next request before the
 last is answered. The `Publish`, `Receive` and `Seek` requests of one handle run one at a time in the order sent: a
 producer's messages keep the host's order, also when it does not wait for each answer. Closing a producer waits
-behind its publishes; closing a consumer does not wait, and wakes its receive.
+behind its publishes; closing a consumer does not wait, and wakes its receive. `Close` waits, at most a minute, for
+the requests before it that write (all but receives), then closes the client.
+
+Every request is answered; one whose fields are malformed (an id that is not 16 bytes, a field of the wrong type)
+with `INVALID_ARGUMENT`, and the handle goes on. A frame that is not a request at all ends the bridge with exit
+status 1, and the host's waiting requests fail.
 
 **Failures** come as an `Error` with a code for each exception of the API (`WRITER_CONFLICT`, `DUPLICATE_ID`,
 `CLOSED`, `NO_SUCH_POSITION`, `INVALID_ARGUMENT` for a limit or a topic name the API refuses, `RAWDATA` for a store
@@ -103,7 +109,9 @@ signed numbers. A message published without an id gets one from the provider.
   it does for any process. A restarted bridge recovers the windows its predecessor left, at its first producer of the
   topic.
 - **Pull.** A consumer reads only when the host sends `Receive`. One `Receive` waits at most `timeout_millis` for the
-  first message, then takes the messages already there, up to `max_messages` and about 16 MiB.
+  first message, then takes the messages already there, up to `max_messages` and 16 MiB. A message that would carry
+  the answer past 16 MiB is held back for the next `Receive`, so an answer is never larger than 16 MiB or its one
+  message, and a frame never larger than 513 MiB.
 
 ## The `bridge` provider
 
@@ -154,6 +162,6 @@ providers.
 | `BridgeMemoryContractTest` | the contract tests through bridge processes running `memory` |
 | `BridgeFilesystemContractTest` | the contract tests of the Avro providers through bridge processes running `filesystem`, each client a process of its own |
 | `ProtocolTest` | the codec against protobuf-java, the field numbers against `rawdata_bridge.proto`, framing, malformed messages, every error code |
-| `RawdataBridgeTest` | the bridge in this JVM over pipes: requests out of order or for closed handles, a broken request (exit status 1), the end of the input, receives cut at 16 MiB, the provider's configuration and start failures |
+| `RawdataBridgeTest` | the bridge in this JVM over pipes: requests out of order or for closed handles, a malformed call answered while its handle goes on, a broken frame (exit status 1), `Close` waiting for publishes, the end of the input, receives cut at 16 MiB with a message held back and dropped by a seek, the provider's configuration and start failures |
 
 The bridge processes the tests start get the test JVM's JaCoCo agent, so their coverage counts.

@@ -105,7 +105,8 @@ class RawdataBridgeTest {
     @Test
     void misusedRequestsAreAnsweredWithErrors() throws Exception {
         InProcess bridge = new InProcess();
-        assertThrows(IllegalStateException.class, () -> bridge.call(Protocol.LAST_MESSAGE, new ProtoWriter().string(Protocol.TOPIC, "t")));
+        ProtoWriter topicT = new ProtoWriter().string(Protocol.TOPIC, "t");
+        assertThrows(IllegalStateException.class, () -> bridge.call(Protocol.LAST_MESSAGE, topicT));
         assertEquals(Protocol.OK, bridge.open().field());
         assertThrows(IllegalStateException.class, bridge::open);
         ProtoWriter unknown = new ProtoWriter().number(Protocol.HANDLE, 42);
@@ -114,10 +115,12 @@ class RawdataBridgeTest {
         assertThrows(RawdataClosedException.class, () -> bridge.call(Protocol.SEEK, unknown));
         assertEquals(Protocol.OK, bridge.call(Protocol.CLOSE_HANDLE, unknown).field(), "closing what is not open is fine");
         long producer = BridgeRawdataClient.handle(bridge.call(Protocol.OPEN_PRODUCER, new ProtoWriter().string(Protocol.TOPIC, "t")));
-        assertThrows(RawdataClosedException.class, () -> bridge.call(Protocol.SEEK, new ProtoWriter().number(Protocol.HANDLE, producer)),
-                "a producer is no consumer");
-        assertThrows(NullPointerException.class, () -> bridge.call(Protocol.OPEN_PRODUCER, new ProtoWriter()), "no topic");
-        assertThrows(IllegalArgumentException.class, () -> bridge.call(Protocol.OPEN_PRODUCER, new ProtoWriter().string(Protocol.TOPIC, "a/b")));
+        ProtoWriter seekProducer = new ProtoWriter().number(Protocol.HANDLE, producer);
+        assertThrows(RawdataClosedException.class, () -> bridge.call(Protocol.SEEK, seekProducer), "a producer is no consumer");
+        ProtoWriter noTopic = new ProtoWriter();
+        assertThrows(NullPointerException.class, () -> bridge.call(Protocol.OPEN_PRODUCER, noTopic), "no topic");
+        ProtoWriter badTopic = new ProtoWriter().string(Protocol.TOPIC, "a/b");
+        assertThrows(IllegalArgumentException.class, () -> bridge.call(Protocol.OPEN_PRODUCER, badTopic));
         assertEquals(Protocol.OK, bridge.call(Protocol.FLUSH, new ProtoWriter().string(Protocol.TOPIC, "t")).field(),
                 "memory publishes when publish returns: nothing to flush");
         assertEquals(Protocol.OK, bridge.call(Protocol.CLOSE, new ProtoWriter()).field());
@@ -137,12 +140,58 @@ class RawdataBridgeTest {
         RawdataException ended = assertThrows(RawdataException.class, () -> BridgeRawdataClient.await(waiting));
         assertTrue(ended.getMessage().contains("ended"), ended.getMessage());
         assertFalse(unknown.connection.isOpen());
-        assertThrows(RawdataException.class, () -> unknown.call(Protocol.CLOSE, new ProtoWriter()), "and every later request");
+        ProtoWriter close = new ProtoWriter();
+        assertThrows(RawdataException.class, () -> unknown.call(Protocol.CLOSE, close), "and every later request");
 
         InProcess garbage = new InProcess();
         garbage.toBridge.write(new byte[]{3, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF});
         garbage.toBridge.flush();
         assertEquals(1, garbage.exit.get(30, TimeUnit.SECONDS));
+    }
+
+    /**
+     * A request whose own fields are malformed is answered with an error, and its handle goes on: the publishes and
+     * the close after it are answered too.
+     */
+    @Test
+    void aMalformedCallIsAnsweredAndItsHandleGoesOn() throws Exception {
+        InProcess bridge = new InProcess();
+        bridge.open();
+        long producer = BridgeRawdataClient.handle(bridge.call(Protocol.OPEN_PRODUCER, new ProtoWriter().string(Protocol.TOPIC, "t")));
+        ProtoWriter fifteenByteId = new ProtoWriter().number(Protocol.HANDLE, producer).message(Protocol.PUBLISH_MESSAGES,
+                new ProtoWriter().bytes(Protocol.MESSAGE_ID, new byte[15]).string(Protocol.MESSAGE_POSITION, "p"));
+        CompletableFuture<BridgeConnection.Result> malformed = bridge.connection.send(Protocol.PUBLISH, fifteenByteId);
+        ProtoWriter good = new ProtoWriter().number(Protocol.HANDLE, producer).message(Protocol.PUBLISH_MESSAGES,
+                Protocol.message(RawdataMessage.builder().position("q").put("x", new byte[0]).build()));
+        CompletableFuture<BridgeConnection.Result> after = bridge.connection.send(Protocol.PUBLISH, good);
+        CompletableFuture<BridgeConnection.Result> closed = bridge.connection.send(Protocol.CLOSE_HANDLE,
+                new ProtoWriter().number(Protocol.HANDLE, producer));
+        assertThrows(IllegalArgumentException.class, () -> BridgeRawdataClient.await(malformed));
+        assertEquals(Protocol.OK, BridgeRawdataClient.await(after).field());
+        assertEquals(Protocol.OK, BridgeRawdataClient.await(closed).field());
+        List<RawdataMessage> last = Protocol.readMessages(bridge.call(Protocol.LAST_MESSAGE, new ProtoWriter().string(Protocol.TOPIC, "t")).message());
+        assertEquals("q", last.get(0).position());
+    }
+
+    /**
+     * Close waits for the publishes sent before it, even when the host did not wait for their answers.
+     */
+    @Test
+    void closeWaitsForThePublishesBeforeIt() throws Exception {
+        InProcess bridge = new InProcess();
+        bridge.open();
+        long producer = BridgeRawdataClient.handle(bridge.call(Protocol.OPEN_PRODUCER, new ProtoWriter().string(Protocol.TOPIC, "t")));
+        List<CompletableFuture<BridgeConnection.Result>> publishes = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+            publishes.add(bridge.connection.send(Protocol.PUBLISH, new ProtoWriter().number(Protocol.HANDLE, producer)
+                    .message(Protocol.PUBLISH_MESSAGES, Protocol.message(RawdataMessage.builder().position("p" + i)
+                            .put("x", new byte[64 * 1024]).build()))));
+        }
+        assertEquals(Protocol.OK, bridge.call(Protocol.CLOSE, new ProtoWriter()).field());
+        for (CompletableFuture<BridgeConnection.Result> publish : publishes) {
+            assertEquals(Protocol.OK, BridgeRawdataClient.await(publish).field(), "answered before the client closed");
+        }
+        assertEquals(0, bridge.exit.get(30, TimeUnit.SECONDS));
     }
 
     /**
@@ -157,8 +206,9 @@ class RawdataBridgeTest {
     }
 
     /**
-     * A receive answers at most about 16 MiB besides its first message, so a frame never grows past what one publish
-     * may carry; the rest comes with the next receive.
+     * A receive answers at most 16 MiB, or one larger message alone: a message that would carry an answer past it is
+     * held back for the next receive, so a frame never grows past one message of the largest publish. A seek drops
+     * the message held back, as it drops any read-ahead.
      */
     @Test
     void aReceiveIsCutAtSixteenMebibytes() throws Exception {
@@ -174,10 +224,18 @@ class RawdataBridgeTest {
         long consumer = BridgeRawdataClient.handle(bridge.call(Protocol.OPEN_CONSUMER, new ProtoWriter().string(Protocol.TOPIC, "big")));
         ProtoWriter receive = new ProtoWriter().number(Protocol.HANDLE, consumer).number(Protocol.RECEIVE_MAX_MESSAGES, 10)
                 .number(Protocol.RECEIVE_TIMEOUT_MILLIS, 1000);
-        assertEquals(2, Protocol.messages(bridge.call(Protocol.RECEIVE, receive).message()).size(), "18 MiB: cut after the second");
-        assertEquals(1, Protocol.messages(bridge.call(Protocol.RECEIVE, receive).message()).size());
-        assertEquals(0, Protocol.messages(bridge.call(Protocol.RECEIVE, new ProtoWriter().number(Protocol.HANDLE, consumer))
+        for (String position : List.of("a", "b", "c")) {
+            List<RawdataMessage> answer = Protocol.readMessages(bridge.call(Protocol.RECEIVE, receive).message());
+            assertEquals(List.of(position), answer.stream().map(RawdataMessage::position).toList(), "9 + 9 MiB is past 16: one at a time");
+        }
+        assertEquals(0, Protocol.readMessages(bridge.call(Protocol.RECEIVE, new ProtoWriter().number(Protocol.HANDLE, consumer))
                 .message()).size(), "nothing more, without waiting");
+
+        bridge.call(Protocol.PUBLISH, publish); // a, b and c again
+        assertEquals(1, Protocol.readMessages(bridge.call(Protocol.RECEIVE, receive).message()).size(), "a, with b held back");
+        bridge.call(Protocol.SEEK, new ProtoWriter().number(Protocol.HANDLE, consumer).number(Protocol.SEEK_TIMESTAMP, 0));
+        assertEquals("a", Protocol.readMessages(bridge.call(Protocol.RECEIVE, receive).message()).get(0).position(),
+                "the held message is dropped by the seek, which reads from the start");
     }
 
     /**
@@ -186,17 +244,18 @@ class RawdataBridgeTest {
      */
     @Test
     void theConfigurationOfTheBridgeProvider() {
-        assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "bridge")));
+        Map<String, String> noProvider = Map.of(RawdataClient.PROVIDER_KEY, "bridge");
+        assertThrows(IllegalArgumentException.class, () -> RawdataClient.create(noProvider));
         Map<String, String> forwarded = BridgeRawdataClient.providerConfiguration(Map.of(RawdataClient.PROVIDER_KEY, "bridge",
                 BridgeRawdataClient.PROVIDER, "filesystem", BridgeRawdataClient.COMMAND, "x", "filesystem.storage-folder", "/f"));
         assertEquals(Map.of(RawdataClient.PROVIDER_KEY, "filesystem", "filesystem.storage-folder", "/f"), forwarded);
-        assertEquals(List.of("rawdata-bridge", "--flag"), BridgeRawdataClient.command(Map.of(BridgeRawdataClient.COMMAND, " rawdata-bridge  --flag ")));
-        List<String> java = BridgeRawdataClient.command(Map.of(BridgeRawdataClient.JAVA_OPTIONS, "-Xmx64m -Dx=y"));
+        assertEquals(List.of("rawdata-bridge", "--flag"), BridgeRawdataClient.commandOf(Map.of(BridgeRawdataClient.COMMAND, " rawdata-bridge  --flag ")));
+        List<String> java = BridgeRawdataClient.commandOf(Map.of(BridgeRawdataClient.JAVA_OPTIONS, "-Xmx64m -Dx=y"));
         assertEquals(List.of("-Xmx64m", "-Dx=y"), java.subList(1, 3));
         assertEquals(RawdataBridge.class.getName(), java.get(java.size() - 1));
-        RawdataException missing = assertThrows(RawdataException.class, () -> RawdataClient.create(Map.of(
-                RawdataClient.PROVIDER_KEY, "bridge", BridgeRawdataClient.PROVIDER, "memory",
-                BridgeRawdataClient.COMMAND, "/no/such/rawdata-bridge")));
+        Map<String, String> noSuchCommand = Map.of(RawdataClient.PROVIDER_KEY, "bridge", BridgeRawdataClient.PROVIDER, "memory",
+                BridgeRawdataClient.COMMAND, "/no/such/rawdata-bridge");
+        RawdataException missing = assertThrows(RawdataException.class, () -> RawdataClient.create(noSuchCommand));
         assertTrue(missing.getMessage().contains("Starting the rawdata bridge"), missing.getMessage());
     }
 

@@ -468,7 +468,8 @@ The default is `service-account`, as in 2.x, so a configuration without `gcs.cre
 
 `application-default` takes the first of these that is there:
 
-1. the file named by `GOOGLE_APPLICATION_CREDENTIALS`: a service account key, or a gcloud user's credentials;
+1. the file named by `GOOGLE_APPLICATION_CREDENTIALS`: a service account key, or one of the files gcloud writes
+   (below);
 2. gcloud's `application_default_credentials.json`, written by `gcloud auth application-default login`, in
    `$CLOUDSDK_CONFIG`, else `%APPDATA%\gcloud` on Windows, else `~/.config/gcloud`;
 3. the metadata server of a Google Cloud runtime, if it answers within 2 seconds with `Metadata-Flavor: Google`.
@@ -487,14 +488,35 @@ application-default login`, or run on Google Cloud.
   The private key must be RSA in PKCS#8 PEM, as Google issues it.
 - **gcloud user** (`"type": "authorized_user"`): the refresh token, client id and client secret are exchanged for an
   access token at `token_uri`.
-- A `token_uri` must be https, or this machine's loopback address (`localhost`, `127.0.0.1`, `[::1]`, for a local
-  test server): a file with another `http://` one is refused when the client starts, since the request carries the
-  signed assertion, or the client secret and refresh token.
+- **Workforce identity federation user** (`"type": "external_account_authorized_user"`, written by
+  `gcloud auth application-default login --login-config=…`): someone who signs in through the organisation's
+  identity provider (SSO with Okta, Entra ID and the like) without a Google account. The refresh token is exchanged
+  at `token_url` (default `https://sts.googleapis.com/v1/oauthtoken`), with the client id and secret in HTTP Basic;
+  the file must have all three, as Google's libraries require. GCS accepts the federated token. A new refresh token in the answer is used from then on.
+- **Impersonated service account** (`"type": "impersonated_service_account"`, written by `gcloud auth
+  application-default login --impersonate-service-account=…`): the token of the file's `source_credentials` (a
+  gcloud user, a workforce user or a key) asks IAM Credentials' `generateAccessToken` at
+  `service_account_impersonation_url` for the account's token, for the storage scope, for an hour, through the
+  file's `delegates`. A key as the source asks for the `cloud-platform` scope, which `generateAccessToken` needs, as
+  Google's libraries do. If IAM refuses the source's token (401), the source fetches a new one and the call is tried
+  once more. The user needs `roles/iam.serviceAccountTokenCreator` on the account.
+- A user who signs in to Google through the organisation's SSO (Google Workspace or Cloud Identity with a SAML
+  identity provider) gets an ordinary `authorized_user` file from `gcloud auth application-default login`.
+- A `token_uri`, `token_url` or `service_account_impersonation_url` must be https, or this machine's loopback address (`localhost`, `127.0.0.1`, `[::1]`, for a local
+  test server): a file with another `http://` one, or one without a host, is refused when the client starts, since
+  the request carries the signed assertion, or the client secret and refresh token. Google's libraries no longer
+  check these URLs at all, and leave checking a file from elsewhere to the application: only use credentials files
+  you trust.
+- A file whose `universe_domain` is not `googleapis.com` is refused: its tokens are not for Google's public
+  endpoints.
 - **Metadata server**: `GET /computeMetadata/v1/instance/service-accounts/default/token` with
   `Metadata-Flavor: Google` gives a token for the runtime's service account.
 
 A token is kept until five minutes before it expires, or for half its lifetime if that is shorter, and shared by all
-requests of the client. One fetch runs at a time, outside any lock, and every request that needs a token meanwhile
+requests of the client. An answer without a positive `expires_in`, or an `expireTime` already past, is a failure, as
+in Google's libraries, not a token fetched again on every request. If a fetch fails while the held token is still
+good for more than three minutes (Google's libraries' expiration margin), the held token is used and the fetch tried
+again a second later. One fetch runs at a time, outside any lock, and every request that needs a token meanwhile
 takes its outcome: the token, or its failure, which stays the answer for a second, so that while Google's token
 endpoint is down or hangs the waiting requests do not each ask it again, one after another. If the thread that fetches
 is interrupted (a client closing), that is not the endpoint's failure: nothing is kept, and a waiting request fetches
@@ -504,9 +526,10 @@ retried with the request that needed it, and is never reported as throttling. A 
 
 ### What is not supported
 
-Workload identity federation (`"type": "external_account"`) and any other file type are refused with
-`IllegalArgumentException` naming the type and the supported ones. On GKE, Workload Identity works through the
-metadata server (`compute-engine` or `application-default`).
+Workload identity federation for workloads (`"type": "external_account"`, a token from AWS, Azure or another OIDC
+provider exchanged at STS) and any other file type are refused with `IllegalArgumentException` naming the type and
+the supported ones. On GKE, Workload Identity works through the metadata server (`compute-engine` or
+`application-default`).
 
 The account needs to create, read, list and delete objects in the bucket; `roles/storage.objectUser` covers that.
 Overwriting a metadata entry replaces an object, which GCS counts as a delete too.
@@ -519,7 +542,9 @@ Overwriting a metadata entry replaces an object, which GCS counts as a delete to
 | `IllegalArgumentException: Missing configuration 'gcs.bucket-name'` (or `local-temp-folder`) | a required key is blank; give it a value |
 | `IllegalArgumentException` naming `gcs.service-account.key-file` | `gcs.credential-provider` is `service-account`, the default, and no key file is set; set it, or choose another credential provider |
 | `RawdataException: Cannot load the service-account credentials` | the key file cannot be read; check the path and permissions |
-| `IllegalArgumentException: Credentials file … has type 'external_account'` | workload identity federation files are not supported; use a key, gcloud, or the metadata server |
+| `IllegalArgumentException: Credentials file … has type 'external_account'` | workload identity federation files for workloads are not supported; use a key, gcloud, or the metadata server |
+| `RefusedException … HTTP 400 … invalid_grant` for gcloud or workforce credentials | the sign-in expired or was revoked; run `gcloud auth application-default login` again (with `--login-config` for a workforce pool) |
+| `RefusedException … HTTP 403` for an impersonated service account | the user lacks `roles/iam.serviceAccountTokenCreator` on the account, or a delegate on the next |
 | `IllegalArgumentException: … has no RSA private key in PKCS#8 PEM` | the key file is damaged or not a Google service account key |
 | `RawdataException: Cannot load the application-default credentials` | none of the three sources was found; see [Application Default Credentials](#application-default-credentials) |
 | `IllegalArgumentException` naming `gcs.prefix` | the prefix starts with `/`, or is longer than 659 bytes |
@@ -558,6 +583,7 @@ Things to keep in mind:
 | `GcsClientTest` | retries, statuses, the CRC32C header, name encoding, paging, token retries and the 401 refresh, and the start of an object (its generation and size from the headers, a missing, empty or undescribed one) | a local `jdk.httpserver` playing GCS |
 | `GcsIntegrityTest` | the lost-response check by size and CRC32C, timeouts reported as throttling, a token endpoint's timeout not reported, an interrupted request not retried | a local server, and an HTTP client that always times out |
 | `GcsCredentialsTest` | the JWT, refresh tokens, the metadata server, token lifetimes, one fetch for requests refused together, a fetch that fails or is interrupted, Application Default Credentials in Google's order, refused file types | a local server playing Google's token endpoint and the metadata server |
+| `GcsFederatedCredentialsTest` | workforce identity federation users (STS, HTTP Basic, a rotated refresh token) and impersonated service accounts (`generateAccessToken`, delegates, the expire time), their refusals and failures | a local server playing Google's STS, token endpoint and IAM Credentials |
 | `GcsHttpTest` | requests spread over the HTTP clients in turn | nothing |
 | `GcsLiveContractTest` | the provider contract, unchanged but with 5 minutes per test instead of 60 seconds (every request crosses the internet), on the default HTTP version or `-Drawdata.gcs.live.http-version` | a real bucket, only with `-Drawdata.gcs.live=true` |
 | `GcsTransportBenchmarkTest` | upload throughput and range-read latency of an HTTP version and number of connections; reports, asserts nothing | a real bucket, only with `-Drawdata.gcs.bench=true` |

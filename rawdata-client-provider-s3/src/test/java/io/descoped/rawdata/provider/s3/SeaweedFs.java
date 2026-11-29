@@ -6,6 +6,7 @@ import org.testcontainers.images.builder.Transferable;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
 import java.io.InputStream;
@@ -33,6 +34,7 @@ final class SeaweedFs {
     private static final int PORT = 8333;
     private static final String PASSWORD = "changeit"; // NOSONAR: a throwaway key store of a test's own certificate
     private static final SSLContext TRUST;
+    private static final TrustManager[] TRUST_MANAGERS;
 
     @SuppressWarnings("resource") // stopped by Testcontainers when the JVM exits
     private static final GenericContainer<?> SERVER;
@@ -44,7 +46,8 @@ final class SeaweedFs {
             TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             trust.init(keys);
             TRUST = SSLContext.getInstance("TLS");
-            TRUST.init(null, trust.getTrustManagers(), null);
+            TRUST_MANAGERS = trust.getTrustManagers();
+            TRUST.init(null, TRUST_MANAGERS, null);
             Certificate certificate = keys.getCertificate("s3");
             Key key = keys.getKey("s3", PASSWORD.toCharArray());
             SERVER = new GenericContainer<>("chrislusf/seaweedfs:4.55")
@@ -86,6 +89,15 @@ final class SeaweedFs {
      */
     static HttpClient.Builder http(HttpClient.Version version) {
         return HttpClient.newBuilder().version(version).sslContext(TRUST).connectTimeout(S3Http.CONNECT_TIMEOUT);
+    }
+
+    /**
+     * The trust managers that trust the store's certificate, for the SDK's own HTTP client.
+     *
+     * @return the trust managers
+     */
+    static TrustManager[] trustManagers() {
+        return TRUST_MANAGERS.clone();
     }
 
     /**

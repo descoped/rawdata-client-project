@@ -463,6 +463,7 @@ packages); the JPMS smoke test (`src/it/jpms/run.sh`) covers the module path aga
 | `S3ProviderTest` | the object layout and content types, `AES256` on every put, configuration checks, every credential kind |
 | `S3AvroStoreTest` | failures as `IOException` (`NoSuchBucket`, unreachable endpoint), the KMS key on the put, 409 retries (a stub, as S3Mock never answers 409), ETag pinning, the size and CRC32C check before a download, throttling reports |
 | `S3LiveContractTest` | the same contract against real S3, only on request |
+| `S3HttpLocalBenchmarkTest` | the HTTP clients' own cost: uploads over TLS to SeaweedFS on this machine through `url-connection-client` and `S3Http`; only on request (`-Drawdata.s3.localbench=true`) |
 | `S3TransportBenchmarkTest` | segment uploads at a given concurrency through the provider's own S3 client, the throttling S3 reports meanwhile, and range reads while they run; only on request (`-Drawdata.s3.bench=true`), it reports and asserts nothing |
 
 Run them (needs Docker):
@@ -486,6 +487,11 @@ The **transport benchmark** runs only with `-Drawdata.s3.bench=true`, on the sam
 one `BENCH` line; `-Drawdata.s3.bench.concurrency` (16), `.segments` (4 times the concurrency, so the uploads run in
 waves and the slowest does not decide the figure) and `.segment-mib` (4) choose the run. Raise `.segments` with
 `.concurrency`: fewer segments than the concurrency run fewer at once, and the line's `in-flight` says how many did.
+`.http.version` and `.http.connections` set the provider's `s3.http.*` keys, and the line's `http` names them.
+
+`S3HttpLocalBenchmarkTest` (`-Drawdata.s3.localbench=true`, Docker) measures the HTTP clients' own cost without a
+network: segment uploads over TLS to SeaweedFS on the machine, through the SDK's `url-connection-client` and
+through `S3Http` on one and on four JDK clients, interleaved, one `LOCALBENCH` line each.
 
 ```sh
 AWS_PROFILE=<profile> ./mvnw verify -pl rawdata-client-provider-s3 -am -Drawdata.s3.bench=true \

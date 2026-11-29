@@ -57,6 +57,14 @@ class S3TransportBenchmarkTest {
         configuration.put(S3RawdataClientInitializer.REGION, region);
         // only for the window's size below, as the provider reads it; the benchmark buffers nothing on disk
         configuration.put(AvroUploadWindow.LOCAL_TEMP_FOLDER, System.getProperty("java.io.tmpdir"));
+        // the provider's HTTP keys, from -Drawdata.s3.bench.http.version and .http.connections
+        for (String key : List.of(S3RawdataClientInitializer.HTTP_VERSION, S3RawdataClientInitializer.HTTP_CONNECTIONS)) {
+            String value = System.getProperty("rawdata.s3.bench." + key.substring("s3.".length()));
+            if (value != null) {
+                configuration.put(key, value);
+            }
+        }
+        S3Http.Settings http = S3RawdataClientInitializer.httpSettings(configuration);
         S3Throttling throttling = new S3Throttling();
         AtomicInteger throttled = new AtomicInteger();
         // the provider's own response timeout: a window and the largest publish that closes it
@@ -67,7 +75,7 @@ class S3TransportBenchmarkTest {
             store.onThrottled(throttled::incrementAndGet);
             Throwable failure = null;
             try {
-                run(store, region, segments, segmentBytes, concurrency, throttled);
+                run(store, region, http, segments, segmentBytes, concurrency, throttled);
             } catch (Exception | Error e) { // NOSONAR java:S1181: kept as the first failure, the cleanup's added to it
                 failure = e;
                 throw e;
@@ -97,7 +105,7 @@ class S3TransportBenchmarkTest {
         }
     }
 
-    private static void run(S3AvroStore store, String region, int segments, int segmentBytes, int concurrency,
+    private static void run(S3AvroStore store, String region, S3Http.Settings http, int segments, int segmentBytes, int concurrency,
                             AtomicInteger throttled) throws Exception {
         store.create("read", 0, content(segmentBytes, -1)); // the object the consumer reads while the uploads run
 
@@ -144,7 +152,7 @@ class S3TransportBenchmarkTest {
             long elapsed = System.nanoTime() - start;
             uploading.set(false);
             reader.get(1, TimeUnit.MINUTES);
-            report(region, segments, segmentBytes, concurrency, elapsed, throttled.get(), readNanos, sequential);
+            report(region, http, segments, segmentBytes, concurrency, elapsed, throttled.get(), readNanos, sequential);
         } finally {
             uploading.set(false);
             pool.shutdownNow();
@@ -158,15 +166,15 @@ class S3TransportBenchmarkTest {
     }
 
     @SuppressWarnings("java:S106") // a benchmark run by hand reports on the console
-    private static void report(String region, int segments, int segmentBytes, int concurrency, long elapsedNanos,
-                               int throttled, List<Long> readNanos, String sequential) {
+    private static void report(String region, S3Http.Settings http, int segments, int segmentBytes, int concurrency,
+                               long elapsedNanos, int throttled, List<Long> readNanos, String sequential) {
         double seconds = elapsedNanos / 1e9;
         double mib = (double) segments * segmentBytes / (1 << 20);
         List<Long> sorted = new ArrayList<>(readNanos);
         sorted.sort(null);
-        System.out.printf(Locale.ROOT, "BENCH java=%s region=%s segments=%dx%dMiB concurrency=%d in-flight=%d %s upload=%.1fs"
+        System.out.printf(Locale.ROOT, "BENCH java=%s region=%s http=%s/%d segments=%dx%dMiB concurrency=%d in-flight=%d %s upload=%.1fs"
                         + " %.1fMiB/s throttled=%d reads=%d read-p50=%.0fms read-p95=%.0fms read-max=%.0fms%n",
-                Runtime.version().feature(), region, segments, segmentBytes >> 20, concurrency, Math.min(segments, concurrency),
+                Runtime.version().feature(), region, http.version(), http.connections(), segments, segmentBytes >> 20, concurrency, Math.min(segments, concurrency),
                 sequential, seconds,
                 mib / seconds, throttled, sorted.size(), millis(sorted, 0.5), millis(sorted, 0.95), millis(sorted, 1.0));
     }

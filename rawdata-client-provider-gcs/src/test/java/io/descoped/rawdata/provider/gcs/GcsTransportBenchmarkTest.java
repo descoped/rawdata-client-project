@@ -26,10 +26,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Measures the transport against real GCS (design review gcs-3): segment uploads at the upload limiter's concurrency,
  * and a consumer's small range reads while they run, for an HTTP version and a number of HTTP clients. Run only by
  * hand, with {@code -Drawdata.gcs.bench=true}, the live tests' bucket ({@code -Drawdata.gcs.live.bucket}) and a
- * service account key ({@code -Drawdata.gcs.live.key-file}), or without a key on a Compute Engine VM, as its service
- * account; {@code -Drawdata.gcs.bench.version}
- * (HTTP_1_1, HTTP_2, or HTTP_3 on a JDK that has it), {@code .clients}, {@code .segments}, {@code .segment-mib} and
- * {@code .concurrency} choose the run. It writes under {@code rawdata-client-test/bench-<uuid>/} and deletes what it
+ * service account key ({@code -Drawdata.gcs.live.key-file}), or without a key on Compute Engine or Cloud Run, as
+ * its service account; {@code -Drawdata.gcs.bench.version} (HTTP_1_1, HTTP_2, or HTTP_3 on a JDK that has it),
+ * {@code .clients}, {@code .segments}, {@code .segment-mib} and {@code .concurrency} choose the run. It writes under {@code rawdata-client-test/bench-<uuid>/} and deletes what it
  * wrote.
  */
 @EnabledIfSystemProperty(named = "rawdata.gcs.bench", matches = "true")
@@ -42,7 +41,7 @@ class GcsTransportBenchmarkTest {
     @SuppressWarnings("java:S2699") // a benchmark: it reports, it asserts nothing
     void uploadsAndRangeReads() throws Exception {
         String bucket = System.getProperty("rawdata.gcs.live.bucket");
-        String keyFile = System.getProperty("rawdata.gcs.live.key-file"); // none: the VM's service account
+        String keyFile = System.getProperty("rawdata.gcs.live.key-file"); // none: the metadata server's service account
         HttpClient.Version version = HttpClient.Version.valueOf(System.getProperty("rawdata.gcs.bench.version", "HTTP_2"));
         int clients = Integer.getInteger("rawdata.gcs.bench.clients", 1);
         int segments = Integer.getInteger("rawdata.gcs.bench.segments", 16);

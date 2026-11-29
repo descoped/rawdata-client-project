@@ -2,6 +2,11 @@
 
 ## 3.2.0
 
+- gcs: two more credentials files of gcloud, for people who sign in through their organisation:
+  `external_account_authorized_user` (workforce identity federation, SSO with Okta, Entra ID and the like, without a
+  Google account; the refresh token exchanged at Google's STS) and `impersonated_service_account` (a service account
+  impersonated with the user's token through IAM Credentials' `generateAccessToken`, for the storage scope). Both
+  are read from `GOOGLE_APPLICATION_CREDENTIALS` or gcloud's application-default file, as Google's libraries read them.
 - s3: no AWS SDK. The provider talks to S3's REST API on the JDK's own HTTP clients, with SigV4 signing, AWS's
   credential sources and the region chain done in the module; it now depends on the Avro engine and Jackson only,
   38 jars (about 12 MB) fewer: 9 instead of 47. HTTP/1.1, the default and all AWS S3 speaks, runs on `HttpURLConnection`: measured from

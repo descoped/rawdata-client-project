@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 /**
  * The {@code postgres} provider: topics in PostgreSQL 18. Configuration:
@@ -39,8 +40,8 @@ import java.util.TreeSet;
  *     <tr><td>{@code rawdata.postgres.consumer.wake-on-publish}</td><td>{@code true}: a publish wakes the client's
  *     waiting consumers of the topic, which read at once instead of at the next poll</td></tr>
  *     <tr><td>{@code rawdata.postgres.publish.lock-timeout-ms}</td><td>none: how long a publish waits for the topic's
- *     lock, or any other lock it needs, before it fails, writing nothing; without it, it waits as long as the holder
- *     does</td></tr>
+ *     lock, or any other lock it needs (creating the topic at its first write included, also a metadata write's),
+ *     before it fails, writing nothing; without it, it waits as long as the holder does</td></tr>
  *     <tr><td>{@code postgres.driver.tcp-keep-alive}</td><td>{@code false}: TCP keep-alive on the connections, so a
  *     server that vanished is noticed by the operating system</td></tr>
  *     <tr><td>{@code postgres.driver.ssl-mode}</td><td>pgjdbc's default, {@code prefer}: {@code disable},
@@ -74,11 +75,20 @@ public class PostgresRawdataClientInitializer implements RawdataClientInitialize
     private static final Set<String> SSL_MODES = Set.of("disable", "allow", "prefer", "require", "verify-ca", "verify-full");
     static final String APPLICATION_NAME = "rawdata-postgres";
 
+    private final Function<HikariConfig, HikariDataSource> dataSources;
+
     /**
      * Creates the initializer; called by the service loader.
      */
     public PostgresRawdataClientInitializer() {
-        // nothing to set up: the client is created in initialize
+        this(HikariDataSource::new);
+    }
+
+    /**
+     * @param dataSources makes the connection pool from its configuration; the tests wrap the pool's connections
+     */
+    PostgresRawdataClientInitializer(Function<HikariConfig, HikariDataSource> dataSources) {
+        this.dataSources = dataSources;
     }
 
     /**
@@ -122,7 +132,7 @@ public class PostgresRawdataClientInitializer implements RawdataClientInitialize
 
         HikariDataSource dataSource;
         try {
-            dataSource = new HikariDataSource(config);
+            dataSource = dataSources.apply(config);
         } catch (HikariPool.PoolInitializationException e) {
             // the database cannot be reached or does not exist: a store failure, as in every provider
             throw new RawdataException("PostgreSQL: " + e.getMessage(), e);

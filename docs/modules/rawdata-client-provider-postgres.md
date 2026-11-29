@@ -390,7 +390,7 @@ Pass these keys in the map given to `RawdataClient.create`. The whole map goes t
 | `rawdata.postgres.consumer.prefetch-size` | `100` | most messages a consumer reads per query; a positive whole number |
 | `rawdata.postgres.consumer.prefetch-poll-interval-when-empty` | `250` | milliseconds a consumer that found nothing waits before it queries again; a positive whole number |
 | `rawdata.postgres.consumer.wake-on-publish` | `true` | whether a publish wakes the same client's waiting consumers of the topic, which then query at once; `true` or `false` |
-| `rawdata.postgres.publish.lock-timeout-ms` | none | milliseconds a publish waits for the topic lock, or any other lock it needs (an operator's `ALTER TABLE`, say), before it fails with `RawdataException` (SQLState `55P03`), writing nothing; a positive whole number. Without it, a publish waits as long as the lock is held |
+| `rawdata.postgres.publish.lock-timeout-ms` | none | milliseconds a publish waits for the topic lock, or any other lock it needs (an operator's `ALTER TABLE`, say, or the creation lock when it creates the topic; a metadata write that creates the topic too), before it fails with `RawdataException` (SQLState `55P03`), writing nothing; a positive whole number. Without it, a publish waits as long as the lock is held |
 | `postgres.driver.tcp-keep-alive` | `false` | TCP keep-alive on the connections, so the operating system notices a server or network that vanished; `true` or `false` |
 | `postgres.driver.ssl-mode` | pgjdbc's, `prefer` | `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`, any case, as pgjdbc's `sslmode`. Only `verify-ca` and `verify-full` check the server's certificate |
 | `postgres.driver.ssl-root-cert` | pgjdbc's | the file of certificates that sign the server's, as pgjdbc's `sslrootcert`; only with `ssl-mode` `verify-ca` or `verify-full`, and refused with any other mode, where it would be ignored |
@@ -410,8 +410,10 @@ Choosing values:
   interval.
 - **`lock-timeout-ms`** bounds how long a publish waits behind another holder of the topic lock, for example a frozen
   old instance of the writer. The failed publish wrote nothing, so it can be retried; under contention, a short
-  timeout fails publishes that would only have waited their turn. No timeout cuts a statement that is already running:
-  a cut commit could leave the client unsure whether it wrote, and its next publish would report a writer conflict.
+  timeout fails publishes that would only have waited their turn. No timeout cuts a statement that is already running.
+- **A commit in doubt.** When the connection drops as a publish commits, the publish throws, though PostgreSQL may
+  have stored it. The client keeps the publish's greatest id: if the topic ends with it, the next publish does not
+  take it for another writer, so repeating the publish (a no-op if it was stored) and going on works.
 - **`tcp-keep-alive`** lets a connection to a server that vanished fail, instead of waiting for TCP's own timeouts,
   without limiting slow queries.
 - **`ssl-mode`**: `prefer`, pgjdbc's default, encrypts when the server offers it but checks no certificate; use

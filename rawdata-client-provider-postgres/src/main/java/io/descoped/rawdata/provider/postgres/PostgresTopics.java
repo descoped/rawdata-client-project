@@ -38,10 +38,16 @@ final class PostgresTopics {
     private final Jdbc jdbc;
     private final PostgresSchema schema;
     private final Map<String, Topic> known = new ConcurrentHashMap<>();
+    private final int lockTimeoutMillis;
 
-    PostgresTopics(Jdbc jdbc, PostgresSchema schema) {
+    /**
+     * @param lockTimeoutMillis how long creating a topic waits for the creation lock, or another lock it needs, as a
+     *                          publish waits for the topic's lock; 0 to wait as long as the holder does
+     */
+    PostgresTopics(Jdbc jdbc, PostgresSchema schema, int lockTimeoutMillis) {
         this.jdbc = jdbc;
         this.schema = schema;
+        this.lockTimeoutMillis = lockTimeoutMillis;
     }
 
     /**
@@ -67,6 +73,7 @@ final class PostgresTopics {
         }
         try {
             return jdbc.transaction("create topic " + topic, connection -> {
+                PostgresSchema.lockTimeout(connection, lockTimeoutMillis);
                 PostgresSchema.lock(connection, schema.name() + "." + topic);
                 Topic other = find(connection, topic); // another client may have created it while this one waited
                 return other != null ? other : createIn(connection, topic);

@@ -22,6 +22,11 @@
   closes, the publish queues its window at once, and a flush takes the publish lock within its own time. The upload
   thread removes an uploaded window only if the writer has not failed, checked under the same lock as the failure,
   and a writer's folder lock is released once.
+- postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
+  longer fences the client: its greatest id is kept as in doubt, and a topic that ends with it is not taken for another
+  writer, so repeating the publish and going on works; nor is a second failed commit right after it, rolled back.
+  `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the creation lock when a write creates its
+  topic.
 - `gcs` has opt-in live tests against a real bucket (`-Drawdata.gcs.live=true`, never in CI): the contract, and a
   token fetched again on expiry and on a 401. Both pass against Google.
 - Two guarantees in every provider, checked by the TCK (`aReturnedPublishSurvivesACrashAndLastMessageHoldsItOnceAProducerExists`,

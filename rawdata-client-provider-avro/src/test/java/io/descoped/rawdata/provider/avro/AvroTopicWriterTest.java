@@ -709,6 +709,80 @@ class AvroTopicWriterTest {
     }
 
     /**
+     * While a publish holds the topic's publish lock, waiting for room among the uploads, closing another producer
+     * of the open client waits for the lock at most the close timeout, and says that it was the lock it waited for.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void closingAProducerBehindAPublishWaitingForRoomTimesOutOnTheLock() throws Exception {
+        GatedStore store = new GatedStore();
+        store.gated = true;
+        AvroRawdataClient client = new AvroRawdataClient(store, new AvroUploadWindow(folder, 3600, 1, 64, 1, 1, 16, 3, 30),
+                RawdataLimits.DEFAULT, 10);
+        try {
+            RawdataProducer producer = client.producer("t");
+            RawdataProducer other = client.producer("t");
+            producer.publish(message("a", 1)); // sealed; its upload waits
+            assertTrue(store.uploading.await(10, TimeUnit.SECONDS));
+            Thread second = new Thread(() -> producer.publish(message("b", 1))); // waits for room, holding the lock
+            second.start();
+            awaitWaiting(second);
+            RawdataException timedOut = assertThrows(RawdataException.class, other::close);
+            assertTrue(timedOut.getMessage().contains("publish lock"), timedOut.getMessage());
+            store.release.countDown();
+            second.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(second.isAlive(), "the publish found room once the upload went on");
+        } finally {
+            store.release.countDown();
+            client.close();
+        }
+    }
+
+    /**
+     * A flush interrupted while it waits for the publish lock stops, keeps the interrupt, and says why.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aFlushInterruptedWhileWaitingForThePublishLockStops() throws Exception {
+        GatedStore store = new GatedStore();
+        store.gated = true;
+        AvroRawdataClient client = client(store, 1, 1);
+        try {
+            RawdataProducer producer = client.producer("t");
+            producer.publish(message("a", 1)); // sealed; its upload waits
+            assertTrue(store.uploading.await(10, TimeUnit.SECONDS));
+            Thread second = new Thread(() -> producer.publish(message("b", 1))); // waits for room, holding the lock
+            second.start();
+            awaitWaiting(second);
+            AtomicReference<Throwable> flushed = new AtomicReference<>();
+            AtomicReference<Boolean> interrupted = new AtomicReference<>();
+            Thread flushing = new Thread(() -> {
+                try {
+                    client.flush("t"); // no time limit: waits for the lock
+                } catch (Throwable e) { // NOSONAR: the test thread's outcome, checked below
+                    flushed.set(e);
+                    interrupted.set(Thread.currentThread().isInterrupted());
+                }
+            });
+            flushing.start();
+            awaitWaiting(flushing);
+            flushing.interrupt();
+            flushing.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(flushing.isAlive());
+            assertTrue(flushed.get() instanceof RawdataException && flushed.get().getMessage().contains("Interrupted"),
+                    String.valueOf(flushed.get()));
+            assertEquals(Boolean.TRUE, interrupted.get(), "the interrupt is kept");
+            store.release.countDown();
+            second.join(TimeUnit.SECONDS.toMillis(10));
+        } finally {
+            store.release.countDown();
+            client.close();
+        }
+    }
+
+    /**
      * Closing a producer waits for the windows sealed until then, not for those that other producers of the topic
      * seal afterwards: it returns once its own window is uploaded, though a later one still waits.
      *

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -15,8 +16,6 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -232,16 +231,23 @@ class GcsCredentialsTest {
         assertEquals(java.time.Duration.ofMinutes(55), GcsCredentials.Token.lifetime(java.time.Duration.ofHours(1)));
         assertEquals(java.time.Duration.ofSeconds(120), GcsCredentials.Token.lifetime(java.time.Duration.ofSeconds(240)));
         assertEquals(java.time.Duration.ZERO, GcsCredentials.Token.lifetime(java.time.Duration.ZERO));
-        try (LocalHttp google = new LocalHttp(request -> LocalHttp.Response.json(200, "{\"access_token\":\"t\",\"expires_in\":240}"))) {
+        AtomicInteger issued = new AtomicInteger(); // Google issues a new token each time
+        try (LocalHttp google = new LocalHttp(request -> LocalHttp.Response.json(200,
+                "{\"access_token\":\"t" + issued.incrementAndGet() + "\",\"expires_in\":240}"))) {
             MutableClock clock = new MutableClock();
             GcsCredentials credentials = new GcsCredentials.MetadataServer(google.root(), HTTP, clock);
             credentials.authorization();
             clock.now = clock.now.plusSeconds(119);
             credentials.authorization();
             assertEquals(1, google.requests.size());
-            credentials.invalidate();
-            credentials.authorization();
+            String refused = credentials.authorization().orElseThrow();
+            credentials.invalidate(refused);
+            String fresh = credentials.authorization().orElseThrow();
             assertEquals(2, google.requests.size());
+            // a request refused with the old token, answered after the new one was fetched, keeps the new one
+            credentials.invalidate(refused);
+            assertEquals(fresh, credentials.authorization().orElseThrow());
+            assertEquals(2, google.requests.size(), "requests refused together fetch one new token");
         }
     }
 
@@ -288,6 +294,87 @@ class GcsCredentialsTest {
         assertTrue(refused.getMessage().contains("not https") && !refused.getMessage().contains("secret-1"), refused.getMessage());
         user.put("token_uri", "https://oauth2.googleapis.com/token");
         GcsCredentials.fromFile(write("https.json", user), HTTP); // read; no token is asked for until a request
+    }
+
+    /**
+     * Without credentials a request goes without authorization, and a 401 has no token to drop.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void noCredentialsAuthorizeNothing() throws Exception {
+        assertFalse(GcsCredentials.NONE.authorizes());
+        assertEquals(Optional.empty(), GcsCredentials.NONE.authorization());
+    }
+
+    /**
+     * A token response without a token is a failure of the token endpoint, not a token.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aTokenResponseWithoutATokenFails() throws Exception {
+        try (LocalHttp metadata = new LocalHttp(request -> LocalHttp.Response.json(200, "{\"expires_in\":3600}"))) {
+            GcsCredentials credentials = new GcsCredentials.MetadataServer(metadata.root(), HTTP, Clock.systemUTC());
+            GcsCredentials.TokenException failed = assertThrows(GcsCredentials.TokenException.class, credentials::authorization);
+            assertTrue(failed.getMessage().contains("no access_token"), failed.getMessage());
+        }
+    }
+
+    /**
+     * An Error in a token fetch leaves no fetch behind for later requests to wait for: the next request fetches
+     * again and gets a token.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void anErrorInAFetchLeavesNoFetchToWaitFor() throws Exception {
+        try (LocalHttp metadata = new LocalHttp(request -> LocalHttp.Response.json(200, "{\"access_token\":\"t\",\"expires_in\":3600}"))) {
+            ScriptedHttp http = new ScriptedHttp(HTTP, () -> {
+                throw new AssertionError("test: an Error in the fetch");
+            });
+            GcsCredentials credentials = new GcsCredentials.MetadataServer(metadata.root(), http, Clock.systemUTC());
+            assertThrows(AssertionError.class, credentials::authorization);
+            assertEquals(Optional.of("Bearer t"), credentials.authorization(), "fetched again, not waited for");
+            assertEquals(2, http.requests());
+        }
+    }
+
+    /**
+     * A fetch that fails while its thread is interrupted reports the interrupt, with the failure as its cause, and
+     * keeps the flag.
+     */
+    @Test
+    void aFetchThatFailsWhileInterruptedReportsTheInterrupt() {
+        ScriptedHttp http = new ScriptedHttp(HTTP, () -> {
+            Thread.currentThread().interrupt();
+            throw new IOException("test: the connection was reset");
+        });
+        GcsCredentials credentials = new GcsCredentials.MetadataServer("http://127.0.0.1:1", http, Clock.systemUTC());
+        try {
+            InterruptedIOException interrupted = assertThrows(InterruptedIOException.class, credentials::authorization);
+            assertEquals("test: the connection was reset", interrupted.getCause().getMessage());
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt is kept");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    /**
+     * Looking for a metadata server stops at an interrupt and keeps the flag, instead of taking it for no server.
+     */
+    @Test
+    void lookingForAMetadataServerStopsAtAnInterrupt() {
+        ScriptedHttp http = new ScriptedHttp(HTTP, () -> {
+            throw new InterruptedException("test: interrupted");
+        });
+        GcsCredentials.MetadataServer metadata = new GcsCredentials.MetadataServer("http://127.0.0.1:1", http, Clock.systemUTC());
+        try {
+            assertThrows(InterruptedIOException.class, metadata::answers);
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt is kept");
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     /**
@@ -352,24 +439,5 @@ class GcsCredentialsTest {
         assertTrue(refused.getMessage().contains("external_account") && refused.getMessage().contains("service_account"), refused.getMessage());
         Path broken = write("broken.json", Map.of("type", "service_account", "client_email", "a@b", "private_key", "not a key"));
         assertThrows(IllegalArgumentException.class, () -> GcsCredentials.fromFile(broken, HTTP));
-    }
-
-    private static final class MutableClock extends Clock {
-        Instant now = Instant.parse("2026-11-18T12:00:00Z");
-
-        @Override
-        public ZoneOffset getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(java.time.ZoneId zone) {
-            return this;
-        }
-
-        @Override
-        public Instant instant() {
-            return now;
-        }
     }
 }

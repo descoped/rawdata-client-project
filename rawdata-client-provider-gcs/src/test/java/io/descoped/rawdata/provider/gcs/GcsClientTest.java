@@ -157,7 +157,8 @@ class GcsClientTest {
             }
 
             @Override
-            void invalidate() {
+            void invalidate(String rejected) {
+                assertEquals("Bearer 0", rejected, "the token GCS refused");
                 invalidated.incrementAndGet();
             }
         };

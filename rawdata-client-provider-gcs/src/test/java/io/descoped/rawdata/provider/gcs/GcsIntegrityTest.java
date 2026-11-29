@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -85,6 +86,51 @@ class GcsIntegrityTest {
         int reported = throttled.get();
         assertThrows(HttpTimeoutException.class, () -> client.generation("b", "o"));
         assertEquals(reported, throttled.get(), "not a read");
+    }
+
+    /**
+     * A token endpoint that times out is retried with the request, but is not throttling of the bucket: a segment
+     * upload whose token cannot be fetched is not reported, so the upload limiter does not halve for it.
+     */
+    @Test
+    void aTokenEndpointTimeoutIsNotReportedAsThrottling() {
+        AtomicInteger throttled = new AtomicInteger();
+        MutableClock clock = new MutableClock();
+        // the real token fetch, whose request to the metadata server times out
+        GcsCredentials slowEndpoint = new GcsCredentials.MetadataServer("http://metadata.invalid", new TimingOut(), clock);
+        GcsClient client = new GcsClient(new TimingOut(), "https://localhost", slowEndpoint, millis -> {
+            clock.now = clock.now.plus(GcsCredentials.Token.FAILURE_KEPT); // each attempt asks again
+        }, 60_000);
+        client.onThrottled(throttled::incrementAndGet);
+        GcsCredentials.TokenException failed = assertThrows(GcsCredentials.TokenException.class,
+                () -> client.upload("b", "s", "avro/binary", new byte[]{1}, 0, true));
+        assertInstanceOf(HttpTimeoutException.class, failed.getCause(), "the cause is kept");
+        assertEquals(0, throttled.get(), "the token endpoint is not the bucket");
+    }
+
+    /**
+     * An interrupted request (a client closing) stops at once: it does not spend its attempts, and the thread keeps
+     * its interrupt.
+     */
+    @Test
+    void anInterruptedRequestIsNotRetried() {
+        AtomicInteger asked = new AtomicInteger();
+        GcsCredentials counting = new GcsCredentials() {
+            @Override
+            Optional<String> authorization() {
+                asked.incrementAndGet();
+                return Optional.empty();
+            }
+        };
+        GcsClient client = new GcsClient(new TimingOut(), "https://localhost", counting, millis -> { }, 60_000);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(IOException.class, () -> client.generation("b", "o"));
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt is kept");
+            assertEquals(1, asked.get(), "one attempt, not the budget's 16");
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     /**

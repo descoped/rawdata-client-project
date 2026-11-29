@@ -53,6 +53,9 @@ abstract class GcsCredentials {
 
     private static final Duration REFRESH_MARGIN = Duration.ofMinutes(5);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+    /** The scheme of an access token in an {@code Authorization} header. */
+    static final String BEARER = "Bearer ";
+    private static final String TOKEN_FAILED = "Getting an access token for ";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /**
@@ -62,6 +65,11 @@ abstract class GcsCredentials {
         @Override
         Optional<String> authorization() {
             return Optional.empty();
+        }
+
+        @Override
+        boolean authorizes() {
+            return false;
         }
 
         @Override
@@ -79,18 +87,49 @@ abstract class GcsCredentials {
     abstract Optional<String> authorization() throws IOException;
 
     /**
-     * Forgets a kept token, so that the next {@link #authorization()} fetches a new one: after GCS refused the
-     * token (401), for example because it was revoked or the clock is off.
+     * Whether requests carry a token, so that a 401 is worth a new one.
+     *
+     * @return true unless these are no credentials
      */
-    void invalidate() {
+    boolean authorizes() {
+        return true;
+    }
+
+    /**
+     * Forgets the kept token if it is the one GCS refused (401, for example revoked, or the clock is off), so that the
+     * next {@link #authorization()} fetches a new one. A token fetched since, by another request that was refused
+     * too, is kept: requests refused together fetch one new token, not one each.
+     *
+     * @param rejected the {@code Authorization} value the refused request carried, or null if none
+     */
+    void invalidate(String rejected) {
         // nothing is kept by default
+    }
+
+    /**
+     * Getting a token failed: the token endpoint or the metadata server, not the bucket. Retried like the request,
+     * and never reported as throttling of uploads. Anything the fetch throws becomes one, a {@code RuntimeException}
+     * too, so the requests waiting for the fetch and the one that fetched get the same failure; a bug in building the
+     * token request therefore shows only once the retries are spent ({@code retry.max-seconds}).
+     */
+    static class TokenException extends IOException {
+
+        private static final long serialVersionUID = 1L;
+
+        TokenException(String message) {
+            super(message);
+        }
+
+        TokenException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /**
      * Google refused to give a token (a 4xx from the token endpoint, such as {@code invalid_grant}): retrying does
      * not help.
      */
-    static final class RefusedException extends IOException {
+    static final class RefusedException extends TokenException {
 
         private static final long serialVersionUID = 1L;
 
@@ -260,7 +299,7 @@ abstract class GcsCredentials {
                 synchronized (this) {
                     Instant now = clock.instant();
                     if (accessToken != null && now.isBefore(refreshAt)) {
-                        return Optional.of("Bearer " + accessToken);
+                        return Optional.of(BEARER + accessToken);
                     }
                     if (failed != null && now.isBefore(failedUntil)) {
                         throw copy(failed);
@@ -273,7 +312,7 @@ abstract class GcsCredentials {
                 }
                 String token = fetcher ? fetch(outcome) : await(outcome);
                 if (token != null) {
-                    return Optional.of("Bearer " + token);
+                    return Optional.of(BEARER + token);
                 }
                 // the fetcher was interrupted: its interrupt is its own, so this request fetches again
             }
@@ -294,39 +333,57 @@ abstract class GcsCredentials {
          * Fetches a token, outside the lock, and hands its outcome to every request waiting for it.
          */
         private String fetch(CompletableFuture<String> outcome) throws IOException {
-            Instant asked = clock.instant();
             try {
+                Instant asked = clock.instant();
                 JsonNode response = call(tokenRequest());
                 String fetched = response.path("access_token").asText("");
                 if (fetched.isEmpty()) {
-                    throw new IOException("The token response of " + this + " has no access_token");
+                    throw new TokenException("The token response of " + this + " has no access_token");
                 }
+                Instant refresh = asked.plus(lifetime(Duration.ofSeconds(Math.max(0, response.path("expires_in").asLong(0)))));
                 synchronized (this) {
                     accessToken = fetched;
-                    refreshAt = asked.plus(lifetime(Duration.ofSeconds(Math.max(0, response.path("expires_in").asLong(0)))));
+                    refreshAt = refresh;
                     failed = null;
                     fetching = null;
                 }
                 outcome.complete(fetched);
                 return fetched;
-            } catch (IOException | RuntimeException | Error e) { // NOSONAR: every waiter gets the outcome, then it is rethrown
-                if (e instanceof InterruptedIOException) { // this thread's interrupt, not the token endpoint's failure
-                    synchronized (this) {
-                        fetching = null;
-                    }
-                    outcome.completeExceptionally(new FetcherInterrupted());
-                    throw e;
+            } catch (IOException | RuntimeException e) {
+                if (Thread.currentThread().isInterrupted()) { // this thread's interrupt, not the endpoint's failure
+                    end(outcome, new FetcherInterrupted(), false);
+                    throw e instanceof InterruptedIOException interrupted ? interrupted : interrupted(e);
                 }
-                IOException failure = e instanceof IOException io ? io : new IOException("Getting an access token for "
-                        + this + " failed: " + e, e);
-                synchronized (this) {
+                TokenException failure = e instanceof TokenException token ? token
+                        : new TokenException(TOKEN_FAILED + this + " failed: " + e, e);
+                end(outcome, failure, true);
+                throw failure; // the same failure the waiting requests get
+            } finally {
+                if (!outcome.isDone()) { // an Error: the waiting requests must not wait for ever
+                    end(outcome, new TokenException(TOKEN_FAILED + this + " failed"), false);
+                }
+            }
+        }
+
+        /**
+         * Ends a fetch that failed: no fetch is in flight any more, the waiting requests get the failure, and it is
+         * kept for {@link #FAILURE_KEPT} if it is the endpoint's.
+         */
+        private void end(CompletableFuture<String> outcome, IOException failure, boolean keep) {
+            synchronized (this) {
+                fetching = null;
+                if (keep) {
                     failed = failure;
                     failedUntil = clock.instant().plus(FAILURE_KEPT);
-                    fetching = null;
                 }
-                outcome.completeExceptionally(failure);
-                throw e;
             }
+            outcome.completeExceptionally(failure);
+        }
+
+        private static InterruptedIOException interrupted(Exception cause) {
+            InterruptedIOException interrupted = new InterruptedIOException("Interrupted while getting an access token");
+            interrupted.initCause(cause);
+            return interrupted;
         }
 
         private String await(CompletableFuture<String> outcome) throws IOException {
@@ -350,7 +407,7 @@ abstract class GcsCredentials {
          */
         private static IOException copy(IOException failure) {
             IOException copy = failure instanceof RefusedException ? new RefusedException(failure.getMessage())
-                    : new IOException(failure.getMessage());
+                    : new TokenException(failure.getMessage());
             copy.initCause(failure);
             return copy;
         }
@@ -366,8 +423,10 @@ abstract class GcsCredentials {
         }
 
         @Override
-        final synchronized void invalidate() {
-            accessToken = null;
+        final synchronized void invalidate(String rejected) {
+            if (accessToken != null && (BEARER + accessToken).equals(rejected)) {
+                accessToken = null;
+            }
         }
 
         final Clock clock() {
@@ -384,9 +443,9 @@ abstract class GcsCredentials {
                 int status = response.statusCode();
                 if (status != 200) {
                     // the body of an OAuth error names the problem (invalid_grant, …) and holds no secret
-                    String message = "Getting an access token for " + this + " failed: HTTP " + status + " "
+                    String message = TOKEN_FAILED + this + " failed: HTTP " + status + " "
                             + new String(response.body(), StandardCharsets.UTF_8);
-                    throw GcsClient.retryable(status) ? new IOException(message) : new RefusedException(message);
+                    throw GcsClient.retryable(status) ? new TokenException(message) : new RefusedException(message);
                 }
                 return JSON.readTree(response.body());
             } catch (InterruptedException e) {
@@ -525,7 +584,7 @@ abstract class GcsCredentials {
         /**
          * Whether a metadata server answers here.
          */
-        boolean answers() {
+        boolean answers() throws InterruptedIOException {
             HttpRequest probe = HttpRequest.newBuilder(URI.create(root + "/computeMetadata/v1/")).timeout(PROBE_TIMEOUT)
                     .header(METADATA_FLAVOR, GOOGLE).GET().build();
             try {
@@ -535,7 +594,9 @@ abstract class GcsCredentials {
                 return false;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return false;
+                InterruptedIOException interrupted = new InterruptedIOException("Interrupted while looking for a metadata server");
+                interrupted.initCause(e);
+                throw interrupted;
             }
         }
 

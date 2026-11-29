@@ -24,7 +24,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,10 +70,13 @@ public final class RawdataBridge {
      */
     static final int PROTOCOL_VERSION = 1;
 
+    private static final String BRIDGE_PROVIDER = "bridge";
+
     /**
-     * How long a receive waits in its consumer at a time, between its checks for a seek that overtook it.
+     * How long a receive waits in its consumer at a time, between its checks for a seek that overtook it: a seek waits
+     * at most that long for a receive that waits.
      */
-    static final long WAIT_SLICE_MILLIS = 1000;
+    static final long WAIT_SLICE_MILLIS = 250;
 
     private static final System.Logger LOG = System.getLogger(RawdataBridge.class.getName());
 
@@ -260,38 +265,20 @@ public final class RawdataBridge {
             return;
         }
         long seeks = reading.seeks.get();
-        reading.receives.incrementAndGet();
-        inOrder(requestId, () -> {
-            try {
-                return receive(Fields.of(arguments), seeks);
-            } finally {
-                reading.receives.decrementAndGet();
-            }
-        }, handleOf(arguments), true);
+        inOrder(requestId, () -> receive(Fields.of(arguments), seeks), handleOf(arguments), true);
     }
 
     /**
-     * Queues a seek behind the handle's receives, and wakes a receive that waits: answered empty, as the seek overtook
-     * it, and the queued seek then reads again from the new position.
+     * Queues a seek behind the handle's receives, counting it as it comes: a receive queued before it, or waiting, sees
+     * the count change and is answered empty, within {@link #WAIT_SLICE_MILLIS}. Only the queued seek moves the
+     * consumer, in the handle's order.
      */
     private void seekInOrder(long requestId, ProtoReader arguments) {
         Object opened = handles.get(handleOf(arguments));
         if (opened instanceof Reading reading) {
             reading.seeks.incrementAndGet();
-            if (reading.receives.get() > 0) { // one runs or is queued: woken, or it would wait out its timeout
-                long timestamp = Fields.of(arguments.copy()).number(Protocol.SEEK_TIMESTAMP);
-                threads.execute(() -> wake(reading, timestamp));
-            }
         }
         inOrder(requestId, Protocol.SEEK, arguments);
-    }
-
-    private static void wake(Reading reading, long timestamp) {
-        try {
-            reading.consumer.seek(timestamp);
-        } catch (RuntimeException e) {
-            // closed meanwhile, or the store failed: the queued seek answers with it
-        }
     }
 
     /**
@@ -323,7 +310,7 @@ public final class RawdataBridge {
         return 0;
     }
 
-    private ProtoWriter call(int call, ProtoReader arguments) throws InterruptedException {
+    private ProtoWriter call(int call, ProtoReader arguments) {
         switch (call) {
             case Protocol.OPEN_PRODUCER:
                 return handle(client().producer(Fields.of(arguments).string(Protocol.TOPIC)), true);
@@ -384,7 +371,9 @@ public final class RawdataBridge {
     static List<String> providers() {
         return ServiceLoader.load(RawdataClientInitializer.class).stream()
                 .map(provider -> provider.type().getAnnotation(ProviderName.class))
-                .filter(Objects::nonNull).map(ProviderName::value).sorted().toList();
+                .filter(Objects::nonNull).map(ProviderName::value)
+                .filter(name -> !BRIDGE_PROVIDER.equals(name)) // a bridge in a bridge is no use
+                .sorted().toList();
     }
 
     /**
@@ -431,50 +420,70 @@ public final class RawdataBridge {
     }
 
     /**
-     * Answers the batch the host has not acknowledged, again; otherwise waits for a message, then takes the messages
-     * already there, up to the count asked for and {@link #MAX_RECEIVE_BYTES}. A message that would carry the answer
-     * past that is held back for the next receive, so an answer is never larger than its first message or that limit.
-     * A receive that a later seek overtook is answered empty: the seek reads again from its position.
+     * Answers the messages read and not acknowledged, then waits for more: up to the count asked for and
+     * {@link #MAX_RECEIVE_BYTES}, as a batch of its own. The host acknowledges the last batch it delivered with the next
+     * receive, which drops those messages; a batch it did not acknowledge stays at the front, and the next receive
+     * answers it again, cut to that receive's count, under a new number. A message that would carry an answer past the
+     * limit waits for the next receive, so an answer is never larger than its first message or that limit. A receive
+     * that a later seek overtook is answered empty: the seek drops what was read and reads from its position.
      *
      * @param seeks the seeks sent before this receive
      */
     private ProtoWriter receive(Fields fields, long seeks) throws InterruptedException {
         Reading reading = handle(fields.number(Protocol.HANDLE), Reading.class);
-        long ack = fields.number(Protocol.RECEIVE_ACK);
-        if (reading.unacknowledged != null && ack < reading.batch) {
-            return batch(reading.unacknowledged, reading.batch); // the host did not deliver it: once more
+        if (fields.number(Protocol.RECEIVE_ACK) == reading.batch) {
+            for (int i = 0; i < reading.answered; i++) {
+                reading.pending.removeFirst(); // delivered
+            }
         }
-        reading.unacknowledged = null;
+        reading.answered = 0;
         long max = Math.max(1, fields.number(Protocol.RECEIVE_MAX_MESSAGES));
         long timeout = Math.min(Integer.MAX_VALUE, Math.max(0, fields.number(Protocol.RECEIVE_TIMEOUT_MILLIS)));
-        RawdataMessage message = reading.held;
-        reading.held = null;
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
-        for (boolean first = true; message == null && reading.seeks.get() == seeks; first = false) {
+        for (boolean first = true; reading.pending.isEmpty() && reading.seeks.get() == seeks; first = false) {
             long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
             if (!first && remaining <= 0) {
                 break;
             }
-            // in slices: a seek's wake-up that comes just before the wait starts delays the answer by one slice at most
-            message = reading.consumer.receive((int) Math.min(Math.max(0, remaining), WAIT_SLICE_MILLIS), TimeUnit.MILLISECONDS);
+            // in slices, so that a seek sent meanwhile is seen within one
+            RawdataMessage message = reading.consumer.receive((int) Math.min(Math.max(0, remaining), WAIT_SLICE_MILLIS),
+                    TimeUnit.MILLISECONDS);
+            if (message != null) {
+                reading.pending.addLast(message);
+            }
+        }
+        if (reading.seeks.get() != seeks) {
+            return batch(List.of(), 0); // overtaken by a seek, which drops what was read
         }
         List<RawdataMessage> taken = new ArrayList<>();
         long bytes = 0;
-        while (message != null) {
+        Iterator<RawdataMessage> read = reading.pending.iterator();
+        int known = reading.pending.size(); // the iterator is used only before readMore adds to the deque
+        for (int i = 0; taken.size() < max; i++) {
+            RawdataMessage message = i < known ? read.next() : readMore(reading);
+            if (message == null || !taken.isEmpty() && bytes + size(message) > MAX_RECEIVE_BYTES) {
+                break; // none more yet; or one past the limit, which stays pending for the next receive
+            }
             taken.add(message);
             bytes += size(message);
-            message = taken.size() < max ? next(reading.consumer) : null;
-            if (message != null && bytes + size(message) > MAX_RECEIVE_BYTES) {
-                reading.held = message;
-                message = null;
-            }
         }
-        if (reading.seeks.get() != seeks || taken.isEmpty()) {
-            return batch(List.of(), 0); // overtaken by a seek, which reads these again; or none came in time
+        if (taken.isEmpty()) {
+            return batch(List.of(), 0); // none came in time
         }
-        reading.unacknowledged = taken;
+        reading.answered = taken.size();
         reading.batch++;
         return batch(taken, reading.batch);
+    }
+
+    /**
+     * Reads one more message that is there already, into the pending ones; null if none.
+     */
+    private static RawdataMessage readMore(Reading reading) throws InterruptedException {
+        RawdataMessage message = next(reading.consumer);
+        if (message != null) {
+            reading.pending.addLast(message);
+        }
+        return message;
     }
 
     private static ProtoWriter batch(List<RawdataMessage> messages, long batch) {
@@ -504,8 +513,8 @@ public final class RawdataBridge {
 
     private ProtoWriter seek(Fields fields) {
         Reading reading = handle(fields.number(Protocol.HANDLE), Reading.class);
-        reading.held = null; // read before the seek, as a consumer's read-ahead
-        reading.unacknowledged = null;
+        reading.pending.clear(); // read before the seek, as a consumer's read-ahead
+        reading.answered = 0;
         reading.consumer.seek(fields.number(Protocol.SEEK_TIMESTAMP));
         return ok();
     }
@@ -645,17 +654,16 @@ public final class RawdataBridge {
     }
 
     /**
-     * A consumer, the message its last receive held back, and the batch the host has not acknowledged. Only the
-     * handle's receives and seeks, one at a time, touch those; the counts of seeks sent and of receives running or
-     * queued are kept as requests come.
+     * A consumer, and the messages read from it that the host has not acknowledged: the last batch answered first
+     * ({@code answered} of them), then those read ahead. Only the handle's receives and seeks, one at a time, touch
+     * those; the count of seeks sent is kept as requests come.
      */
     private static final class Reading {
 
         final RawdataConsumer consumer;
         final AtomicLong seeks = new AtomicLong();
-        final AtomicInteger receives = new AtomicInteger(); // running or queued
-        RawdataMessage held;
-        List<RawdataMessage> unacknowledged;
+        final Deque<RawdataMessage> pending = new ArrayDeque<>();
+        int answered;
         long batch;
 
         Reading(RawdataConsumer consumer) {

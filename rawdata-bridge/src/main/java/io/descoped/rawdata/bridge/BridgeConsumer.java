@@ -18,8 +18,9 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * A consumer in the bridge, which keeps no messages of its own: each receive asks the bridge, one at a time, and
  * acknowledges the batch it delivered with the next. A receive that is interrupted, times out or is cancelled while
- * its request is in the bridge delivers nothing and acknowledges nothing, so the bridge answers that batch again; a
- * seek wakes a receive that waits, which the bridge answers empty.
+ * its request is in the bridge delivers nothing and acknowledges nothing, so the bridge answers those messages again; a
+ * receive waiting when a seek comes is answered empty. {@link #receive} asks for one message per request; for
+ * throughput, {@link #receiveUpTo} asks for a batch.
  */
 final class BridgeConsumer implements RawdataConsumer {
 
@@ -158,7 +159,7 @@ final class BridgeConsumer implements RawdataConsumer {
     }
 
     /**
-     * Seeks in the bridge, which wakes a receive that waits; it does not wait for this consumer's turn.
+     * Seeks in the bridge, which answers a receive that waits empty; it does not wait for this consumer's turn.
      */
     @Override
     public void seek(long timestamp) {

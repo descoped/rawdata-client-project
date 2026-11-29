@@ -113,9 +113,9 @@ class RawdataBridgeTest {
                 new ProtoWriter().string(Protocol.MAP_KEY, RawdataClient.PROVIDER_KEY).string(Protocol.MAP_VALUE, "nowhere"));
         RuntimeException unknownProvider = assertThrows(IllegalArgumentException.class, () -> bridge.call(Protocol.OPEN, missing));
         assertTrue(unknownProvider.getMessage().contains("memory"), "names the providers it has: " + unknownProvider.getMessage());
-        BridgeConnection.Result opened = bridge.open();
-        assertEquals(Protocol.OPENED, opened.field());
-        ProtoReader answer = opened.message();
+        BridgeConnection.Result openAnswer = bridge.open();
+        assertEquals(Protocol.OPENED, openAnswer.field());
+        ProtoReader answer = openAnswer.message();
         List<String> providers = new ArrayList<>();
         long version = 0;
         while (answer.next()) {
@@ -128,7 +128,8 @@ class RawdataBridgeTest {
             }
         }
         assertEquals(RawdataBridge.PROTOCOL_VERSION, version);
-        assertTrue(providers.containsAll(List.of("bridge", "discard", "filesystem", "memory")), providers.toString());
+        assertTrue(providers.containsAll(List.of("discard", "filesystem", "memory")), providers.toString());
+        assertFalse(providers.contains("bridge"), "a bridge in a bridge is no use");
         assertThrows(IllegalStateException.class, bridge::open);
         ProtoWriter unknown = new ProtoWriter().number(Protocol.HANDLE, 42);
         assertThrows(RawdataClosedException.class, () -> bridge.call(Protocol.PUBLISH, unknown));
@@ -232,9 +233,9 @@ class RawdataBridgeTest {
     private record Batch(List<String> positions, long number) {
     }
 
-    private static Batch receive(InProcess bridge, long consumer, long timeoutMillis, long ack) {
+    private static Batch receive(InProcess bridge, long consumer, int max, long timeoutMillis, long ack) {
         ProtoReader answer = bridge.call(Protocol.RECEIVE, new ProtoWriter().number(Protocol.HANDLE, consumer)
-                .number(Protocol.RECEIVE_MAX_MESSAGES, 10).number(Protocol.RECEIVE_TIMEOUT_MILLIS, timeoutMillis)
+                .number(Protocol.RECEIVE_MAX_MESSAGES, max).number(Protocol.RECEIVE_TIMEOUT_MILLIS, timeoutMillis)
                 .number(Protocol.RECEIVE_ACK, ack)).message();
         List<String> positions = new ArrayList<>();
         long number = 0;
@@ -278,24 +279,24 @@ class RawdataBridgeTest {
         long consumer = consumer(bridge, "big");
         long ack = 0;
         for (String position : List.of("a", "b", "c")) {
-            Batch batch = receive(bridge, consumer, 1000, ack);
+            Batch batch = receive(bridge, consumer, 10, 1000, ack);
             assertEquals(List.of(position), batch.positions(), "9 + 9 MiB is past 16: one at a time");
             ack = batch.number();
         }
-        Batch none = receive(bridge, consumer, 0, ack);
+        Batch none = receive(bridge, consumer, 10, 0, ack);
         assertEquals(List.of(), none.positions(), "nothing more, without waiting");
         assertEquals(0, none.number(), "an empty answer is no batch");
 
         publish(bridge, "big", 9 * 1024 * 1024, "d", "e");
-        assertEquals(List.of("d"), receive(bridge, consumer, 1000, ack).positions(), "d, with e held back");
+        assertEquals(List.of("d"), receive(bridge, consumer, 10, 1000, ack).positions(), "d, with e held back");
         bridge.call(Protocol.SEEK, new ProtoWriter().number(Protocol.HANDLE, consumer).number(Protocol.SEEK_TIMESTAMP, 0));
-        assertEquals(List.of("a"), receive(bridge, consumer, 1000, ack).positions(),
+        assertEquals(List.of("a"), receive(bridge, consumer, 10, 1000, ack).positions(),
                 "the held message and the batch not acknowledged are dropped by the seek, which reads from the start");
     }
 
     /**
      * A batch the host did not acknowledge, because it lost the answer (a cancelled or timed-out receive), is answered
-     * again; acknowledging it moves on.
+     * again under a new number; acknowledging an older number does not count; acknowledging it moves on.
      */
     @Test
     void aBatchNotAcknowledgedIsAnsweredAgain() throws IOException {
@@ -303,36 +304,66 @@ class RawdataBridgeTest {
         bridge.open();
         publish(bridge, "acks", 1, "a", "b");
         long consumer = consumer(bridge, "acks");
-        Batch first = receive(bridge, consumer, 1000, 0);
+        Batch first = receive(bridge, consumer, 10, 1000, 0);
         assertEquals(List.of("a", "b"), first.positions());
-        Batch again = receive(bridge, consumer, 1000, 0);
-        assertEquals(first, again, "not acknowledged: the same batch, with the same number");
+        Batch again = receive(bridge, consumer, 10, 1000, 0);
+        assertEquals(first.positions(), again.positions(), "not acknowledged: the same messages");
+        assertTrue(again.number() > first.number(), "under a new number");
+        Batch stale = receive(bridge, consumer, 10, 1000, first.number());
+        assertEquals(first.positions(), stale.positions(), "acknowledging the older number is no acknowledgement");
         publish(bridge, "acks", 1, "c");
-        Batch next = receive(bridge, consumer, 1000, again.number());
+        Batch next = receive(bridge, consumer, 10, 1000, stale.number());
         assertEquals(List.of("c"), next.positions());
-        assertTrue(next.number() > again.number(), "batches are numbered up");
+        assertTrue(next.number() > stale.number(), "batches are numbered up");
     }
 
     /**
-     * A seek wakes a receive that waits for messages, which is answered empty; the next receive reads from the seek's
-     * position.
+     * A batch answered again is cut to the count the receive asks for, and the rest stays pending: a host that lost a
+     * batch of ten and then asks for one gets one, and loses none of the others.
+     */
+    @Test
+    void aBatchAnsweredAgainKeepsToTheCountAskedFor() throws IOException {
+        InProcess bridge = new InProcess();
+        bridge.open();
+        publish(bridge, "count", 1, "a", "b", "c");
+        long consumer = consumer(bridge, "count");
+        Batch lost = receive(bridge, consumer, 10, 1000, 0);
+        assertEquals(List.of("a", "b", "c"), lost.positions());
+        long ack = 0; // the host never got it
+        List<String> delivered = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            Batch one = receive(bridge, consumer, 1, 1000, ack);
+            assertEquals(1, one.positions().size(), "at most the count asked for");
+            delivered.addAll(one.positions());
+            ack = one.number();
+        }
+        assertEquals(List.of("a", "b", "c"), delivered, "each once, in order");
+        assertEquals(List.of(), receive(bridge, consumer, 10, 0, ack).positions());
+    }
+
+    /**
+     * A seek answers a receive that waits for messages, empty, within a slice, without moving the consumer under a
+     * later receive; the next receive reads from the seek's position, and once.
      */
     @Test
     @Timeout(30)
-    void aSeekWakesAWaitingReceive() throws Exception {
+    void aSeekAnswersAWaitingReceive() throws IOException {
         InProcess bridge = new InProcess();
         bridge.open();
-        publish(bridge, "wake", 1, "a");
+        publish(bridge, "wake", 1, "a", "b");
         long consumer = consumer(bridge, "wake");
-        long ack = receive(bridge, consumer, 1000, 0).number();
+        long ack = receive(bridge, consumer, 10, 1000, 0).number();
         CompletableFuture<BridgeConnection.Result> waiting = bridge.connection.send(Protocol.RECEIVE, new ProtoWriter()
                 .number(Protocol.HANDLE, consumer).number(Protocol.RECEIVE_MAX_MESSAGES, 10)
-                .number(Protocol.RECEIVE_TIMEOUT_MILLIS, 60_000).number(Protocol.RECEIVE_ACK, ack));
-        Thread.sleep(200); // the receive waits in the bridge; the seek must not wait out its minute
+                .number(Protocol.RECEIVE_TIMEOUT_MILLIS, 20_000).number(Protocol.RECEIVE_ACK, ack));
+        long sent = System.nanoTime();
         bridge.call(Protocol.SEEK, new ProtoWriter().number(Protocol.HANDLE, consumer).number(Protocol.SEEK_TIMESTAMP, 0));
         ProtoReader woken = BridgeRawdataClient.await(waiting).message();
+        assertTrue(System.nanoTime() - sent < TimeUnit.SECONDS.toNanos(10), "answered within a slice, not after 20 s");
         assertEquals(List.of(), Protocol.readMessages(woken), "the overtaken receive is answered empty");
-        assertEquals(List.of("a"), receive(bridge, consumer, 1000, ack).positions(), "read again from the start");
+        Batch again = receive(bridge, consumer, 10, 1000, ack);
+        assertEquals(List.of("a", "b"), again.positions(), "read again from the start");
+        assertEquals(List.of(), receive(bridge, consumer, 10, 300, again.number()).positions(), "and only once");
     }
 
     /**

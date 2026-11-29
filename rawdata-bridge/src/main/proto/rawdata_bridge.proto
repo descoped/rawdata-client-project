@@ -97,8 +97,9 @@ message OpenConsumer {
 // if a Seek sent after this Receive overtook it (the Seek then reads again from its position).
 //
 // Delivery: ack names the last batch the host delivered (0 before the first). Until a batch is acknowledged, the
-// next Receive answers it again, so a host that drops an answer (a cancelled or timed-out receive) loses no message:
-// it simply does not acknowledge it. A host runs one Receive per consumer at a time.
+// next Receive answers its messages again, at most max_messages of them and under a new batch number, so a host that
+// drops an answer (a cancelled or timed-out receive) loses no message: it simply does not acknowledge it. Only the
+// last batch's number acknowledges it. A host runs one Receive per consumer at a time.
 message Receive {
   uint64 handle = 1;
   uint32 max_messages = 2;
@@ -106,8 +107,8 @@ message Receive {
   uint64 ack = 4;
 }
 
-// RawdataConsumer.seek(timestamp): wakes a Receive that waits (answered empty), drops what was read and not
-// acknowledged, and reads on from the new position. Answer: Ok.
+// RawdataConsumer.seek(timestamp): a Receive sent before it is answered empty, within a quarter of a second if it
+// waits; the Seek drops what was read and not acknowledged, and reads on from the new position. Answer: Ok.
 message Seek {
   uint64 handle = 1;
   int64 timestamp = 2;

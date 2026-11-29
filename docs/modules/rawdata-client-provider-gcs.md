@@ -249,8 +249,8 @@ The JDK's HTTP client keeps one connection per host for HTTP/2 and HTTP/3, and c
 as a stream on it; for HTTP/1.1 it opens a connection per concurrent request, from a pool it keeps. So the HTTP
 version decides how many connections the uploads share. `gcs.http.version` chooses it, and `gcs.http.connections`
 how many HTTP clients the provider keeps, used in turn, each with its own connection. The clients follow the JVM's
-proxy settings (`https.proxyHost`, `https.proxyPort`, `http.nonProxyHosts` and the rest, through
-`ProxySelector.getDefault()`).
+proxy settings (`https.proxyHost`, `https.proxyPort`, `http.nonProxyHosts` and the rest), and answer a proxy's request
+for credentials through the JVM's default `Authenticator`.
 
 Measured against a real bucket (us-central1, from a client in Europe; 32 segments of 4 MiB at 16 uploads at once,
 the upload limiter's cap):

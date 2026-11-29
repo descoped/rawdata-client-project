@@ -3,7 +3,7 @@ package io.descoped.rawdata.provider.gcs;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
-import java.net.ProxySelector;
+import java.net.Authenticator;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.IdentityHashMap;
@@ -34,15 +34,23 @@ class GcsHttpTest {
     }
 
     /**
-     * The provider's clients follow the JVM's proxy settings, through the default proxy selector.
+     * The provider's clients answer a proxy's request for credentials through the JVM's default authenticator, as
+     * {@code HttpURLConnection} does.
      */
     @Test
-    void theClientsFollowTheJvmsProxySettings() {
-        ProxySelector proxies = ProxySelector.getDefault();
-        GcsHttp http = GcsHttp.of(HttpClient.Version.HTTP_1_1, 2, Duration.ofSeconds(1));
-        assertEquals(Optional.of(proxies), http.first().proxy());
-        assertEquals(Optional.of(proxies), http.next().proxy());
-        assertEquals(Optional.of(proxies), GcsClient.defaultHttp().proxy());
+    void theClientsUseTheJvmsAuthenticator() {
+        Authenticator before = Authenticator.getDefault();
+        Authenticator proxyCredentials = new Authenticator() {
+        };
+        Authenticator.setDefault(proxyCredentials);
+        try {
+            GcsHttp http = GcsHttp.of(HttpClient.Version.HTTP_1_1, 2, Duration.ofSeconds(1));
+            assertEquals(Optional.of(proxyCredentials), http.first().authenticator());
+            assertEquals(Optional.of(proxyCredentials), http.next().authenticator());
+            assertEquals(Optional.of(proxyCredentials), GcsClient.defaultHttp().authenticator());
+        } finally {
+            Authenticator.setDefault(before);
+        }
     }
 
     /**

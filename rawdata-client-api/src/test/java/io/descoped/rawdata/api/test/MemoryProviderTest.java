@@ -52,10 +52,10 @@ class MemoryProviderTest {
     private static void awaitWaiting(Thread thread) throws InterruptedException {
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (thread.getState() != Thread.State.WAITING && thread.getState() != Thread.State.TIMED_WAITING) {
-            if (System.nanoTime() > end) {
+            if (!thread.isAlive() || System.nanoTime() > end) {
                 throw new AssertionError("the receive never waited: " + thread.getState());
             }
-            Thread.sleep(5);
+            thread.join(10); // returns at once if the thread ends
         }
     }
 }

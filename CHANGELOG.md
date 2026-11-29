@@ -7,7 +7,10 @@
   messages (`rawdata_bridge.proto`): client, producer, consumer, cursor and metadata calls, one request per API call,
   answered in any order, the requests of one handle in order. The bridge closes its client (uploading the Avro
   providers' windows) when the host sends Close or exits. The `bridge` provider is its Java client, and the contract
-  tests run through it unchanged. Distributed as `rawdata-bridge-<version>.zip` on the GitHub release, like the copy
+  tests run through it unchanged. Protocol version 1: `Open` carries the version the host speaks and is answered with
+  `Opened` (the bridge's version and its providers). The read-ahead lives in the bridge: each `Receive`
+  acknowledges the batch the host delivered, and an unacknowledged one is answered again, so a host that gives up on
+  an answer loses no message; a `Seek` wakes a waiting `Receive`. Distributed as `rawdata-bridge-<version>.zip` on the GitHub release, like the copy
   tool; not on Central.
 - gcs: two more credentials files of gcloud, for people who sign in through their organisation:
   `external_account_authorized_user` (workforce identity federation, SSO with Okta, Entra ID and the like, without a

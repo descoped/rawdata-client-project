@@ -38,6 +38,7 @@ final class Protocol {
 
     // Open: map<string, string> configuration = 1, whose entries are key = 1, value = 2
     static final int CONFIGURATION = 1;
+    static final int OPEN_PROTOCOL_VERSION = 2;
     static final int MAP_KEY = 1;
     static final int MAP_VALUE = 2;
 
@@ -54,6 +55,7 @@ final class Protocol {
     static final int CONSUMER_CURSOR = 2;
     static final int RECEIVE_MAX_MESSAGES = 2;
     static final int RECEIVE_TIMEOUT_MILLIS = 3;
+    static final int RECEIVE_ACK = 4;
     static final int SEEK_TIMESTAMP = 2;
     static final int METADATA_KEY = 2;
     static final int METADATA_VALUE = 3;
@@ -75,7 +77,12 @@ final class Protocol {
     static final int KEYS_RESULT = 5;
     static final int VALUE_RESULT = 6;
     static final int ERROR = 7;
+    static final int OPENED = 8;
+    static final int OPENED_PROTOCOL_VERSION = 1;
+    static final int OPENED_BRIDGE_VERSION = 2;
+    static final int OPENED_PROVIDERS = 3;
     static final int MESSAGES = 1;
+    static final int MESSAGES_BATCH = 2;
     static final int KEYS = 1;
     static final int VALUE = 1;
 

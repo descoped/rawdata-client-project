@@ -49,6 +49,8 @@ public final class BridgeRawdataClient implements RawdataClient {
     private final BridgeConnection connection;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final ExecutorService threads;
+    private final String bridgeVersion;
+    private final List<String> providers;
 
     /**
      * Starts a bridge process and its client.
@@ -70,15 +72,46 @@ public final class BridgeRawdataClient implements RawdataClient {
             return thread;
         });
         try {
-            ProtoWriter open = new ProtoWriter();
+            ProtoWriter open = new ProtoWriter().number(Protocol.OPEN_PROTOCOL_VERSION, RawdataBridge.PROTOCOL_VERSION);
             providerConfiguration(configuration).forEach((key, value) -> open.message(Protocol.CONFIGURATION,
                     new ProtoWriter().string(Protocol.MAP_KEY, key).string(Protocol.MAP_VALUE, value)));
-            call(Protocol.OPEN, open);
+            ProtoReader opened = call(Protocol.OPEN, open).message();
+            String version = "";
+            List<String> names = new ArrayList<>();
+            while (opened.next()) {
+                if (opened.field() == Protocol.OPENED_BRIDGE_VERSION) {
+                    version = opened.string();
+                } else if (opened.field() == Protocol.OPENED_PROVIDERS) {
+                    names.add(opened.string());
+                } else {
+                    opened.skip();
+                }
+            }
+            this.bridgeVersion = version;
+            this.providers = List.copyOf(names);
         } catch (RuntimeException e) {
             threads.shutdownNow();
             connection.close();
             throw e;
         }
+    }
+
+    /**
+     * The bridge's version, as it answered {@code Open}.
+     *
+     * @return the version, such as 3.2.0
+     */
+    public String bridgeVersion() {
+        return bridgeVersion;
+    }
+
+    /**
+     * The providers the bridge has, as it answered {@code Open}.
+     *
+     * @return their names
+     */
+    public List<String> providers() {
+        return providers;
     }
 
     /**

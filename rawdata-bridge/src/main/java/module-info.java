@@ -7,6 +7,9 @@
 module io.descoped.rawdata.bridge {
     requires io.descoped.rawdata.provider.avro;
 
+    // Open answers with the providers this bridge has.
+    uses io.descoped.rawdata.api.RawdataClientInitializer;
+
     provides io.descoped.rawdata.api.RawdataClientInitializer with
             io.descoped.rawdata.bridge.BridgeRawdataClientInitializer;
 }

@@ -107,7 +107,7 @@ final class BridgeConnection implements AutoCloseable {
                 id = response.number();
             } else if (response.field() == Protocol.ERROR) {
                 failure = Protocol.exception(response.message());
-            } else if (response.field() >= Protocol.OK && response.field() <= Protocol.VALUE_RESULT) {
+            } else if (response.field() >= Protocol.OK && response.field() <= Protocol.OPENED) { // ERROR is taken above
                 result = new Result(response.field(), response.message());
             } else {
                 response.skip();

@@ -1,6 +1,7 @@
 package io.descoped.rawdata.bridge;
 
 import io.descoped.rawdata.api.RawdataClient;
+import io.descoped.rawdata.api.RawdataClientInitializer;
 import io.descoped.rawdata.api.RawdataClosedException;
 import io.descoped.rawdata.api.RawdataConsumer;
 import io.descoped.rawdata.api.RawdataCursor;
@@ -8,6 +9,7 @@ import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataMetadataClient;
 import io.descoped.rawdata.api.RawdataProducer;
 import io.descoped.rawdata.provider.avro.AvroRawdataClient;
+import io.descoped.service.provider.api.ProviderName;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -26,8 +28,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.ServiceLoader;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -58,6 +62,16 @@ public final class RawdataBridge {
      * How long {@code Close} waits for the requests that write before it closes the client.
      */
     static final Duration CLOSE_WAIT = Duration.ofMinutes(1);
+
+    /**
+     * The protocol version this bridge speaks (rawdata_bridge.proto).
+     */
+    static final int PROTOCOL_VERSION = 1;
+
+    /**
+     * How long a receive waits in its consumer at a time, between its checks for a seek that overtook it.
+     */
+    static final long WAIT_SLICE_MILLIS = 1000;
 
     private static final System.Logger LOG = System.getLogger(RawdataBridge.class.getName());
 
@@ -171,8 +185,14 @@ public final class RawdataBridge {
                     return ok();
                 });
                 return false;
-            case Protocol.PUBLISH, Protocol.RECEIVE, Protocol.SEEK:
+            case Protocol.PUBLISH:
                 inOrder(requestId, requested, args);
+                return true;
+            case Protocol.RECEIVE:
+                receiveInOrder(requestId, args);
+                return true;
+            case Protocol.SEEK:
+                seekInOrder(requestId, args);
                 return true;
             case Protocol.CLOSE_HANDLE:
                 if (handles.get(handleOf(args)) instanceof RawdataProducer) {
@@ -191,15 +211,19 @@ public final class RawdataBridge {
      * A request as a task that answers it, counted among the writes unless it is a receive.
      */
     private Runnable task(long requestId, int call, ProtoReader arguments) {
-        if (call == Protocol.RECEIVE) {
-            return () -> answer(requestId, () -> call(call, arguments));
+        return task(requestId, () -> call(call, arguments), call == Protocol.RECEIVE);
+    }
+
+    private Runnable task(long requestId, Call call, boolean receive) {
+        if (receive) {
+            return () -> answer(requestId, call);
         }
         synchronized (writing) {
             writes++;
         }
         return () -> {
             try {
-                answer(requestId, () -> call(call, arguments));
+                answer(requestId, call);
             } finally {
                 synchronized (writing) {
                     writes--;
@@ -227,10 +251,57 @@ public final class RawdataBridge {
     }
 
     /**
+     * Queues a receive, noting the seeks sent before it: one sent after it overtakes it.
+     */
+    private void receiveInOrder(long requestId, ProtoReader arguments) {
+        Object opened = handles.get(handleOf(arguments));
+        if (!(opened instanceof Reading reading)) {
+            inOrder(requestId, Protocol.RECEIVE, arguments); // answered: no such consumer
+            return;
+        }
+        long seeks = reading.seeks.get();
+        reading.receives.incrementAndGet();
+        inOrder(requestId, () -> {
+            try {
+                return receive(Fields.of(arguments), seeks);
+            } finally {
+                reading.receives.decrementAndGet();
+            }
+        }, handleOf(arguments), true);
+    }
+
+    /**
+     * Queues a seek behind the handle's receives, and wakes a receive that waits: answered empty, as the seek overtook
+     * it, and the queued seek then reads again from the new position.
+     */
+    private void seekInOrder(long requestId, ProtoReader arguments) {
+        Object opened = handles.get(handleOf(arguments));
+        if (opened instanceof Reading reading) {
+            reading.seeks.incrementAndGet();
+            if (reading.receives.get() > 0) { // one runs or is queued: woken, or it would wait out its timeout
+                long timestamp = Fields.of(arguments.copy()).number(Protocol.SEEK_TIMESTAMP);
+                threads.execute(() -> wake(reading, timestamp));
+            }
+        }
+        inOrder(requestId, Protocol.SEEK, arguments);
+    }
+
+    private static void wake(Reading reading, long timestamp) {
+        try {
+            reading.consumer.seek(timestamp);
+        } catch (RuntimeException e) {
+            // closed meanwhile, or the store failed: the queued seek answers with it
+        }
+    }
+
+    /**
      * Queues a request of a handle behind the handle's earlier ones.
      */
     private void inOrder(long requestId, int call, ProtoReader arguments) {
-        long handle = handleOf(arguments);
+        inOrder(requestId, () -> call(call, arguments), handleOf(arguments), call == Protocol.RECEIVE);
+    }
+
+    private void inOrder(long requestId, Call call, long handle, boolean receive) {
         Serial serial = serials.get(handle);
         if (serial == null) {
             answer(requestId, () -> {
@@ -238,7 +309,7 @@ public final class RawdataBridge {
             });
             return;
         }
-        serial.execute(task(requestId, call, arguments));
+        serial.execute(task(requestId, call, receive));
     }
 
     private static long handleOf(ProtoReader arguments) {
@@ -262,8 +333,6 @@ public final class RawdataBridge {
                 return handle(cursor(Fields.of(arguments)), false);
             case Protocol.OPEN_CONSUMER:
                 return consumer(Fields.of(arguments));
-            case Protocol.RECEIVE:
-                return receive(Fields.of(arguments));
             case Protocol.SEEK:
                 return seek(Fields.of(arguments));
             case Protocol.CLOSE_HANDLE:
@@ -279,19 +348,51 @@ public final class RawdataBridge {
 
     private ProtoWriter open(ProtoReader arguments) {
         Map<String, String> configuration = new LinkedHashMap<>();
+        long version = 1;
         while (arguments.next()) {
             if (arguments.field() == Protocol.CONFIGURATION) {
                 Fields entry = Fields.of(arguments.message());
                 configuration.put(entry.stringOr(Protocol.MAP_KEY, ""), entry.stringOr(Protocol.MAP_VALUE, ""));
+            } else if (arguments.field() == Protocol.OPEN_PROTOCOL_VERSION) {
+                version = arguments.number();
             } else {
                 arguments.skip();
             }
         }
+        if (version != PROTOCOL_VERSION) {
+            throw new UnsupportedOperationException("The host speaks protocol " + version + "; this bridge ("
+                    + bridgeVersion() + ") speaks protocol " + PROTOCOL_VERSION);
+        }
         if (client.get() != null) {
             throw new IllegalStateException("The bridge's client is open already");
         }
+        List<String> providers = providers();
+        String provider = configuration.get(RawdataClient.PROVIDER_KEY);
+        if (provider != null && !providers.contains(provider)) {
+            throw new IllegalArgumentException("This bridge has no provider '" + provider + "'; it has " + providers);
+        }
         client.set(RawdataClient.create(configuration));
-        return ok();
+        ProtoWriter opened = new ProtoWriter().number(Protocol.OPENED_PROTOCOL_VERSION, PROTOCOL_VERSION)
+                .string(Protocol.OPENED_BRIDGE_VERSION, bridgeVersion());
+        providers.forEach(name -> opened.string(Protocol.OPENED_PROVIDERS, name));
+        return new ProtoWriter().message(Protocol.OPENED, opened);
+    }
+
+    /**
+     * The providers on this bridge's class path or module path, by name, without starting any.
+     */
+    static List<String> providers() {
+        return ServiceLoader.load(RawdataClientInitializer.class).stream()
+                .map(provider -> provider.type().getAnnotation(ProviderName.class))
+                .filter(Objects::nonNull).map(ProviderName::value).sorted().toList();
+    }
+
+    /**
+     * This bridge's version, from its jar's manifest; "development" when it runs from classes.
+     */
+    static String bridgeVersion() {
+        String version = RawdataBridge.class.getPackage().getImplementationVersion();
+        return version == null ? "development" : version;
     }
 
     private ProtoWriter publish(ProtoReader arguments) {
@@ -330,30 +431,59 @@ public final class RawdataBridge {
     }
 
     /**
-     * Answers the message held back by the last receive, or waits for one; then takes the messages already there,
-     * up to the count asked for and {@link #MAX_RECEIVE_BYTES}. A message that would carry the answer past that is held
-     * back for the next receive, so an answer is never larger than its first message or that limit.
+     * Answers the batch the host has not acknowledged, again; otherwise waits for a message, then takes the messages
+     * already there, up to the count asked for and {@link #MAX_RECEIVE_BYTES}. A message that would carry the answer
+     * past that is held back for the next receive, so an answer is never larger than its first message or that limit.
+     * A receive that a later seek overtook is answered empty: the seek reads again from its position.
+     *
+     * @param seeks the seeks sent before this receive
      */
-    private ProtoWriter receive(Fields fields) throws InterruptedException {
+    private ProtoWriter receive(Fields fields, long seeks) throws InterruptedException {
         Reading reading = handle(fields.number(Protocol.HANDLE), Reading.class);
+        long ack = fields.number(Protocol.RECEIVE_ACK);
+        if (reading.unacknowledged != null && ack < reading.batch) {
+            return batch(reading.unacknowledged, reading.batch); // the host did not deliver it: once more
+        }
+        reading.unacknowledged = null;
         long max = Math.max(1, fields.number(Protocol.RECEIVE_MAX_MESSAGES));
         long timeout = Math.min(Integer.MAX_VALUE, Math.max(0, fields.number(Protocol.RECEIVE_TIMEOUT_MILLIS)));
-        RawdataMessage message = reading.held != null ? reading.held : reading.consumer.receive((int) timeout, TimeUnit.MILLISECONDS);
+        RawdataMessage message = reading.held;
         reading.held = null;
-        ProtoWriter messages = new ProtoWriter();
-        long count = 0;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+        for (boolean first = true; message == null && reading.seeks.get() == seeks; first = false) {
+            long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (!first && remaining <= 0) {
+                break;
+            }
+            // in slices: a seek's wake-up that comes just before the wait starts delays the answer by one slice at most
+            message = reading.consumer.receive((int) Math.min(Math.max(0, remaining), WAIT_SLICE_MILLIS), TimeUnit.MILLISECONDS);
+        }
+        List<RawdataMessage> taken = new ArrayList<>();
         long bytes = 0;
         while (message != null) {
-            messages.message(Protocol.MESSAGES, Protocol.message(message));
-            count++;
+            taken.add(message);
             bytes += size(message);
-            message = count < max ? next(reading.consumer) : null;
+            message = taken.size() < max ? next(reading.consumer) : null;
             if (message != null && bytes + size(message) > MAX_RECEIVE_BYTES) {
                 reading.held = message;
                 message = null;
             }
         }
-        return new ProtoWriter().message(Protocol.MESSAGES_RESULT, messages);
+        if (reading.seeks.get() != seeks || taken.isEmpty()) {
+            return batch(List.of(), 0); // overtaken by a seek, which reads these again; or none came in time
+        }
+        reading.unacknowledged = taken;
+        reading.batch++;
+        return batch(taken, reading.batch);
+    }
+
+    private static ProtoWriter batch(List<RawdataMessage> messages, long batch) {
+        ProtoWriter answer = new ProtoWriter();
+        for (RawdataMessage message : messages) {
+            answer.message(Protocol.MESSAGES, Protocol.message(message));
+        }
+        answer.number(Protocol.MESSAGES_BATCH, batch);
+        return new ProtoWriter().message(Protocol.MESSAGES_RESULT, answer);
     }
 
     private static RawdataMessage next(RawdataConsumer consumer) throws InterruptedException {
@@ -375,6 +505,7 @@ public final class RawdataBridge {
     private ProtoWriter seek(Fields fields) {
         Reading reading = handle(fields.number(Protocol.HANDLE), Reading.class);
         reading.held = null; // read before the seek, as a consumer's read-ahead
+        reading.unacknowledged = null;
         reading.consumer.seek(fields.number(Protocol.SEEK_TIMESTAMP));
         return ok();
     }
@@ -514,13 +645,18 @@ public final class RawdataBridge {
     }
 
     /**
-     * A consumer, and the message its last receive held back. Only the handle's receives and seeks, one at a time,
-     * touch the held message.
+     * A consumer, the message its last receive held back, and the batch the host has not acknowledged. Only the
+     * handle's receives and seeks, one at a time, touch those; the counts of seeks sent and of receives running or
+     * queued are kept as requests come.
      */
     private static final class Reading {
 
         final RawdataConsumer consumer;
+        final AtomicLong seeks = new AtomicLong();
+        final AtomicInteger receives = new AtomicInteger(); // running or queued
         RawdataMessage held;
+        List<RawdataMessage> unacknowledged;
+        long batch;
 
         Reading(RawdataConsumer consumer) {
             this.consumer = consumer;

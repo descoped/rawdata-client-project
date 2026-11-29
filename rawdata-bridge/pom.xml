@@ -30,6 +30,7 @@
                         <manifest>
                             <mainClass>io.descoped.rawdata.bridge.RawdataBridge</mainClass>
                             <addClasspath>true</addClasspath>
+                            <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
                             <classpathPrefix>lib/</classpathPrefix>
                         </manifest>
                     </archive>

@@ -3,8 +3,17 @@ name: Documentation site
 # Builds the site (site/, a krantho static site: a landing page, and the markdown files in docs/ as the documentation)
 # and publishes it to GitHub Pages when either changes on master. Nothing of the Maven build runs here, and CI does not
 # run for these paths. Pages is set to publish from GitHub Actions, on the custom domain rdc.descoped.io.
+#
+# On a pull request it builds the site and checks its links without publishing: the check that Renovate's automerge
+# of the site's npm updates waits for.
 on:
   push:
+    branches: [master]
+    paths:
+      - 'docs/**'
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  pull_request:
     branches: [master]
     paths:
       - 'docs/**'
@@ -14,10 +23,10 @@ on:
 
 permissions: {}
 
-# One deployment at a time, and one that has started always finishes
+# One deployment at a time, and one that has started always finishes; a pull request's build is replaced by its next
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pages-pr-{0}', github.ref) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -43,19 +52,23 @@ jobs:
           cache-dependency-path: site/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - id: pages
+        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d  # v6.0.0
       # Where Pages serves the site (https://rdc.descoped.io, the custom domain), which every page's canonical link,
-      # the sitemap and robots.txt name; on the domain's root, so the pages have no path before them
+      # the sitemap and robots.txt name; on the domain's root, so the pages have no path before them. A pull request,
+      # which does not publish, builds for the same domain.
       - run: KRANTHO_SITE_BASE_URL="https://${BASE_URL#*://}" pnpm run build
         env:
-          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          BASE_URL: ${{ steps.pages.outputs.base_url || 'https://rdc.descoped.io' }}
       # A link to a page, a heading or a file of the repository that does not exist fails the deploy
       - run: pnpm run check-links
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
           path: site/out
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:

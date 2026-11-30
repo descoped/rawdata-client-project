@@ -453,7 +453,8 @@ publishes and consumes can skip it.
 
 **What.** A producer does not upload each `publish`: it appends the call, as one Avro block, to the topic's open window
 in `local-temp-folder`, and the window is sealed and uploaded as the topic's next segment when it closes, on time
-(`avro-file.max.seconds`), on size (`avro-file.max.bytes`) or when a producer closes.
+(`avro-file.max.seconds`), on size (`avro-file.max.bytes`), when a producer closes, or when the topic is flushed or
+the client closed.
 
 **Why.** An object per publish would cost a request each and fill a bucket with small objects; a window turns many small
 publishes into a few large files, as in 2.x.

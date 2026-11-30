@@ -21,34 +21,8 @@ module. Use it when your raw data should live in S3, or in an S3-compatible stor
 
 ## Quick start
 
-1. Import the BOM once, then add the API for your code and the provider at runtime (as on
-   [the BOM's page](rawdata-client-bom.md#quick-start)):
-
-   ```xml
-   <dependencyManagement>
-       <dependencies>
-           <dependency>
-               <groupId>io.descoped.rawdata</groupId>
-               <artifactId>rawdata-client-bom</artifactId>
-               <version>3.1.0</version>
-               <type>pom</type>
-               <scope>import</scope>
-           </dependency>
-       </dependencies>
-   </dependencyManagement>
-
-   <dependencies>
-       <dependency>
-           <groupId>io.descoped.rawdata</groupId>
-           <artifactId>rawdata-client-api</artifactId>
-       </dependency>
-       <dependency>
-           <groupId>io.descoped.rawdata</groupId>
-           <artifactId>rawdata-client-provider-s3</artifactId>
-           <scope>runtime</scope>
-       </dependency>
-   </dependencies>
-   ```
+1. Import the BOM and add `rawdata-client-api` for your code and `rawdata-client-provider-s3` in `runtime` scope,
+   as in the [BOM's quick start](rawdata-client-bom.md#quick-start).
 
 2. Make sure the provider can find credentials, as the AWS CLI and SDKs find them: for example
    `AWS_PROFILE=my-profile`, or run on AWS with a role (see [credentials and region](#credentials-and-region)).
@@ -435,7 +409,8 @@ missing.
 | `retry.max-seconds` | `60` | The retry budget of a request: as many attempts as fit, with waits between them that add up to at most this; at least `1`. |
 | `rawdata.limits.max-position-bytes`, `rawdata.limits.max-publish-bytes` | `2000`, 256 MiB | The limits of a publish, the same keys in every provider (see [the API's configuration](rawdata-client-api.md#configuration)). |
 
-Values follow [the value rules](../concepts.md#the-value-rules), with the exact matches noted above.
+Values follow [the value rules](../concepts.md#the-value-rules); `s3.credentials`, `s3.http.version`,
+`s3.path-style-access` and `s3.sse` must match one of their values exactly.
 
 ### Limits
 

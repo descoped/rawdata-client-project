@@ -65,6 +65,8 @@ abstract class S3Http implements AutoCloseable {
     static final int SLICE_BYTES = 1 << 20;
 
     private static final int ERROR = 400;
+    private static final int NO_CONTENT = 204;
+    private static final int NOT_MODIFIED = 304;
 
     /**
      * {@code HttpClient.shutdown()}, on a runtime that has it (Java 21 and later), looked up by name so the class
@@ -363,6 +365,13 @@ abstract class S3Http implements AutoCloseable {
                 try (answer) { // read to the end, so the connection goes back to the keep-alive cache
                     read = answer.readAllBytes();
                 }
+            }
+            long expected = "HEAD".equals(connection.getRequestMethod()) || status == NO_CONTENT || status == NOT_MODIFIED
+                    ? -1 : connection.getContentLengthLong();
+            if (expected >= 0 && read.length != expected) {
+                // HttpURLConnection ends the stream quietly when the server closes the connection early (the JDK's
+                // client fails); a body cut short is a failure to retry, never an answer
+                throw new IOException("The answer's body was cut short: " + read.length + " of " + expected + " bytes");
             }
             return new Response(status, connection.getHeaderFields(), read);
         }

@@ -101,6 +101,10 @@
   closes, the publish queues its window at once, and a flush takes the publish lock within its own time. The upload
   thread removes an uploaded window only if the writer has not failed, checked under the same lock as the failure,
   and a writer's folder lock is released once.
+- s3 (code review): an answer whose body is cut short is a failure that is retried, never a complete answer. The
+  HTTP/1.1 transport (`HttpURLConnection`) ended such a body quietly; it now checks it against `Content-Length`, as
+  the JDK's client does. Comparing a taken segment with a window also checks each range's length, so a short range
+  fails the create instead of reporting another writer.
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
   longer fences the client: a failed commit, stored or rolled back, leaves the client as the topic's writer, so
   repeating the publish and going on works. `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the

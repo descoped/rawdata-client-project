@@ -27,37 +27,18 @@ You always need this module. Your code depends on it alone; the provider that do
 | Dependencies | `io.descoped.spi:service-provider-api` (module `io.descoped.service.provider.api`, `requires transitive`) |
 | Java | 17 or newer |
 
+With the BOM imported (see [rawdata-client-bom: quick start](rawdata-client-bom.md#quick-start)), the dependency is:
+
 ```xml
-<dependencyManagement>
-    <dependencies>
-        <dependency>
-            <groupId>io.descoped.rawdata</groupId>
-            <artifactId>rawdata-client-bom</artifactId>
-            <version>3.1.0</version>
-            <type>pom</type>
-            <scope>import</scope>
-        </dependency>
-    </dependencies>
-</dependencyManagement>
-
-<dependencies>
-    <dependency>
-        <groupId>io.descoped.rawdata</groupId>
-        <artifactId>rawdata-client-api</artifactId>
-    </dependency>
-</dependencies>
+<dependency>
+    <groupId>io.descoped.rawdata</groupId>
+    <artifactId>rawdata-client-api</artifactId>
+</dependency>
 ```
 
-On the module path, your module needs one line:
-
-```java
-module com.example.app {
-    requires io.descoped.rawdata.api;
-}
-```
-
-`requires transitive` on the service-provider API means you can catch its `ProviderException` without a `requires`
-of your own.
+On the module path, your module needs only `requires io.descoped.rawdata.api;` (see
+[the module path](../logging-and-the-module-path.md#the-module-path)). Its `requires transitive` on the service-provider
+API means you can catch its `ProviderException` without a `requires` of your own.
 
 ## Quick start
 
@@ -121,88 +102,29 @@ everything it made.
 
 ### Provider
 
-A provider is the implementation behind the API for one kind of store. It is found by name at run time, so your code
-never names a provider class. Each provider is a `RawdataClientInitializer` (a `ProviderInitializer<RawdataClient>`
-from `io.descoped.spi:service-provider-api`) with a `@ProviderName` annotation:
-
-| Provider name | Module | Store |
-|---|---|---|
-| `memory` | `rawdata-client-api` | the client's memory |
-| `discard` | `rawdata-client-api` | none: accepts and drops |
-| `postgres` | `rawdata-client-provider-postgres` | PostgreSQL 18 |
-| `filesystem` | `rawdata-client-provider-filesystem` | Avro files in a local folder |
-| `gcs` | `rawdata-client-provider-gcs` | Avro files in a Google Cloud Storage bucket |
-| `s3` | `rawdata-client-provider-s3` | Avro files in an Amazon S3 bucket |
-| `bridge` | `rawdata-bridge` | the store of the provider a [bridge process](rawdata-bridge.md#the-bridge-provider) runs |
-
-Providers are swappable because every one passes the same contract tests, the TCK (see [Testing](#testing)).
+A provider is the implementation behind the API for one kind of store, found by name at run time, so your code never
+names a provider class; the providers, `bridge` (from [rawdata-bridge](rawdata-bridge.md#the-bridge-provider)) besides,
+are listed in [provider and discovery](../concepts.md#provider-and-discovery), and [creating a
+client](#creating-a-client) shows how one is found. Providers are swappable because every one passes the same contract
+tests, the TCK (see [Testing](#testing)).
 
 ### Topic
 
-A topic is a named, ordered stream of messages, together with a small key-value store of metadata. A topic exists
-from its first use: there is no "create topic" call, and an unknown topic reads as empty.
-
-A topic name is 1 to 100 characters of `A-Z a-z 0-9 _ . -`, starting with a letter or a digit, and case matters
-(`Invoices` and `invoices` are two topics). [`RawdataTopics`](#rawdatatopics) holds the rule. Why so strict: a
-provider puts the name into a table row, a file path or an object name, and refusing everything else (no `/`, no
-whitespace, no `..`) keeps a name from escaping its place in any store.
+A topic is a named, ordered stream of messages with its metadata, created by its first use; the name rule, which
+[`RawdataTopics`](#rawdatatopics) holds, and why it is strict are in [topic](../concepts.md#topic).
 
 ### Message
 
-A `RawdataMessage` is one immutable record in a topic:
-
-| Field | Set by | Meaning |
-|---|---|---|
-| `id()` | the producer, or you | a UUIDv7; the topic is read in the order of ids |
-| `timestamp()` | derived | the millisecond in the id |
-| `position()` | you, required | your own identifier of the message in its source system; need not be unique or sortable |
-| `orderingGroup()` | you, optional | the name of a sequence that several threads or producers write in parallel |
-| `sequenceNumber()` | you, optional | the message's number in its ordering group: 1, 2, 3… without gaps; 0 (the default) when not used |
-| `keys()`, `get(key)`, `data()` | you | named binary content, in the order the keys were put |
-
-Build one with `RawdataMessage.builder()`, or start from an existing message with `message.copy()`.
-`RawdataMessage` is a sealed interface: the builder is the only way to make one, so a store can keep a message as it
-is. Two messages are `equals` when every field and every byte of content are equal; `equals` compares the content keys
-as a set. The unique-id rule is stricter: there, a message with its keys in another order is another message
-(`spi.RawdataDuplicates.same`).
-
-Content is copied in and out. `put` keeps a copy of your array, and `get` and `data()` return copies, so changing an
-array you published or read never changes the message or the store.
-
-The position, the ordering group and the content keys may be any string without the NUL character (U+0000) or an
-unpaired surrogate. NUL is refused because a PostgreSQL text column cannot hold it, and an unpaired surrogate because
-it has no UTF-8 form: every provider must be able to store the same messages.
+A `RawdataMessage` is one immutable record in a topic, built with `RawdataMessage.builder()` or `message.copy()`; its
+fields, the copying of content and the characters it refuses are in [message](../concepts.md#message). Two messages
+are `equals` when every field and every byte of content are equal, comparing the content keys as a set. The unique-id
+rule is stricter: there, a message with its keys in another order is another message (`spi.RawdataDuplicates.same`).
 
 ### Id and order
 
-Every message has a UUIDv7 id ([RFC 9562](https://www.rfc-editor.org/rfc/rfc9562)), laid out as PostgreSQL 18's
-`uuidv7()` lays it out:
-
-```text
- 48 bits  unix_ts_ms   milliseconds since 1970-01-01T00:00Z
-  4 bits  version      7
- 12 bits  rand_a       sub-millisecond fraction
-  2 bits  variant      0b10
- 62 bits  rand_b       random
-```
-
-The time comes first, so ids sort by time. The order of a topic is `RawdataIds.ORDER`: the 128 bits compared as an
-unsigned number, as PostgreSQL orders `uuid` values. Never sort ids with `UUID.compareTo`: it compares two signed
-`long`s, and gets the order wrong whenever the top bit of either half differs.
-
-```java
-ids.sort(RawdataIds.ORDER);            // right
-ids.sort(Comparator.naturalOrder());   // wrong for ids: UUID.compareTo is signed
-```
-
-- An id the producer assigns is greater than every id already in the topic, also when several messages are made in
-  one millisecond and when the clock moves back (see [`RawdataIds.next`](#how-ids-are-assigned)).
-- An id you give is kept as it is, in any order, as in 2.x: it may be lower than ids already in the topic.
-- An id is unique within a topic. The same message published again is a no-op; a different message under a taken id
-  is refused with `RawdataDuplicateIdException` (see [Ids and order](../contract.md#ids-and-order)).
-
-A consumer of a topic that is still written may miss a message whose id lands behind its position. A completed
-topic, read from the beginning, gives every message once (see [Ids and order](../contract.md#ids-and-order)).
+Every message has a UUIDv7 id, ordered by `RawdataIds.ORDER` and never by `UUID.compareTo`; the layout and the pitfall
+are in [id and order](../concepts.md#id-and-order), the rules in [ids and order](../contract.md#ids-and-order), and how
+a producer makes an id in [how ids are assigned](#how-ids-are-assigned).
 
 ### Producer
 
@@ -215,76 +137,31 @@ several producers on a topic: the client keeps them in one order.
 
 ### One writer per topic
 
-**Only one process writes a topic.** Within that process, any number of producers of its client may publish. Consumers
-may be anywhere. A provider that finds another process wrote the topic fails with `RawdataWriterConflictException`
-(`topic()` names it), and that client keeps failing to publish to the topic. When it is thrown depends on the
-provider; see [one writer per topic](../contract.md#one-writer-per-topic). `memory` and `discard` keep nothing a
-second process could see, so they never throw it.
+Only one process writes a topic, and a provider that finds another writer fails with `RawdataWriterConflictException`;
+see [one writer per topic](../contract.md#one-writer-per-topic).
 
 ### Consumer
 
-A `RawdataConsumer` reads one topic from a starting point, in the order of [Ids and
-order](../contract.md#ids-and-order), and keeps its own position. It is pulled: nothing is delivered until you ask, so
-you take only as much as you can handle. There is no reactive-streams or `Flow` API.
-
-| Call | Does |
-|---|---|
-| `receive(timeout, unit)` | the next message, waiting up to the timeout for one to be published; null if none came |
-| `receiveUpTo(max, timeout)` | waits up to the timeout for the first message, then takes what is available at once, up to `max` |
-| `receiveAsync()` | a future of the next message, completed on the client's threads; cancelled or timed out, it takes no message |
-| `seek(timestamp)` | moves the position so the next message is the first whose id time is at or after the timestamp |
-
-A consumer is for one thread at a time, and at most one `receiveAsync` may be outstanding. Make one consumer per
-reading thread; they are cheap.
+A `RawdataConsumer` reads one topic from a starting point and is pulled by `receive`, `receiveUpTo`, `receiveAsync`
+and moved by `seek`, as [consumer](../concepts.md#consumer) explains; a `receiveAsync` future that is cancelled or
+times out takes no message. The signatures are in the [reference](#rawdataconsumer).
 
 ### Cursor
 
-A `RawdataCursor` is a starting point for a consumer, made by the client and specific to its provider. You rarely
-need one directly; the `consumer(...)` overloads make it for you:
-
-| Consumer | Starts |
-|---|---|
-| `consumer(topic)` | at the beginning |
-| `consumer(topic, id)` | after the message with that id |
-| `consumer(topic, id, true)` | at the message with that id |
-| `consumer(topic, position, approxTimestamp, tolerance)` | after the first message with that position written in `[approxTimestamp - tolerance, approxTimestamp + tolerance]` |
-| `consumer(topic, position, true, approxTimestamp, tolerance)` | at that message |
-| `consumer(topic, cursor)` | at a cursor from `cursorOf`; null for the beginning |
-
-Every id and position argument may be null, which means the beginning.
-
-The id need not be the id of a message: a cursor at an id starts at the first message with a greater id, or an equal
-one if inclusive. `RawdataIds.beginningOf(millis)` is the smallest id of a millisecond, so
-`cursorOf(topic, RawdataIds.beginningOf(t), true)` starts at the first message written at or after time `t`.
-
-A search by position needs a time window, because a position is your identifier, not the store's: it need not be
-unique, and providers do not index it. Give the time you expect the message to have been written, and how far off it
-may be. The search is limited to that range, and fails with `RawdataNoSuchPositionException` if no message with the
-position is in it.
+A `RawdataCursor` is a provider's starting point for a consumer, usually made for you by the `consumer(...)` overloads;
+the starting points and the time window of a search by position are in [cursor and
+seek](../concepts.md#cursor-and-seek) and [position](../concepts.md#position).
 
 ### Metadata
 
-`client.metadata(topic)` returns a `RawdataMetadataClient`: a small key-value store that belongs to the topic and
-lasts as long as the topic's messages. Every metadata client of a topic sees the same entries, also across clients
-of a shared store. A typical entry is a consumer's checkpoint, the id of the last message it handled.
-
-| Call | Does |
-|---|---|
-| `keys()` | an unmodifiable snapshot of the keys |
-| `get(key)` | a copy of the value, or null |
-| `put(key, value)` | writes, replacing any value; returns the metadata client |
-| `remove(key)` | removes; does nothing for a missing key; returns the metadata client |
-
-A key is any string without NUL or an unpaired surrogate, the empty string included, and case matters. It is at most
-`RawdataMetadataClient.MAX_KEY_BYTES` (127) bytes in UTF-8 in every provider. `get`, `put` and `remove` check the key
-with `RawdataMetadataClient.requireValidKey` and refuse a bad one with `IllegalArgumentException`.
+`client.metadata(topic)` returns a `RawdataMetadataClient`, the topic's small key-value store, described with its key
+rule in [metadata](../concepts.md#metadata); `get`, `put` and `remove` check a key with
+`RawdataMetadataClient.requireValidKey` and refuse a bad one with `IllegalArgumentException`.
 
 ### Closed state
 
-After `close()`, every method of a client, and of the producers, consumers and metadata clients it made, throws
-`RawdataClosedException`, except `isClosed()` and `close()`, which may be called any number of times. Closing a
-producer or a consumer closes only that one. Closing wakes a waiting `receive`, which then throws, and fails a pending
-`receiveAsync` or `publishAsync` future with `RawdataClosedException`.
+After `close()`, every method of a client and of what it made throws `RawdataClosedException`, except `isClosed()` and
+`close()`; see [closing](../contract.md#closing).
 
 ## How it works
 
@@ -326,10 +203,8 @@ sequenceDiagram
    provider that cannot start fails the same way in every provider (see
    [starting a client](../contract.md#starting-a-client)).
 
-Discovery works on both paths. On the module path, the API module declares `uses RawdataClientInitializer`, so a
-provider module that no module `requires` is still resolved at startup. Each provider registers itself both with
-`provides` in its `module-info.java` and in `META-INF/services/io.descoped.rawdata.api.RawdataClientInitializer`, so
-it is found on the class path too.
+Discovery works on the module path, through the API's `uses RawdataClientInitializer`, and on the class path; see
+[the module path](../logging-and-the-module-path.md#the-module-path).
 
 ### How ids are assigned
 
@@ -350,16 +225,9 @@ clock.
 
 ### When a message is visible and durable
 
-| Provider | Survives a crash of the process | Visible to consumers |
-|---|---|---|
-| `memory` | no (in this client's memory only; gone at `close`) | when `publish` returns |
-| `postgres` | when `publish` returns | when `publish` returns |
-| `filesystem`, `gcs`, `s3` | when `publish` returns (on the local disk) | when the topic's [upload window](rawdata-client-provider-avro.md#upload-window) is uploaded; closing the producer uploads it |
-| `discard` | never: nothing is kept | never |
-
-In every provider, closing a producer makes what it published visible and durable in the store. Once a client has a
-producer of a topic, `lastMessage` holds everything the topic will hold, also after a crash: `producer` finishes what
-a crash left before it returns, and can throw `RawdataException` if the topic cannot be taken for writing.
+When a publish survives a crash and when consumers see it depends on the provider; see [visibility and
+durability](../concepts.md#visibility-and-durability). `producer` finishes what a crash left before it returns, and can
+throw `RawdataException` if the topic cannot be taken for writing.
 
 ### How a receive waits
 
@@ -370,7 +238,12 @@ A consumer never pushes. `receive(timeout, unit)` returns at once if a message i
 - `postgres`, `filesystem`, `gcs` and `s3` extend [`PollingRawdataConsumer`](#the-spi-package): a receive reads a
   batch from the store, and if it finds nothing it waits for the provider's poll interval, or until a publish through
   the same client, a seek or a close wakes it, and reads again. A message published by another process is seen on
-  the next poll.
+  the next poll. The interval is `rawdata.postgres.consumer.prefetch-poll-interval-when-empty` in
+  [postgres](rawdata-client-provider-postgres.md#configuration) (250 ms; a publish wakes it unless
+  `rawdata.postgres.consumer.wake-on-publish` is `false`), and `listing.min-interval-seconds`,
+  `gcs.listing.min-interval-seconds` or `s3.listing.min-interval-seconds` (1 second) in
+  [filesystem](rawdata-client-provider-filesystem.md#configuration), [gcs](rawdata-client-provider-gcs.md#configuration)
+  and [s3](rawdata-client-provider-s3.md#configuration).
 
 `receiveUpTo(max, timeout)` calls `receive` with the timeout for the first message, then `receive` with a zero timeout
 until it has `max` or nothing more is available. If the consumer is closed, the thread interrupted or a read fails
@@ -473,17 +346,17 @@ other providers are on their module pages.
 
 ### Exceptions
 
-| Exception | Thrown when |
-|---|---|
-| `IllegalArgumentException` | an invalid topic name; a given id that is not a UUIDv7; a negative sequence number; a NUL or an unpaired surrogate in a position, ordering group, content key or metadata key; a position or publish call over the configured limits, or a metadata key over 127 bytes in UTF-8; limits out of range or not a whole number; a cursor from another provider; `maxMessages` below 1, a negative timeout or a negative tolerance; a missing `rawdata.client.provider` or a missing required provider key |
-| `NullPointerException` | a null topic, key, value, payload, message, message array or configuration map |
-| `RawdataException` | the base of the failures below; also a store that does not exist or fails, and a provider that cannot start (`create` wraps what its libraries throw, and a null key or value in the configuration, with the cause kept) |
-| `RawdataClosedException` | any use of a client, producer, consumer or metadata client after it, or its client, was closed |
-| `RawdataNoSuchPositionException` | `cursorOf` or `consumer` by position finds no message with the position in the time range |
-| `RawdataWriterConflictException` | a publish finds that another process wrote the topic since this client last wrote or looked |
-| `RawdataDuplicateIdException` | a publish gives an id that is taken, in the topic or earlier in the call, by a different message |
-| `ProviderException` | no provider, or more than one, has the configured name, or one has no `@ProviderName` or a blank one |
-| `IllegalStateException` | `RawdataIds.next` is given the greatest UUIDv7 there is |
+| Exception | Thrown when | What to do |
+|---|---|---|
+| `IllegalArgumentException` | an invalid topic name; a given id that is not a UUIDv7; a negative sequence number; a NUL or an unpaired surrogate in a position, ordering group, content key or metadata key; a position or publish call over the configured limits, or a metadata key over 127 bytes in UTF-8; limits out of range or not a whole number; a cursor from another provider; `maxMessages` below 1, a negative timeout or a negative tolerance; a missing `rawdata.client.provider` or a missing required provider key | fix the call or the configuration |
+| `NullPointerException` | a null topic, key, value, payload, message, message array or configuration map | fix the call |
+| `RawdataException` | the base of the failures below; also a store that does not exist or fails, and a provider that cannot start (`create` wraps what its libraries throw, and a null key or value in the configuration, with the cause kept) | check the store; a missing bucket or database is never read as an empty topic |
+| `RawdataClosedException` | any use of a client, producer, consumer or metadata client after it, or its client, was closed | do not use it after `close()` |
+| `RawdataNoSuchPositionException` | `cursorOf` or `consumer` by position finds no message with the position in the time range | widen the window, or start from an id |
+| `RawdataWriterConflictException` | a publish finds that another process wrote the topic since this client last wrote or looked | stop the other writer, then make a new client |
+| `RawdataDuplicateIdException` | a publish gives an id that is taken, in the topic or earlier in the call, by a different message | give the message a new id, or leave the id unset |
+| `ProviderException` | no provider, or more than one, has the configured name, or one has no `@ProviderName` or a blank one | add the provider's dependency, or remove the second provider of that name |
+| `IllegalStateException` | `RawdataIds.next` is given the greatest UUIDv7 there is | do not give an id at the end of the UUIDv7 range |
 
 Invalid arguments are reported with `IllegalArgumentException` and `NullPointerException`; `RawdataException` and its
 subclasses are for the store and the operation. A `RawdataException` is unchecked.

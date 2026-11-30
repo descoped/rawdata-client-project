@@ -55,77 +55,11 @@ Maven group `io.descoped.rawdata`, Java 17 or newer, every module a JPMS module.
 
 ## Getting started
 
-### Add the dependencies
-
-Import the BOM, then add the API and the provider you use. The provider is found at run time, so `runtime` scope is
-enough:
-
-```xml
-<dependencyManagement>
-    <dependencies>
-        <dependency>
-            <groupId>io.descoped.rawdata</groupId>
-            <artifactId>rawdata-client-bom</artifactId>
-            <version>3.1.0</version>
-            <type>pom</type>
-            <scope>import</scope>
-        </dependency>
-    </dependencies>
-</dependencyManagement>
-
-<dependencies>
-    <dependency>
-        <groupId>io.descoped.rawdata</groupId>
-        <artifactId>rawdata-client-api</artifactId>
-    </dependency>
-    <dependency>
-        <groupId>io.descoped.rawdata</groupId>
-        <artifactId>rawdata-client-provider-postgres</artifactId>
-        <scope>runtime</scope>
-    </dependency>
-</dependencies>
-```
-
-### Publish and read
-
-The `memory` provider is in the API module, so this runs with no store:
-
-```java
-import io.descoped.rawdata.api.RawdataClient;
-import io.descoped.rawdata.api.RawdataConsumer;
-import io.descoped.rawdata.api.RawdataMessage;
-import io.descoped.rawdata.api.RawdataProducer;
-
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.Map;
-
-public class QuickStart {
-    public static void main(String[] args) throws InterruptedException {
-        try (RawdataClient client = RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "memory"))) {
-
-            try (RawdataProducer producer = client.producer("invoices")) {
-                producer.publish(RawdataMessage.builder()
-                        .position("invoice-1001")
-                        .put("document", "{\"amount\": 42}".getBytes(StandardCharsets.UTF_8))
-                        .build());
-            }
-
-            try (RawdataConsumer consumer = client.consumer("invoices")) {
-                for (RawdataMessage message : consumer.receiveUpTo(100, Duration.ofSeconds(1))) {
-                    System.out.println(message.id() + " " + message.position());
-                }
-            }
-        }
-    }
-}
-```
-
-To store the messages for real, add a provider and change the configuration; the code stays the same. The
-[tutorial](docs/tutorial.md) goes on from here: a real store, consumers that resume, metadata, and closing.
-
-On the module path, an application module needs one line, `requires io.descoped.rawdata.api;`. The providers need
-no `requires`: the API's `uses` finds them.
+Import the [BOM](docs/modules/rawdata-client-bom.md#quick-start), then add `rawdata-client-api` and, in `runtime`
+scope, the provider you use. The [API's quick start](docs/modules/rawdata-client-api.md#quick-start) publishes and
+reads a topic with the `memory` provider, which needs no store; the [tutorial](docs/tutorial.md) goes on from there
+to a real store. On the module path, an application module requires only the API; see
+[the module path](docs/logging-and-the-module-path.md#the-module-path).
 
 ## Providers at a glance
 
@@ -157,53 +91,21 @@ The documentation is also published at <https://rdc.descoped.io>.
 
 ## Build
 
-Prerequisites:
-
-- **JDK 17.** The build targets Java 17 (`--release 17`), and CI builds on JDK 17 only. Build on 17 to see what CI
-  sees: a newer `javac` gives fewer warnings, and warnings fail the build.
-- **Docker**, for the postgres, gcs, s3 and copy tool tests and the JPMS smoke test.
-- Maven comes with the wrapper (`./mvnw`, Maven 3.10), which checks the download against its checksum.
+The build needs JDK 17 and Docker:
 
 ```sh
 git clone https://github.com/descoped/rawdata-client-project.git
 cd rawdata-client-project
-./mvnw verify                    # compile with -Xlint:all -Werror, tests
-./mvnw verify javadoc:javadoc    # plus Javadoc with doclint, warnings fail the build
-./mvnw verify -P coverage        # JaCoCo: per module in <module>/target/site/jacoco, the reactor's in rawdata-client-coverage/target/site/jacoco-aggregate
-./mvnw install                   # install every module in your local repository
+./mvnw verify
 ```
 
-To work on one module and what it needs: `./mvnw verify -pl rawdata-client-provider-postgres -am`.
-
-The copy tool: `./mvnw -pl rawdata-copy-util -am package -DskipTests` writes
-`rawdata-copy-util/target/rawdata-copy-<version>.zip`; see [the copy tool](docs/modules/rawdata-copy-util.md). The
-bridge: `./mvnw -pl rawdata-bridge -am package -DskipTests` writes `rawdata-bridge/target/rawdata-bridge-<version>.zip`;
-see [the bridge](docs/modules/rawdata-bridge.md).
+The requirements, the other commands (one module, Javadoc, coverage, the copy tool's and the bridge's zips) and CI
+are in [building and testing](docs/building-and-testing.md).
 
 ## Test
 
-`./mvnw verify` runs every test suite:
-
-- **Unit tests** of the API, ids and the `spi` base classes (JUnit 6, in their own test module), and of the Avro
-  engine's internals (the topic writer and its upload window, ranged reads, the upload limiter).
-- **The TCK.** `RawdataClientContractTest` in `rawdata-client-tck` is the contract every provider passes unchanged;
-  `AvroStoreContractTest` is the contract of the Avro engine's stores. The TCK runs it against `memory`, and each
-  provider runs it against its store, next to its own tests of internals.
-- **Testcontainers.** `postgres` runs on a real PostgreSQL 18 (`postgres:18-alpine`), `gcs` against
-  `fsouza/fake-gcs-server`, `s3` against `adobe/s3mock`. `filesystem` runs offline.
-- **The JPMS smoke test**, `src/it/jpms/run.sh`: an application module that requires only the API finds all six
-  providers and round-trips a topic through `filesystem`, `postgres`, `gcs` and `s3`, with everything on the module
-  path and with everything on the class path; `jdeps --check` must find nothing to change. Run it after changing a
-  `module-info`, a dependency or how providers are found. It needs Docker.
-- **Live S3 tests**, opt in and never in CI: `-Drawdata.s3.live=true`, with credentials from the provider's default
-  chain, for example
-  `AWS_PROFILE=<profile> ./mvnw verify -pl rawdata-client-provider-s3 -am -Drawdata.s3.live=true`.
-
-For a PostgreSQL 18 to try things against, run `docker compose up -d` in `rawdata-client-provider-postgres` (port
-5432, user and database `rdc`, password `rdc`).
-
-CI (`.github/workflows/ci.yml`) builds on JDK 17 with Javadoc, runs the JPMS smoke test, and analyses the code on
-SonarCloud (project `descoped_rawdata-client-project`). See [building and testing](docs/building-and-testing.md).
+`./mvnw verify` runs every test suite; what each module tests, the TCK, the JPMS smoke test and the live tests
+against real stores are in [building and testing](docs/building-and-testing.md#the-tests).
 
 ## Release and deploy
 

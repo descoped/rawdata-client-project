@@ -23,38 +23,13 @@ process's standard input and output.
 
 ## The bridge
 
-The bridge ([`RawdataBridge`](../rawdata-bridge/src/main/java/io/descoped/rawdata/bridge/RawdataBridge.java)) is a
-Java program. A language client starts it as a child process, writes requests to its standard input and reads
-answers from its standard output, each a length-delimited protobuf message of
-[`rawdata_bridge.proto`](../rawdata-bridge/src/main/proto/rawdata_bridge.proto). The bridge makes the calls on a
-Java `RawdataClient` of the provider named in the configuration, and that provider reads and writes the store. Its
-log goes to standard error, and each client passes the lines to a logger (see its page).
-
-```mermaid
-flowchart LR
-    App["Application"] --> Lang["Language client<br/>(Rust, Python, TypeScript, Go)"]
-    Lang -->|"requests on stdin<br/>(protobuf frames)"| Bridge["Bridge process<br/>(a JVM)"]
-    Bridge -->|"answers on stdout"| Lang
-    Bridge --> Client["Java RawdataClient"]
-    Client --> Provider["Provider<br/>(filesystem, gcs, s3, postgres, memory, discard)"]
-    Provider --> Store[("Store")]
-```
-
-Every provider is there, with its configuration keys, and every call of the API: producers, consumers, cursors,
-seek, the last message and metadata, plus `Flush`, which uploads a topic's open window in the Avro providers. Each
-behaves as it does in Java, since the bridge runs the same library. The contract tests run through the bridge
-unchanged: the `bridge` provider is the bridge's client in Java, and `BridgeMemoryContractTest` and
-`BridgeFilesystemContractTest` run [the TCK](modules/rawdata-client-tck.md) through bridge processes running `memory`
-and `filesystem` ([`rawdata-bridge/src/test`](../rawdata-bridge/src/test/java/io/descoped/rawdata/bridge)). Each
-language client's tests run [the same scenarios](modules/rawdata-bridge.md#writing-a-host-client) against the bridge
-built from the same commit. What every provider guarantees is in [the contract](contract.md), and each idea of the
-API in [concepts](concepts.md).
-
-The bridge runs on a Java runtime of its own: a folder with `bin/java` and `bridge/rawdata-bridge.jar`, made by the
-bridge's [`build-runtime`](modules/rawdata-bridge.md#a-runtime-of-its-own-build-runtime) command. Each GitHub
-release has one prebuilt for `linux-x64`, `linux-arm64`, `macos-arm64` and `windows-x64`, with every provider, so no
-Java has to be installed on those platforms. Every client also takes a runtime from the environment variable
-`RAWDATA_BRIDGE_RUNTIME`, which is how a container image or another platform gives one.
+The bridge ([`RawdataBridge`](../rawdata-bridge/src/main/java/io/descoped/rawdata/bridge/RawdataBridge.java)) runs
+the Java rawdata client in a process each language client starts. Every provider, with its configuration keys, and
+every call of the API are there, behaving as in Java
+([how a language client uses the bridge](modules/rawdata-bridge.md#how-a-language-client-uses-the-bridge)). It runs
+on a Java runtime of its own: each GitHub release has one prebuilt for `linux-x64`, `linux-arm64`, `macos-arm64` and
+`windows-x64`, and every client also takes one from the environment variable `RAWDATA_BRIDGE_RUNTIME`
+([a runtime of its own](modules/rawdata-bridge.md#a-runtime-of-its-own-build-runtime)).
 
 ## The four clients
 
@@ -72,9 +47,10 @@ Java has to be installed on those platforms. Every client also takes a runtime f
 
 In every client a cancelled call can still be done by the bridge: a publish already sent is still written, and a
 producer, consumer or cursor the bridge opens for a call that gave up is closed when its answer comes. A receive
-that is cancelled or fails loses no message: a batch is acknowledged with the consumer's next receive, only once it
-was returned. The error kinds are the bridge's [error codes](modules/rawdata-bridge.md#error-codes), each the Java
-exception of the same meaning, plus the client's own for the runtime, the bridge process and the protocol.
+that is cancelled or fails loses no message
+([what a host can rely on](modules/rawdata-bridge.md#what-a-host-can-rely-on)). The error kinds are the bridge's
+[error codes](modules/rawdata-bridge.md#error-codes), each the Java exception of the same meaning, plus the client's
+own for the runtime, the bridge process and the protocol.
 
 ## One program in each language
 
@@ -223,8 +199,8 @@ func run(ctx context.Context) error {
 }
 ```
 
-Closing the client sends `Close` to the bridge, which closes its Java client (the `filesystem`, `gcs` and `s3`
-providers upload their open windows) and exits; the client waits for the exit.
+What closing the client does in the bridge is in
+[what a host can rely on](modules/rawdata-bridge.md#what-a-host-can-rely-on).
 
 ## What costs what
 
@@ -240,9 +216,9 @@ providers upload their open windows) and exits; the client waits for the exit.
 - **Requests.** Every call but a receive is one request to the bridge and one answer; a publish of many messages is
   one request. Calls may be in flight at once, and a producer's publishes are written in the order they were sent, so
   an application need not wait for each publish before sending the next.
-- **Batches.** `receive` is `receive_up_to` (`receiveUpTo`, `ReceiveUpTo`) of one message. `receive_up_to` waits at
-  most its timeout for the first message, then takes those already there, up to the count asked for and 16 MiB
-  together (or one larger message), in one answer: use it to read many messages. The blocking APIs of Rust and Python
+- **Batches.** `receive` is `receive_up_to` (`receiveUpTo`, `ReceiveUpTo`) of one message. `receive_up_to` takes
+  many messages in one answer ([what a host can rely on](modules/rawdata-bridge.md#what-a-host-can-rely-on)): use it
+  to read many messages. The blocking APIs of Rust and Python
   wait in one request; Rust's and Python's async APIs, TypeScript and Go wait in requests of at most a second each, so
   a receive that is cancelled holds the consumer in the bridge a second at most.
 

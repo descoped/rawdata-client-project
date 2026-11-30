@@ -39,6 +39,7 @@ When the failure shows depends on when the provider writes:
   conflict is found when a window opens or uploads, so it is thrown by that `publish`, or by a later `publish`, `AvroRawdataClient.flush(topic)`
   or `close`. Messages already accepted into windows that were not uploaded are never written to the topic; they are
   kept on disk as `*.invalid` files.
+- `memory` and `discard` keep nothing a second process could see, so they never throw it.
 
 ## Topics
 
@@ -105,22 +106,11 @@ behind its position. A consumer of a completed topic, read from the beginning, g
 ## Reading
 
 A consumer reads one topic from a starting point, in the order given under [Ids and order](#ids-and-order), and is
-pulled by the caller: nothing arrives until it asks, so it takes only as much as it can handle.
-
-| Call | Does |
-|---|---|
-| `receive(timeout, unit)` | the next message, waiting up to the timeout; null if none came |
-| `receiveUpTo(max, timeout)` | up to `max` messages: waits up to the timeout for the first, then takes what is there |
-| `receiveAsync()` | a future of the next message, on the client's threads |
-| `seek(timestamp)` | moves to the first message written at or after a time |
-
-Starting points:
-
-| Consumer | Starts at |
-|---|---|
-| `client.consumer(topic)` | the beginning |
-| `client.consumer(topic, id)` | after the message with that id; `consumer(topic, id, true)` at it |
-| `client.consumer(topic, position, approxTimestamp, tolerance)` | after the first message with that position written within `approxTimestamp ± tolerance` (both ends included); `RawdataNoSuchPositionException` if there is none, `IllegalArgumentException` for a negative tolerance |
+pulled by the caller: nothing arrives until it asks, so it takes only as much as it can handle. Its calls and starting
+points are in [concepts: consumer](concepts.md#consumer) and [cursor and seek](concepts.md#cursor-and-seek). A
+starting point by position takes the first message with that position written within `approxTimestamp ± tolerance`
+(both ends included); it fails with `RawdataNoSuchPositionException` if there is none, and with
+`IllegalArgumentException` for a negative tolerance.
 
 `client.lastMessage(topic)` returns the newest message, or null for an empty topic.
 
@@ -146,7 +136,8 @@ a provider's libraries throw is wrapped so.
 ## A store that does not exist
 
 A client on a store that does not exist (a missing bucket or database, a folder that cannot be created) fails with
-`RawdataException`, when it is created or on its first use. It never reports an empty topic.
+`RawdataException`, when it is created or on its first use. It never reports an empty topic: an application that
+reads a misspelt bucket as empty would copy or process nothing and report success.
 
 ## Closing
 
@@ -157,7 +148,5 @@ waiting `receive`, which then throws, and fails a pending `receiveAsync` or `pub
 
 ## Copying
 
-`RawdataCopy.copy(from, to, batchSize, targetLimits, idleTimeout)` copies from a consumer to a producer in batches,
-keeping ids and order, until the source has had nothing new for the idle timeout; each batch is published in calls that
-fit the target's publish limit. The [copy tool](modules/rawdata-copy-util.md) is built
-on it.
+A copy (`RawdataCopy`) keeps ids and order, and publishes in calls that fit the target's publish limit; see
+[API: copying](modules/rawdata-client-api.md#copying). The [copy tool](modules/rawdata-copy-util.md) is built on it.

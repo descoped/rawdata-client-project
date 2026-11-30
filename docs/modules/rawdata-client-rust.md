@@ -103,10 +103,8 @@ async fn main() -> rawdata_client::Result<()> {
 Each concept is the Java API's, through the bridge; [concepts](../concepts.md) explains it in full and
 [the contract](../contract.md) states what every provider guarantees.
 
-- **Topic.** A named, ordered stream of messages, with its metadata. It exists from its first use; a name is 1 to
-  100 characters of `A-Z a-z 0-9 _ . -`, starting with a letter or digit. Topics are `&str` arguments of `Client`'s
-  calls. See
-  [contract: topics](../contract.md#topics).
+- **Topic.** A named, ordered stream of messages, with its metadata. Topics are `&str` arguments of `Client`'s calls.
+  See [contract: topics](../contract.md#topics).
 - **Message.** `Message::new(position)` with `with_data(key, bytes)` for its contents (in the order put, a key put
   again replaces its value), and optionally `with_id`, `with_ordering_group` and `with_sequence_number`. The position
   is the application's own identifier of the message. See [concepts: message](../concepts.md#message).
@@ -132,11 +130,9 @@ Each concept is the Java API's, through the bridge; [concepts](../concepts.md) e
 - **One writer per topic.** Only one process writes a topic; each client is a bridge, so a process of its own. A
   second writer fails with `ErrorKind::WriterConflict`. Producers of one client may share a topic, and consumers may
   be anywhere. See [contract: one writer per topic](../contract.md#one-writer-per-topic).
-- **Visibility.** In `filesystem`, `gcs` and `s3` a publish goes to an upload window on the local disk; consumers
-  see it once the window is uploaded. `Client::flush(topic)` uploads the open window and waits; a window also closes,
-  and is uploaded in the background, when a producer of the topic closes or on time or size (`avro-file.max.seconds`,
-  60 by default). In `postgres` and `memory` a message is visible when `publish` returns. See
-  [concepts: visibility and durability](../concepts.md#visibility-and-durability).
+- **Visibility.** When consumers see a message depends on the provider: see
+  [concepts: visibility and durability](../concepts.md#visibility-and-durability). In `filesystem`, `gcs` and `s3`,
+  `Client::flush(topic)` uploads the topic's open window and waits.
 
 ## How it works
 
@@ -197,9 +193,8 @@ order they were sent, `rawdata-bridge-reader` reads the answers and gives each t
   queues the requests of the line itself as room is made, so a waiting call never depends on another being polled.
   An answer is at most 16 MiB or one larger message. In the bridge, a publish to `filesystem`, `gcs` or `s3` waits
   while `avro-file.max.pending-uploads` windows wait for upload.
-- **Receives lose nothing.** A consumer acknowledges a batch with its next receive only once it returned the batch,
-  so a receive that fails, or an async receive whose future is dropped, loses nothing: the bridge answers its
-  messages again.
+- **Receives lose nothing.** A receive that fails, or an async receive whose future is dropped, loses no message:
+  see [the bridge: what a host can rely on](rawdata-bridge.md#what-a-host-can-rely-on).
 
 ### Closing
 
@@ -298,7 +293,7 @@ last four are the client's own.
 | unit tests | ids (text, order, time), messages, frames, errors with the bridge's code, topic and id, runtime folders, every handle `Send` and `Sync` |
 | [`tests/generated.rs`](../../clients/rust/tests/generated.rs) | `src/generated` is what prost generates from `rawdata_bridge.proto` (`REGENERATE=1 cargo test --test generated` writes it) |
 | [`tests/connection.rs`](../../clients/rust/tests/connection.rs) | the connection against a fake bridge, which the test's own binary plays (`harness = false`, no runtime needed): a bridge that reads nothing blocks no task and no `Drop`; publishes keep the order they were called in; a publish waiting for room that no one polls holds back no later call; a handle opened for a dropped call is closed; calls after the bridge exited give its exit status; log lines that are not UTF-8 never block the bridge; `close` writes what is queued |
-| [`tests/conformance.rs`](../../clients/rust/tests/conformance.rs) | the bridge's [reference flow](rawdata-bridge.md#writing-a-host-client), cursors and seek, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, the memory provider and drop, and with `tokio` a cancelled receive that loses nothing; each test but the memory one on the filesystem provider in a folder of its own, on the runtime in `RAWDATA_BRIDGE_RUNTIME` |
+| [`tests/conformance.rs`](../../clients/rust/tests/conformance.rs) | [the bridge's scenarios](rawdata-bridge.md#writing-a-host-client), plus the memory provider and drop, and with `tokio` a cancelled receive that loses nothing; each test but the memory one on the filesystem provider in a folder of its own, on the runtime in `RAWDATA_BRIDGE_RUNTIME` |
 
 [`.github/workflows/clients-rust.yml`](../../.github/workflows/clients-rust.yml) builds the bridge and a filesystem
 runtime from the same commit, then runs format, cargo-deny's advisories (RustSec), clippy with its pedantic group

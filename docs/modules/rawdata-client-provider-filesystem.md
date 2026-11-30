@@ -34,32 +34,15 @@ the [copy tool](rawdata-copy-util.md).
 
 ## Add the dependency
 
-Import the BOM once, then add the API for your code and the provider at runtime:
+With the BOM imported (see [rawdata-client-bom: quick start](rawdata-client-bom.md#quick-start)) and the API as a
+dependency of your code, add the provider at runtime:
 
 ```xml
-<dependencyManagement>
-    <dependencies>
-        <dependency>
-            <groupId>io.descoped.rawdata</groupId>
-            <artifactId>rawdata-client-bom</artifactId>
-            <version>3.1.0</version>
-            <type>pom</type>
-            <scope>import</scope>
-        </dependency>
-    </dependencies>
-</dependencyManagement>
-
-<dependencies>
-    <dependency>
-        <groupId>io.descoped.rawdata</groupId>
-        <artifactId>rawdata-client-api</artifactId>
-    </dependency>
-    <dependency>
-        <groupId>io.descoped.rawdata</groupId>
-        <artifactId>rawdata-client-provider-filesystem</artifactId>
-        <scope>runtime</scope>
-    </dependency>
-</dependencies>
+<dependency>
+    <groupId>io.descoped.rawdata</groupId>
+    <artifactId>rawdata-client-provider-filesystem</artifactId>
+    <scope>runtime</scope>
+</dependency>
 ```
 
 Your code depends on the API only. The service loader finds the provider by the name in the configuration. The module
@@ -118,11 +101,9 @@ After it has run, the two folders hold:
 /var/lib/rawdata/buffer/invoices/.lock                                 the writer's lock file
 ```
 
-Note the `close()` of the producer. A producer buffers its messages in an
-[upload window](rawdata-client-provider-avro.md) and writes them to the topic when the window closes: after
-`avro-file.max.seconds` (60 by default), when it reaches `avro-file.max.bytes`, or when a producer of the topic
-closes. A consumer that started reading right after `publish`, with the producer still open, would wait up to a
-minute for the messages.
+Note the `close()` of the producer: messages become visible when their upload window is uploaded, not when `publish`
+returns, and closing the producer uploads it (see
+[Avro engine: the life of a message](rawdata-client-provider-avro.md#the-life-of-a-message)).
 
 ## Concepts
 
@@ -168,10 +149,7 @@ one upload window: the messages a producer buffered, in the order they were publ
 2… without gaps. With ids the producer generates, the messages of segment *n + 1* all come after those of segment *n*
 in `RawdataIds.ORDER`; a given id lower than earlier ones stays where it was published.
 
-A segment is a plain Avro data file, uncompressed, in the record schema `RawdataMessage` that 2.x used (fields `id`,
-`orderingGroup`, `sequenceNumber`, `position` and `data`). Its header also holds a summary (lowest id, the topic's
-greatest id so far, count, offset of the last block) so that readers can find their way without reading the whole
-file. Any Avro tool can open a segment. The schema and the header keys are described in
+A segment is a plain, uncompressed Avro file that any Avro tool can open; its schema and header summary are in
 [Avro engine: the segment's Avro file](rawdata-client-provider-avro.md#the-segments-avro-file).
 
 A segment is written once and never changed, replaced or deleted by the provider.
@@ -223,32 +201,10 @@ move. A reader sees the old value or the new one, never a mix. Metadata is not p
 
 ### The buffer folder and its lock file
 
-`local-temp-folder` is where producers buffer their upload windows, one folder per topic, named like the topic folder.
-It must be on a local disk that outlives the process: a publish that returned is on it until uploaded. When a client
-creates its first producer of a topic, it opens `<local-temp-folder>/<topic
-folder>/.lock` and takes an exclusive lock on it (`FileChannel.tryLock`). It holds the lock until the topic's writer
-closes. A second client that tries to write the same topic from the same buffer folder, in this JVM or another,
-fails with:
-
-```
-The buffer folder <folder> of topic '<topic>' is in use by another client: only one process may write a topic
-```
-
-The lock protects the buffer, not the topic: two processes with buffer folders of their own are kept apart by the
-segment numbers instead (see [one writer per topic](#one-writer-per-topic)). The lock file is left in place after the
-lock is released; it holds no data.
-
-Next to `.lock` you may see the window files:
-
-| File | Meaning |
-|---|---|
-| `<segment>.window.avro` | the open window, being filled |
-| `<segment>.sealed.avro` | a closed window, waiting for upload |
-| `<segment>.window.avro.invalid`, `<segment>.sealed.avro.invalid` | set aside after another writer was found; never uploaded, never deleted |
-| `<segment>.reseal.tmp` | recovery rewriting a crash's open window as sealed; removed at the next start if a crash left it |
-
-A client that only reads never takes the lock and writes nothing there. It still needs `local-temp-folder` in its
-configuration, because the key is required.
+`local-temp-folder` holds the producers' upload windows, one folder per topic named like the topic folder, and a
+writer locks its topic's folder through a `.lock` file in it, as in `gcs` and `s3`: see
+[Avro engine: failures](rawdata-client-provider-avro.md#failures) for the lock and
+[upload window](rawdata-client-provider-avro.md#upload-window) for the window files.
 
 ### Pinned segments
 
@@ -262,21 +218,17 @@ than when it was opened"), which the consumer reports as a `RawdataException`, i
 
 ### One writer per topic
 
-Only one process writes a topic (see [the contract](../contract.md#one-writer-per-topic)). In that process, any number
-of producers of one client may publish to it; they share the topic's window and are kept in order. Consumers may be
-anywhere that sees the storage folder.
-
-The `filesystem` provider detects a second writer as every provider does. When the client starts writing a topic,
-it notes where the topic ends: its last segment. From then on it creates each window as the segment after the last one
-it wrote. If that number exists when a window opens, or the hard link fails when the window is uploaded, another
-process wrote the topic. The client fails with `RawdataWriterConflictException`:
+Only one process writes a topic ([the contract](../contract.md#one-writer-per-topic)). In `filesystem`, another
+writer shows as the next segment number already existing when a window opens, or as the hard link failing when the
+window is uploaded. The client then fails with `RawdataWriterConflictException`:
 
 ```
 Another client published to topic '<topic>': only one process may write a topic
 ```
 
-It keeps failing to publish to that topic. Its windows not yet uploaded are renamed `*.invalid` and kept, never
-uploaded. The other writer goes on undisturbed.
+What happens to its windows after that is the engine's, in
+[Avro engine: one writer per topic](rawdata-client-provider-avro.md#one-writer-per-topic) and
+[failures](rawdata-client-provider-avro.md#failures).
 
 ## How it works
 
@@ -299,32 +251,21 @@ publish(m1, m2)                                   background upload thread
                                      delete the sealed window; wake consumers of this client
 ```
 
-1. `publish` appends the call's messages to the topic's open window in the buffer folder. A call is always written
-   whole into one window. The call is one Avro block, written to the file before `publish` returns.
-2. The window closes when it is `avro-file.max.seconds` old, when it reaches `avro-file.max.bytes`, or when a
-   producer of the topic closes. It is forced to disk and renamed `.sealed.avro`.
-3. A background thread uploads sealed windows one at a time, in segment order: the store writes the temporary file and
-   links it to the segment's name. Then the sealed window is removed.
-4. Publishing goes on in a new window meanwhile. If `avro-file.max.pending-uploads` sealed windows already wait,
-   `publish` waits too, or fails fast, writing nothing, while uploads keep failing (see
-   [Avro engine: failures](rawdata-client-provider-avro.md#failures)).
-
-The upload window, its timers, the limit on concurrent uploads and recovery after a crash belong to the Avro engine and
-are the same for `gcs` and `s3`. They are described in full on the [Avro
-engine](rawdata-client-provider-avro.md#how-it-works) page.
+The window's life up to its upload (publish, close, seal, back-pressure) is the engine's, in
+[Avro engine: the life of a message](rawdata-client-provider-avro.md#the-life-of-a-message). What the store adds is
+the upload: a background thread uploads sealed windows one at a time, in segment order; the store writes the
+temporary file and links it to the segment's name, then the sealed window is removed.
 
 ### Visibility and durability
 
-- **A message is visible once its window is uploaded**, that is, once its segment's hard link exists. Consumers of the
-  same client are woken at once. Consumers of other clients see it at their next poll, at most
-  `listing.min-interval-seconds` later.
-- **Order is the segment order, then the order in the segment**, which is publish order. Ids the producer generates
-  grow in `RawdataIds.ORDER`, so such a topic is read in id order; a given lower id published later is read after
-  what was published before it.
-- **What survives a crash of the writing process.** The open window's complete blocks and every sealed window are on
-  disk. When a writer of the topic starts again, it uploads what belongs right after the topic's end, cut back to its
-  complete blocks, and sets aside what no longer belongs. A temporary `.*.tmp` file in a topic folder can also be
-  left, when the crash came between writing it and linking it. Nothing reads it, and it may be deleted.
+Visibility, order and recovery after a crash of the process are the engine's (see
+[Avro engine: visibility and durability](rawdata-client-provider-avro.md#visibility-and-durability) and
+[recovery after a crash](rawdata-client-provider-avro.md#recovery-after-a-crash)). In `filesystem`:
+
+- **A message is visible once its segment's hard link exists.** Consumers of other clients see it at their next poll,
+  at most `listing.min-interval-seconds` later.
+- **A crash between writing a segment's temporary file and linking it** leaves a `.*.tmp` file in the topic folder.
+  Nothing reads it, and it may be deleted.
 - **What survives a crash of the machine.** The buffer is forced to disk (`fsync`) every `avro-file.sync.interval`
   bytes, and sealed windows when they seal; the calls since the last force may be lost. The store forces its own writes
   before it reports them done: a segment's or metadata entry's temporary file is forced (`fsync`) before it is linked or
@@ -335,20 +276,11 @@ engine](rawdata-client-provider-avro.md#how-it-works) page.
 
 ### The read path
 
-A consumer reads a topic segment by segment:
-
-1. **Find the start.** Without a start position it begins at segment 0. With a cursor or a `seek`, it does a binary
-   search over the segments' header summaries for the first segment whose last id reaches the start, then skips the
-   messages before it. Only headers are read.
-2. **Stream the segment.** It opens the segment (pinned, see above) and reads it in ranges, buffering at most 1000
-   messages at a time.
-3. **Wait for the next.** When the next segment does not exist yet, `receive` waits, checking for it every
-   `listing.min-interval-seconds` (1 by default; `0` means as often as `receive` asks, but no more often than every
-   10 ms). An upload through the same client wakes its consumers at once.
-
-`lastMessage(topic)` and a writer's first producer find the topic's last segment by probing segment names forward in
-growing steps, then halving: a few `exists` checks even for a long topic, since segments have no gaps. The last
-message is then read from that segment's last block.
+A consumer finds its start from the segments' header summaries and streams each segment in ranges, as the engine
+does for every store (see [Avro engine: reading](rawdata-client-provider-avro.md#reading)); each segment it opens is
+[pinned](#pinned-segments) to its file. When the next segment does not exist yet, `receive` waits, checking for it
+every `listing.min-interval-seconds` (1 by default; `0` means as often as `receive` asks, but no more often than every
+10 ms). An upload through the same client wakes its consumers at once.
 
 ### What the store requires of the file system
 

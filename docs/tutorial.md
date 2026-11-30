@@ -257,10 +257,9 @@ Read more: [concepts: message](concepts.md#message), [concepts: producer](concep
 
 ## Step 4: close the producer to make messages visible
 
-In the `filesystem`, `gcs` and `s3` providers, `publish` does not write to the topic directly. It appends the
-messages to the topic's **upload window**, a local file in `local-temp-folder`. The window is uploaded as the next
-segment when it closes: after `avro-file.max.seconds` (60 by default), when it reaches `avro-file.max.bytes`
-(64 MiB), or when a producer of the topic closes. Until then, no consumer sees the messages.
+In the `filesystem`, `gcs` and `s3` providers, `publish` appends the messages to the topic's
+[upload window](concepts.md#the-upload-window), a local file, and no consumer sees them until the window closes and
+is uploaded; closing the producer closes it.
 
 See it happen. Create `src/main/java/com/example/tutorial/Window.java`:
 
@@ -660,14 +659,10 @@ Handled invoice-1006
 1 new messages; metadata keys: [billing-reader.checkpoint]
 ```
 
-Things to know about metadata:
-
-- It is written to the store when `put` returns. It does not go through the upload window.
-- Every metadata client of the topic sees the same entries, in any process.
-- A key is any string without NUL or an unpaired surrogate. Keep keys within 127 bytes of UTF-8 and they work in every provider;
-  `filesystem` takes no more.
-- The reader saves the checkpoint after it has handled a batch. If it crashes in between, it handles that batch
-  again on restart. Make the handling safe to repeat, or save the checkpoint more often.
+Metadata is written when `put` returns and is shared by every client of the topic; its key rules are in
+[concepts: metadata](concepts.md#metadata). The reader saves the checkpoint after it has handled a batch. If it
+crashes in between, it handles that batch again on restart. Make the handling safe to repeat, or save the checkpoint
+more often.
 
 Read more: [concepts: metadata](concepts.md#metadata), [API: metadata](modules/rawdata-client-api.md#metadata).
 
@@ -733,17 +728,10 @@ Unknown position: Position not found in topic invoices: invoice-9999
 Closed client:    client is closed
 ```
 
-| Exception | Means | What to do |
-|---|---|---|
-| `IllegalArgumentException` | a bad argument: topic name, missing position, NUL or an unpaired surrogate in a key, an id that is not a UUIDv7, a missing configuration key | fix the call or the configuration |
-| `RawdataNoSuchPositionException` | no message with that position in the time window | widen the window, or start from an id |
-| `RawdataClosedException` | the client, producer or consumer was closed | do not use it after `close()` |
-| `RawdataWriterConflictException` | another process wrote the topic (step 11) | stop the other writer, then make a new client |
-| `RawdataException` | the store failed, or does not exist | check the store; a missing bucket or database is never read as an empty topic |
-| `ProviderException` | no provider has the configured name | add the provider's dependency |
+Every exception the API throws, and when, is listed in [API: exceptions](modules/rawdata-client-api.md#exceptions);
+the writer conflict is step 11.
 
-Read more: [API: exceptions](modules/rawdata-client-api.md#exceptions),
-[troubleshooting](troubleshooting.md).
+Read more: [troubleshooting](troubleshooting.md).
 
 ## Step 11: one writer per topic
 
@@ -822,10 +810,9 @@ SEVERE: Another process writes topic conflict-demo; this client stops writing it
 so `first` failed and wrote nothing. `second` can go on writing; a new client made after `second` stops starts from
 the topic's end.
 
-When the conflict shows depends on the provider. In `postgres` it is the `publish` that finds it. In `filesystem`,
-`gcs` and `s3` it is found when a window opens or uploads, so it may also come from a later `publish`, from `AvroRawdataClient.flush(topic)` or
-from `close`. Two clients that share one buffer folder fail even earlier, with "The buffer folder … is in use by
-another client": give each writing process its own `local-temp-folder`.
+Which call throws depends on the provider, as [the contract](contract.md#one-writer-per-topic) says. Two clients
+that share one buffer folder fail even earlier, with "The buffer folder … is in use by another client": give each
+writing process its own `local-temp-folder`.
 
 Read more: [concepts: one writer per topic](concepts.md#one-writer-per-topic),
 [the contract](contract.md#one-writer-per-topic).

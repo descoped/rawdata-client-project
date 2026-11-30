@@ -206,11 +206,14 @@ wheels = [
 name = "rawdata-client"
 version = "3.2.0"
 source = { editable = "." }
+default-groups = ["codec", "dev"]
 
 [package.dev-dependencies]
-dev = [
+codec = [
     { name = "grpcio-tools" },
     { name = "protobuf" },
+]
+dev = [
     { name = "pytest" },
     { name = "ruff" },
     { name = "ty" },
@@ -219,9 +222,11 @@ dev = [
 [package.metadata]
 
 [package.metadata.requires-dev]
-dev = [
+codec = [
     { name = "grpcio-tools", specifier = ">=1.85.4" },
     { name = "protobuf", specifier = ">=7.36.2" },
+]
+dev = [
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "ty", specifier = ">=0.0.114" },

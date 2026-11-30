@@ -67,17 +67,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-      - run: uv sync --locked --python "$(which python)"
+      # Free-threaded: without the dependency group codec (grpcio-tools has no free-threaded wheel for Linux), whose
+      # test is skipped; the codec is pure Python, checked on the other versions
+      - run: uv sync --locked --python "$(which python)" ${{ endsWith(matrix.python, 't') && '--no-group codec' || '' }}
       # The tools of the environment uv sync made from uv.lock, run directly: nothing resolved or built again
       - run: .venv/bin/ruff check .
       - run: .venv/bin/ruff format --check .
       - run: .venv/bin/ty check --output-format github
       - run: .venv/bin/pytest -q
-        if: ${{ !endsWith(matrix.python, 't') }}
-      # Free-threaded: the codec test on its own, since grpcio-tools enables the GIL, then the client's tests, which
-      # check that the GIL stayed disabled
-      - if: ${{ endsWith(matrix.python, 't') }}
-        run: |
-          .venv/bin/pytest -q tests/test_codec.py
-          RAWDATA_EXPECT_NO_GIL=1 .venv/bin/pytest -q tests/test_conformance.py tests/test_async.py tests/test_threads.py
+        env:
+          # On the free-threaded Python, tests/test_threads.py checks that the GIL stayed disabled
+          RAWDATA_EXPECT_NO_GIL: ${{ endsWith(matrix.python, 't') && '1' || '' }}
       - run: uv build

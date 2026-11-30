@@ -1,5 +1,7 @@
 """The codec against Google's protobuf: what it writes, Google reads as the same message, and what Google writes, it
-reads; the field numbers come from rawdata_bridge.proto itself, compiled with grpcio-tools' protoc."""
+reads; the field numbers come from rawdata_bridge.proto itself, compiled with grpcio-tools' protoc. Those tests need the
+dependency group `codec` (protobuf, grpcio-tools), which has no free-threaded wheels on every platform: without it,
+they are skipped."""
 
 from __future__ import annotations
 
@@ -8,6 +10,7 @@ import io
 import sys
 import uuid
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -18,8 +21,8 @@ PROTO = Path(__file__).resolve().parents[3] / "rawdata-bridge" / "src" / "main" 
 
 
 @pytest.fixture(scope="module")
-def pb(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
-    from grpc_tools import protoc
+def pb(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
+    protoc = pytest.importorskip("grpc_tools.protoc", reason="the dependency group codec is not installed")
 
     out = tmp_path_factory.mktemp("pb")
     assert protoc.main(["protoc", f"-I{PROTO}", f"--python_out={out}", str(PROTO / "rawdata_bridge.proto")]) == 0
@@ -40,7 +43,7 @@ def test_varints_as_protobuf_writes_them() -> None:
         _codec.read_varint(b"\x80", 0)
 
 
-def test_a_message_google_reads_as_written(pb) -> None:  # type: ignore[no-untyped-def]
+def test_a_message_google_reads_as_written(pb: ModuleType) -> None:
     id = uuid.UUID("0190f5a2-7c1e-7d3a-9f00-0123456789ab")
     message = Message("pos", {"a": b"1", "b": b""}, id, "group", -3)
     parsed = pb.Message.FromString(message._encode().to_bytes())
@@ -52,7 +55,7 @@ def test_a_message_google_reads_as_written(pb) -> None:  # type: ignore[no-untyp
     assert Message._decode(parsed.SerializeToString()) == message
 
 
-def test_a_request_google_reads(pb) -> None:  # type: ignore[no-untyped-def]
+def test_a_request_google_reads(pb: ModuleType) -> None:
     receive = _codec.Writer().number(1, 7).number(2, 100).number(3, 5000).number(4, 3)
     frame = _codec.Writer().number(_codec.REQUEST_ID, 42).message(_codec.RECEIVE, receive).to_bytes()
     request = pb.Request.FromString(frame)
@@ -75,7 +78,7 @@ def test_a_request_google_reads(pb) -> None:  # type: ignore[no-untyped-def]
     assert present.HasField("value") and present.value == b"", "an empty optional value keeps its presence"
 
 
-def test_the_call_and_result_numbers_are_the_protos(pb) -> None:  # type: ignore[no-untyped-def]
+def test_the_call_and_result_numbers_are_the_protos(pb: ModuleType) -> None:
     calls = {f.name: f.number for f in pb.Request.DESCRIPTOR.oneofs_by_name["call"].fields}
     assert calls == {
         "open": _codec.OPEN,
@@ -116,7 +119,7 @@ def codes_by_name(codes: dict[int, str]) -> dict[str, int]:
     return {name: number for number, name in codes.items()}
 
 
-def test_responses_google_writes(pb) -> None:  # type: ignore[no-untyped-def]
+def test_responses_google_writes(pb: ModuleType) -> None:
     response = pb.Response(id=9, messages=pb.Messages(messages=[pb.Message(position="p", id=bytes(16))], batch=4))
     frame = response.SerializeToString()
     read = read_frame(io.BytesIO(_codec.varint(len(frame)) + frame))

@@ -26,7 +26,12 @@ Homepage = "https://rdc.descoped.io"
 Repository = "https://github.com/descoped/rawdata-client-project"
 
 [dependency-groups]
-dev = ["pytest>=9.2.0", "protobuf>=7.36.2", "grpcio-tools>=1.85.4", "ruff>=0.17.6", "ty>=0.0.114"]
+dev = ["pytest>=9.2.0", "ruff>=0.17.6", "ty>=0.0.114"]
+# For tests/test_codec.py only, which is skipped without it: grpcio-tools has no free-threaded wheel on every platform
+codec = ["protobuf>=7.36.2", "grpcio-tools>=1.85.4"]
+
+[tool.uv]
+default-groups = ["dev", "codec"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rawdata_client"]

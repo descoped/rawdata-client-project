@@ -105,7 +105,7 @@ call, and a new client on the same `local-temp-folder` recovers the windows; a s
 
 | Test | What it covers |
 |---|---|
-| `tests/test_codec.py` | the codec against Google's protobuf: messages and requests Google reads, responses Google writes, the call, result and error numbers of `rawdata_bridge.proto` (compiled at test time with grpcio-tools) |
+| `tests/test_codec.py` | the codec against Google's protobuf: messages and requests Google reads, responses Google writes, the call, result and error numbers of `rawdata_bridge.proto` (compiled at test time with grpcio-tools, in the dependency group `codec`; skipped without it, as on free-threaded Python, which grpcio-tools has no Linux wheel for) |
 | `tests/test_conformance.py` | the client guide's reference flow, cursors and seek, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, the memory provider and garbage collection, and a cancelled async receive that loses nothing; on the runtime in `RAWDATA_BRIDGE_RUNTIME` |
 | `tests/test_async.py` | the asyncio face: publishes started together keep their order, a 48 MiB publish never stalls the event loop, 100 waiting consumers hold no thread, receives cancelled by deadlines lose nothing, a cancelled `open` ends its bridge, a cancelled `close` still closes, iteration, cursors and metadata |
 | `tests/test_threads.py` | 16 threads sharing a client, and closes racing; on a free-threaded Python, that the GIL stayed disabled |

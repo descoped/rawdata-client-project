@@ -1,5 +1,7 @@
 package io.descoped.rawdata.provider.s3;
 
+import io.descoped.rawdata.provider.avro.AvroSingleFetch;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -7,6 +9,7 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,9 +21,17 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -386,12 +397,195 @@ class S3CredentialsTest {
         clock.add(Duration.ofMinutes(3).plusSeconds(30));
         assertThrows(IOException.class, refreshing::get, "not in their last minute, as the SDKs");
 
+        assertThrows(IOException.class, refreshing::get, "the failure is kept for a moment, not fetched again");
         failure.set(null);
+        clock.add(AvroSingleFetch.FAILURE_KEPT);
         S3Signer.Credentials current = refreshing.get().orElseThrow();
         refreshing.expire(new S3Signer.Credentials("OTHER", "s", "t"));
         assertEquals(current, refreshing.get().orElseThrow(), "other credentials' expiry changes nothing");
         refreshing.expire(current);
         assertEquals("T4", refreshing.get().orElseThrow().accessKeyId(), "fetched again once S3 said they expired");
+    }
+
+    /**
+     * While the source is down, the kept credentials still valid, calls at the same instant fetch once, not once each:
+     * the failure is kept for a moment, as gcs keeps a failed token fetch.
+     */
+    @Test
+    void aFailedRefreshIsNotRepeatedByEveryCall() throws IOException {
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicReference<Boolean> down = new AtomicReference<>(false);
+        S3Credentials.Refreshing refreshing = new S3Credentials.Refreshing("test", () -> {
+            attempts.incrementAndGet();
+            if (down.get()) {
+                throw new IOException("down");
+            }
+            return new S3Credentials.Fetched(new S3Signer.Credentials("T", "s", "t"), clock.instant().plus(Duration.ofHours(1)));
+        }, clock);
+        refreshing.get();
+        clock.add(Duration.ofMinutes(56)); // within the refresh margin, before stale
+        down.set(true);
+        attempts.set(0);
+        for (int call = 0; call < 3; call++) {
+            assertEquals("T", refreshing.get().orElseThrow().accessKeyId(), "the kept ones, while still valid");
+        }
+        assertEquals(1, attempts.get(), "one fetch for three calls at the same instant");
+    }
+
+    /**
+     * Two callers while the source hangs and then fails share one fetch: the second does not wait for the first and
+     * then fetch again.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void callersDuringAFailingRefreshShareOneFetch() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        CountDownLatch inFetch = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Boolean> down = new AtomicReference<>(false);
+        S3Credentials.Refreshing refreshing = new S3Credentials.Refreshing("test", () -> {
+            if (down.get()) {
+                attempts.incrementAndGet();
+                inFetch.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new IOException("down");
+            }
+            return new S3Credentials.Fetched(new S3Signer.Credentials("T", "s", "t"), clock.instant().plus(Duration.ofHours(1)));
+        }, clock);
+        refreshing.get();
+        clock.add(Duration.ofMinutes(56));
+        down.set(true);
+        CompletableFuture<Optional<S3Signer.Credentials>> first = caller(refreshing);
+        assertTrue(inFetch.await(10, TimeUnit.SECONDS), "the first caller fetches");
+        CompletableFuture<Optional<S3Signer.Credentials>> second = caller(refreshing);
+        awaitWaiting(second);
+        release.countDown();
+        assertEquals("T", first.get(10, TimeUnit.SECONDS).orElseThrow().accessKeyId(), "the kept ones, still valid");
+        assertEquals("T", second.get(10, TimeUnit.SECONDS).orElseThrow().accessKeyId(), "the fetch's outcome");
+        assertEquals(1, attempts.get(), "one fetch for both callers");
+    }
+
+    /** The threads of {@link #caller}, by the outcome they complete. */
+    private final Map<CompletableFuture<?>, Thread> callers = new ConcurrentHashMap<>();
+
+    /**
+     * Calls {@code get} on a thread of its own; the future holds its outcome, a failure included.
+     */
+    private CompletableFuture<Optional<S3Signer.Credentials>> caller(S3Credentials credentials) {
+        CompletableFuture<Optional<S3Signer.Credentials>> outcome = new CompletableFuture<>();
+        Thread thread = new Thread(() -> {
+            try {
+                outcome.complete(credentials.get());
+            } catch (IOException | RuntimeException e) {
+                outcome.completeExceptionally(e);
+            }
+        }, "credentials-caller");
+        callers.put(outcome, thread);
+        thread.start();
+        return outcome;
+    }
+
+    /**
+     * Waits until a caller is parked on the fetch in flight.
+     */
+    private void awaitWaiting(CompletableFuture<?> caller) throws InterruptedException {
+        Thread thread = callers.get(caller);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (thread.getState() != Thread.State.WAITING) {
+            assertTrue(System.nanoTime() < deadline, "the caller waits for the fetch in flight: " + thread.getState());
+            thread.join(10);
+        }
+    }
+
+    /**
+     * An interrupt of the thread that fetches is its own: it is not kept as the fetch's failure, and a caller waiting
+     * for that fetch fetches again and gets credentials.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aFetchersInterruptIsNotSharedWithItsWaiters() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        S3Credentials.Refreshing refreshing = new S3Credentials.Refreshing("test", () -> {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown();
+                try {
+                    new CountDownLatch(1).await(); // hangs until its thread is interrupted
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("test: interrupted");
+                }
+            }
+            return new S3Credentials.Fetched(new S3Signer.Credentials("T", "s", "t"), clock.instant().plus(Duration.ofHours(1)));
+        }, clock);
+        CompletableFuture<Optional<S3Signer.Credentials>> fetcher = caller(refreshing);
+        assertTrue(entered.await(10, TimeUnit.SECONDS), "the first caller fetches");
+        CompletableFuture<Optional<S3Signer.Credentials>> waiter = caller(refreshing);
+        awaitWaiting(waiter);
+        callers.get(fetcher).interrupt();
+        ExecutionException interrupted = assertThrows(ExecutionException.class, () -> fetcher.get(10, TimeUnit.SECONDS));
+        assertInstanceOf(InterruptedIOException.class, interrupted.getCause(), "the fetcher's own interrupt");
+        assertEquals("T", waiter.get(10, TimeUnit.SECONDS).orElseThrow().accessKeyId(), "the waiter fetches again");
+        assertEquals("T", refreshing.get().orElseThrow().accessKeyId(), "no failure was kept");
+        assertEquals(2, calls.get());
+    }
+
+    /**
+     * A refusal stays a refusal, which the client does not retry: for a caller waiting for the fetch, and for a call
+     * while the failure is kept.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aRefusalStaysARefusalForEveryCaller() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        S3Credentials.Refreshing refreshing = new S3Credentials.Refreshing("test", () -> {
+            calls.incrementAndGet();
+            entered.countDown();
+            try {
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            throw new S3Credentials.RefusedException("test: refused");
+        }, clock);
+        CompletableFuture<Optional<S3Signer.Credentials>> fetcher = caller(refreshing);
+        assertTrue(entered.await(10, TimeUnit.SECONDS), "the first caller fetches");
+        CompletableFuture<Optional<S3Signer.Credentials>> waiter = caller(refreshing);
+        awaitWaiting(waiter);
+        release.countDown();
+        for (CompletableFuture<Optional<S3Signer.Credentials>> caller : List.of(fetcher, waiter)) {
+            ExecutionException failed = assertThrows(ExecutionException.class, () -> caller.get(10, TimeUnit.SECONDS));
+            assertInstanceOf(S3Credentials.RefusedException.class, failed.getCause());
+        }
+        assertThrows(S3Credentials.RefusedException.class, refreshing::get, "the kept failure");
+        assertEquals(1, calls.get(), "one fetch");
+    }
+
+    /**
+     * Credentials that live less than the refresh margin, as a credential_process may give, are kept for part of their
+     * life, not fetched again by every request.
+     */
+    @Test
+    void shortLivedCredentialsAreNotFetchedByEveryCall() throws IOException {
+        AtomicInteger fetches = new AtomicInteger();
+        S3Credentials.Refreshing refreshing = new S3Credentials.Refreshing("test", () -> {
+            fetches.incrementAndGet();
+            return new S3Credentials.Fetched(new S3Signer.Credentials("T", "s", "t"), clock.instant().plus(Duration.ofMinutes(4)));
+        }, clock);
+        refreshing.get();
+        refreshing.get();
+        clock.add(Duration.ofSeconds(30));
+        refreshing.get();
+        assertEquals(1, fetches.get(), "credentials valid for 4 minutes are kept for a while");
     }
 
     @Test

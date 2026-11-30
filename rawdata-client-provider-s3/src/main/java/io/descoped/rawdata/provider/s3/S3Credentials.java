@@ -2,6 +2,7 @@ package io.descoped.rawdata.provider.s3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.descoped.rawdata.provider.avro.AvroSingleFetch;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -51,8 +52,10 @@ import java.util.function.UnaryOperator;
  * The chain looks at its first request, takes the first source that applies, and keeps it. A profile that signs in
  * with IAM Identity Center (SSO) uses the token {@code aws sso login} cached, see {@link AwsSso}.
  * <p>
- * Temporary credentials are kept until five minutes before they expire, and fetched again under a lock, so the
- * requests waiting meanwhile get the same ones; if fetching fails while the kept ones are still valid, they are used.
+ * Temporary credentials are kept until five minutes before they expire (or half their life, if that is shorter), and
+ * fetched again by one request at a time, outside any lock; the requests waiting meanwhile get the same outcome. If
+ * fetching fails while the kept ones are still valid, they are used; otherwise the failure is every request's answer
+ * for a second, so a source that is down or hangs is not asked once per request.
  * Nothing here logs or shows a secret.
  */
 abstract class S3Credentials implements AutoCloseable {
@@ -235,43 +238,34 @@ abstract class S3Credentials implements AutoCloseable {
     }
 
     /**
-     * Credentials fetched from a source and kept until shortly before they expire.
+     * Credentials fetched from a source and kept until shortly before they expire, through the engine's
+     * {@link AvroSingleFetch}, as gcs's tokens: one fetch at a time, outside any lock, its failure kept for
+     * {@link AvroSingleFetch#FAILURE_KEPT}, and the kept credentials used while a fetch fails, outside their last
+     * minute ({@link #STALE}, as the AWS SDKs).
      */
     static final class Refreshing extends S3Credentials {
         private final String name;
-        private final Source source;
-        private final Clock clock;
-        private Fetched kept;
-        private boolean expired;
+        private final AvroSingleFetch<S3Signer.Credentials> fetch;
 
         Refreshing(String name, Source source, Clock clock) {
             this.name = name;
-            this.source = source;
-            this.clock = clock;
+            this.fetch = new AvroSingleFetch<>("credentials from " + name, () -> {
+                Fetched fetched = source.fetch();
+                return new AvroSingleFetch.Fetched<>(fetched.credentials(), fetched.expiration());
+            }, clock, REFRESH_MARGIN, STALE,
+                    e -> e instanceof IOException io ? io : new IOException("Fetching credentials from " + name + " failed: " + e, e),
+                    failure -> failure instanceof RefusedException ? new RefusedException(failure.getMessage(), failure)
+                            : new IOException(failure.getMessage(), failure));
         }
 
         @Override
-        synchronized Optional<S3Signer.Credentials> get() throws IOException {
-            Instant now = clock.instant();
-            if (kept == null || expired || kept.expiration() != null && !now.isBefore(kept.expiration().minus(REFRESH_MARGIN))) {
-                try {
-                    kept = source.fetch();
-                    expired = false;
-                } catch (IOException e) {
-                    if (kept == null || expired || kept.expiration() != null && !now.isBefore(kept.expiration().minus(STALE))) {
-                        throw e;
-                    }
-                    // the kept ones are still valid: use them, and try again at the next request
-                }
-            }
-            return Optional.of(kept.credentials());
+        Optional<S3Signer.Credentials> get() throws IOException {
+            return Optional.of(fetch.get());
         }
 
         @Override
-        synchronized void expire(S3Signer.Credentials refused) {
-            if (kept != null && kept.credentials().equals(refused)) {
-                expired = true;
-            }
+        void expire(S3Signer.Credentials refused) {
+            fetch.invalidate(refused);
         }
 
         @Override

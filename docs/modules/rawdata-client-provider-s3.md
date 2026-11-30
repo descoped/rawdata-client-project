@@ -250,7 +250,9 @@ their order:
 6. the EC2 instance metadata service (IMDSv2), unless `AWS_EC2_METADATA_DISABLED=true`.
 
 The chain looks on the first request, takes the first source that applies, and keeps it. Temporary credentials are
-kept until five minutes before they expire, then fetched again. STS is called in the bucket's region, or at
+kept until five minutes before they expire (or half their life, if shorter), then fetched again, by one request
+while the others wait for its outcome. A failed fetch is every request's answer for a second, unless the kept
+credentials are still valid beyond their last minute, which are then used. STS is called in the bucket's region, or at
 `AWS_ENDPOINT_URL_STS`.
 
 **SSO (IAM Identity Center).** A profile that signs in with SSO uses the token `aws sso login` keeps in

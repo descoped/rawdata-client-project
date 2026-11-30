@@ -13,6 +13,9 @@ from the top. Each concept says what it is, why it is that way, and where to rea
 
 For a hands-on start, follow the [tutorial](tutorial.md) first and come back here.
 
+The ideas are the same in Rust, Python, TypeScript and Go, whose clients run this library through the bridge; see
+[Using rawdata from other languages](languages.md).
+
 ## Contents
 
 - [The data model](#the-data-model): [topic](#topic), [message](#message), [id and order](#id-and-order),
@@ -663,6 +666,7 @@ proof, and the reason [code tested against one provider holds for another](tutor
 | `rawdata-client-provider-gcs` | `io.descoped.rawdata.provider.gcs` |
 | `rawdata-client-provider-s3` | `io.descoped.rawdata.provider.s3` |
 | `rawdata-copy-util` | `io.descoped.rawdata.copy` |
+| `rawdata-bridge` | `io.descoped.rawdata.bridge` |
 
 An application module needs only `requires io.descoped.rawdata.api;`. The API declares
 `uses RawdataClientInitializer`, so provider modules that no module requires are still resolved and found. Everything

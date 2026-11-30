@@ -1,47 +1,52 @@
 ---
 title: "Rawdata Client"
 description: >-
-  A Java library that writes and reads ordered streams of raw data messages through one API, kept in PostgreSQL, a
-  local folder, Google Cloud Storage or Amazon S3, with one writer per topic and the same contract in every store.
-eyebrow: "Ordered streams of raw data for Java 17, on the store you choose"
-headline: "Raw data in order, kept where it is cheap"
+  Ordered event streams on object storage: an append-only log of events with their data and per-topic metadata, kept
+  in Amazon S3, Google Cloud Storage, a local folder or PostgreSQL, for Java 17, Rust, Python, TypeScript and Go.
+eyebrow: "An append-only log for Java 17, Rust, Python, TypeScript and Go"
+headline: "Ordered event streams on object storage"
 subline: >-
-  Publish messages to a topic and read them back in order, from the start, after an id, near a time or from the
-  end. One API over PostgreSQL, a local folder, Google Cloud Storage and Amazon S3; on a bucket, a topic is one large
-  Avro file per upload window, not an object per message.
+  A topic is an append-only log of events. Each event carries its data as named binary parts, and the topic keeps
+  metadata entries beside them. One process writes a topic; consumers read it in order from anywhere: from the start,
+  after an id, near a time or from the end. Kept in a bucket, a local folder or PostgreSQL.
 primary-label: "Get started"
 primary-href: "/docs/tutorial/"
 secondary-label: "Read the contract"
 secondary-href: "/docs/contract/"
 ---
 
-## The problem
+## Publish and read in order
 
-Data collected from other systems has to be kept as it arrived, in the order it arrived, and read again later by
-other processes: to build what is derived from it, to replay it after a fix, or to move it somewhere else.
+Open a client from a map, publish events to a topic, and read them back. Each event gets a UUIDv7 id, which orders
+the topic, and carries your own position, a key from the source system. The `memory` provider is in the API module,
+so this runs with no store; change the map, and the same code writes to a bucket. [Concepts](/docs/concepts/)
 
-A message broker keeps order, but it is a service to run and pay for around the clock, and keeping data for years is
-not what it is made for. Object storage keeps data cheaply for as long as you like, but it has no order, no append and
-no notion of a stream; and an object per message costs a request each to write and to read.
+<!-- label: Publish a message and read it back -->
+```java
+try (RawdataClient client = RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "memory"))) {
+    try (RawdataProducer producer = client.producer("invoices")) {
+        producer.publish(RawdataMessage.builder()
+                .position("invoice-1001")
+                .put("document", "{\"amount\": 42}".getBytes(StandardCharsets.UTF_8))
+                .build());
+    }
+    try (RawdataConsumer consumer = client.consumer("invoices")) {
+        for (RawdataMessage message : consumer.receiveUpTo(100, Duration.ofSeconds(1))) {
+            System.out.println(message.id() + " " + message.position());
+        }
+    }
+}
+```
 
-## How the rawdata client solves it
+## How a topic is kept
 
-A **topic** is a stream of messages, each with a UUIDv7 id, your own position (a key in the source system),
-optional ordering fields and named binary content. Your code uses one interface, `RawdataClient`, and configuration
-chooses where topics are kept.
-
-On a bucket or a folder, a producer buffers messages on a local disk and uploads them as one Avro file per window,
-the topic's next **segment**. Consumers pull: they take one message or a batch, and read segments in ranges. One
-process writes a topic; consumers can be anywhere. [Concepts](/docs/concepts/)
-
-## One upload per window, not per message
-
-A window stays open until it is 64 MiB, a minute old, or its producer closes, all configurable. Then it is sealed and
-uploaded in the background as the next segment while publishing goes on: one request for thousands of messages. A
-consumer reads a segment's header to find its place, and then only the ranges it needs, never the whole file.
+On a bucket or a folder, a producer buffers events on a local disk and uploads them as one Avro file per window,
+the topic's next **segment**. A window stays open until it is 64 MiB, a minute old, or its producer closes, all
+configurable; then it is sealed and uploaded in the background while publishing goes on: one request for thousands
+of events, not one per event. A consumer reads a segment's header to find its place, then only the ranges it needs.
 [The upload window](/docs/modules/rawdata-client-provider-avro/#upload-window)
 
-## What every store guarantees
+## Guarantees
 
 The same contract in every provider, checked by the same tests, so a store can be swapped without changing a line
 of code. [The contract](/docs/contract/)
@@ -66,7 +71,7 @@ A topic has one writing process. A second one is detected, in every provider, an
 The same message again is a no-op; a different message with an id already taken is refused with
 `RawdataDuplicateIdException`. [Messages](/docs/contract/#messages)
 
-## One API, the store you choose
+## Where topics live
 
 The provider is a runtime dependency named by `rawdata.client.provider` and found by the service loader. Code
 depends on the API alone. [Providers at a glance](/docs/#modules)
@@ -90,6 +95,45 @@ libraries. [gcs](/docs/modules/rawdata-client-provider-gcs/)
 
 Avro segments in a bucket over S3's REST API on the JDK's HTTP clients, each put with `If-None-Match: *` and a
 CRC32C, and AWS's credential and region chains. No AWS SDK. [s3](/docs/modules/rawdata-client-provider-s3/)
+
+## Every language
+
+Java uses the library directly. Rust, Python, TypeScript and Go use it through the **bridge**: the client starts a
+Java process of its own, on a runtime that needs no Java installation, and talks to it over standard input and
+output. Every provider and the whole contract are the same as in Java. [Other languages](/docs/languages/)
+
+### Rust
+
+`cargo add rawdata-client`. Blocking calls, and an async API on Tokio with the `tokio` feature; the runtime is
+downloaded on first use and checked against its pinned SHA-256.
+[Rust](/docs/modules/rawdata-client-rust/)
+
+### Python
+
+`pip install rawdata-client`. Blocking calls, and asyncio in `rawdata_client.aio`; the wheel carries the runtime.
+No dependencies.
+[Python](/docs/modules/rawdata-client-python/)
+
+### TypeScript
+
+`npm install rawdata-client`. Promises on Node.js; npm installs the runtime for your platform. No dependencies.
+[TypeScript](/docs/modules/rawdata-client-typescript/)
+
+### Go
+
+`go get github.com/descoped/rawdata-client-project/clients/go/v3`. The standard library only; the runtime is
+downloaded on first use and checked against its pinned SHA-256. [Go](/docs/modules/rawdata-client-go/)
+
+## What it is for
+
+Keeping events as they arrived, in the order they arrived, for as long as you need them, at the price of object
+storage: to build what is derived from them, to replay them after a fix, or to move them to another store or cloud.
+
+## What it is not
+
+Not a broker. Nothing is pushed: consumers pull, by one event or a batch. One process writes a topic, and a second
+writer is refused. There are no consumer groups or subscriptions; a consumer keeps its own place, for example in the
+topic's metadata.
 
 ## Copy between stores and clouds
 
@@ -119,28 +163,6 @@ from the BOM, whose import and current version are in [the tutorial](/docs/tutor
     <artifactId>rawdata-client-provider-s3</artifactId>
     <scope>runtime</scope>
 </dependency>
-```
-
-## Write and read your first topic
-
-Create a client from a map, publish, and read. The `memory` provider is in the API module, so this runs with no
-store; change the map, and the same code writes to a bucket.
-
-<!-- label: Publish a message and read it back -->
-```java
-try (RawdataClient client = RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "memory"))) {
-    try (RawdataProducer producer = client.producer("invoices")) {
-        producer.publish(RawdataMessage.builder()
-                .position("invoice-1001")
-                .put("document", "{\"amount\": 42}".getBytes(StandardCharsets.UTF_8))
-                .build());
-    }
-    try (RawdataConsumer consumer = client.consumer("invoices")) {
-        for (RawdataMessage message : consumer.receiveUpTo(100, Duration.ofSeconds(1))) {
-            System.out.println(message.id() + " " + message.position());
-        }
-    }
-}
 ```
 
 ## Learn how it works

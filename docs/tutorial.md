@@ -29,6 +29,9 @@ You will learn to:
 Each step has code you can run and the output you should see. Ids and times in the output are from one run; yours
 differ. The [concepts](concepts.md) page explains every idea used here in depth.
 
+The tutorial is in Java. For Rust, Python, TypeScript or Go, see
+[one program in each language](languages.md#one-program-in-each-language).
+
 ## Before you start
 
 You need:

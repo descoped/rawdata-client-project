@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  *     {@link AvroConfiguration#MAX_PREFIX_BYTES} bytes.</li>
  *     <li>{@code s3.region}: the bucket's region (default: {@code aws.region}, {@code AWS_REGION}, the profile's
  *     region, the EC2 instance metadata).</li>
- *     <li>{@code s3.credentials}: {@code default} (default: the chain of the AWS SDKs without SSO: system properties,
+ *     <li>{@code s3.credentials}: {@code default} (default: the chain of the AWS SDKs: system properties,
  *     environment, web identity, the profile in {@code AWS_PROFILE}, container and instance credentials; see
  *     {@link S3Credentials}), {@code profile} (the profile in {@code s3.profile}), {@code static}
  *     ({@code s3.access-key-id} and {@code s3.secret-access-key}) or {@code anonymous}.</li>

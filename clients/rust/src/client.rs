@@ -34,7 +34,7 @@ impl ClientBuilder {
         self.config("rawdata.client.provider", provider)
     }
 
-    /// A key of the provider's configuration, as the Java providers read it, such as `s3.bucket` or
+    /// A key of the provider's configuration, as the Java providers read it, such as `s3.bucket-name` or
     /// `local-temp-folder`.
     #[must_use]
     pub fn config(mut self, key: impl Into<String>, value: impl Into<String>) -> ClientBuilder {

@@ -49,8 +49,9 @@ Maven group `io.descoped.rawdata`, Java 17 or newer, every module a JPMS module.
   the build. The `gcs` provider uses the JDK's HTTP client and no Google libraries.
 - **JPMS.** Every module is a named module, and works on the module path or the class path.
 - **A copy tool.** `rawdata-copy` copies topics between providers and clouds, and resumes after the target's last id.
-- **Other languages.** `rawdata-bridge` runs the client in a process of its own for a host in another language, with a
-  protobuf protocol on its standard input and output; the contract tests run through it unchanged.
+- **Other languages.** Clients for Rust, Python, TypeScript and Go run the Java client through `rawdata-bridge`, a
+  process of its own with a protobuf protocol on its standard input and output; the contract tests run through it
+  unchanged. See [other languages](docs/languages.md).
 
 ## Getting started
 
@@ -147,6 +148,7 @@ The documentation is also published at <https://rdc.descoped.io>.
 
 - [The documentation index](docs/README.md): every page, by what you want to do.
 - [Tutorial](docs/tutorial.md): from nothing to a working producer and consumer on a real store.
+- [Other languages](docs/languages.md): the Rust, Python, TypeScript and Go clients, and one program in each.
 - [Concepts](docs/concepts.md): topics, messages, ids and order, producers, consumers, cursors, metadata, the one
   writer, visibility and closing, in one place.
 - [Modules](docs/README.md#modules): one page per module, with its configuration, failure modes, testing and
@@ -238,6 +240,8 @@ rawdata-client-tck/                  the provider contract tests (TCK)
 rawdata-client-provider-*/           the Avro engine and one module per provider
 rawdata-copy-util/                   the copy tool and its zip
 rawdata-bridge/                      the bridge for other languages, its protocol and its zip
+rawdata-client-coverage/             the reactor's JaCoCo report (build only, never deployed)
+clients/                             the Rust, Python, TypeScript and Go clients on the bridge
 src/it/jpms/                         the JPMS smoke test (an application module and run.sh)
 docs/                                user and developer documentation
 .github/workflows/                   CI and the pull request review

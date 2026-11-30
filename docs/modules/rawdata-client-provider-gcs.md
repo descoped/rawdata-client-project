@@ -193,28 +193,26 @@ A 412 can also mean that this client's own upload succeeded but its response was
 object it had just created. The store tells the two apart:
 
 1. It reads the object's size and CRC32C (one small metadata request).
-2. If either differs from its own bytes, the segment is another writer's: `create` returns false, without
-   downloading anything.
-3. If both match, it reads that generation in 8 MiB ranges and compares each byte for byte, so the segment is never
-   held whole in memory a second time. Equal bytes mean the segment is its own
-   and counts as created. An Avro file carries a random sync marker, so another writer's file is never equal.
+2. If either differs from its own bytes (only the size, if GCS gives no CRC32C), or the object is gone, the segment is
+   another writer's: `create` returns false, without downloading anything.
+3. If they match, it reads that generation in 8 MiB ranges and compares each byte for byte, so the segment is never held
+   whole in memory a second time. Equal bytes mean the segment is its own and counts as created. An Avro file carries a
+   random sync marker, so another writer's file is never equal.
 
 ### Throttling report
 
 GCS slows a client down with 429 (too many requests) and 503 (service unavailable). When a **segment upload** gets
 one of these, or times out, on any attempt (also one that a retry then completes), the store tells the engine. A
-timeout of the token endpoint or the metadata server is not reported: it says nothing about the bucket. The
-engine halves how many uploads the client runs at once (AIMD, at most once a second) and grows it again by one per
-successful round, up to `avro-file.upload.max-concurrency`. Reads, listings and metadata writes are not reported:
-they say nothing about the bucket's upload capacity. See the [Avro engine](rawdata-client-provider-avro.md) for the
-limiter.
+timeout of the token endpoint or the metadata server is not reported, nor are reads, listings and metadata writes:
+they say nothing about the bucket's upload capacity. The engine then lowers how many uploads the client runs at once;
+see its [upload concurrency](rawdata-client-provider-avro.md#upload-concurrency-aimd).
 
 ### A missing bucket is not an empty topic
 
 GCS answers 404 both for a missing object and for a missing bucket. The first time the store gets a 404 on a read or
-on the delete of a metadata entry, it lists the bucket once (`maxResults=1` under the prefix). If the bucket does not exist, that listing fails, and
-the client fails with `RawdataException` instead of reporting an empty topic or a removal that succeeded. Once the bucket has been seen, the
-store does not ask again.
+on the delete of a metadata entry, it lists the bucket once (`maxResults=1` under the prefix). If the bucket does not
+exist, that listing fails, and the client fails with `RawdataException` instead of reporting an empty topic or a
+removal that succeeded. Once the bucket has been seen, the store does not ask again.
 
 ## How it works
 
@@ -231,8 +229,10 @@ GcsClient        GCS JSON API v1: retries, backoff, 401 refresh, CRC32C header
    │  each request on the next of the client's java.net.http clients (GcsHttp)
    │  Authorization: Bearer <token>
    ▼
-GcsCredentials   service account JWT, gcloud refresh token, metadata server, or none
+GcsCredentials   service account JWT, gcloud or workforce refresh token, impersonation, metadata server, or none
 ```
+
+Token requests go on the first of the HTTP clients.
 
 The JSON API calls it makes:
 
@@ -243,8 +243,8 @@ The JSON API calls it makes:
 | open a segment | the same with a `Range: bytes=0-8191` header; the generation from `x-goog-generation`, the size from `Content-Range` (a smaller object comes whole with 200; an empty one is 416, then object info) |
 | download a range | the same with `&generation=<n>` and a `Range: bytes=<from>-<to>` header; expects 206 |
 | object info | `GET /storage/v1/b/<bucket>/o/<object>?fields=generation,size,crc32c` |
-| list | `GET /storage/v1/b/<bucket>/o?prefix=<folder>&delimiter=/`, following `nextPageToken` |
-| bucket check | `GET /storage/v1/b/<bucket>/o?prefix=<prefix>&maxResults=1` |
+| list | `GET /storage/v1/b/<bucket>/o?prefix=<folder>&delimiter=/&fields=items(name),nextPageToken`, following `nextPageToken` |
+| bucket check | `GET /storage/v1/b/<bucket>/o?prefix=<prefix>&maxResults=1&fields=nextPageToken` |
 | delete | `DELETE /storage/v1/b/<bucket>/o/<object>`; a 404 counts as deleted once the bucket check passed |
 
 Object names and query values are percent-encoded byte by byte, everything but the unreserved characters of RFC
@@ -334,9 +334,9 @@ sequenceDiagram
         S-->>E: true (visible and durable)
     else 412: the name is taken
         S->>G: GET info (size, crc32c)
-        alt size or CRC32C differ
+        alt gone, or size or CRC32C differ
             S-->>E: false (another writer: RawdataWriterConflictException)
-        else both match
+        else they match
             S->>G: GET ranges of that generation (8 MiB each)
             S-->>E: true if the bytes are equal (our own upload, its response lost)
         end
@@ -377,17 +377,18 @@ Every request, reads, uploads, listings and deletes alike, is retried on an I/O 
 
 | | Value |
 |---|---|
-| attempts | as many as the longest waits between them fit in the retry budget, `retry.max-seconds` (60): 16 attempts, counted as in s3 |
+| attempts | as many as the longest waits between them fit in the retry budget, `retry.max-seconds` (60): 16 attempts at the default |
 | backoff | exponential from 200 ms, at most 5 s, with jitter (a random wait between half the ceiling and the ceiling) |
 | connect timeout | 10 s |
-| request timeout | 5 minutes per attempt |
+| request timeout | 5 minutes per attempt; 30 s for a token request |
 
 Other statuses are not retried and fail with an `IOException` that carries GCS's own error message, for example
 `Deleting … failed: HTTP 403 …`. The engine turns it into a `RawdataException`. Retrying is safe because reads and
 deletes are idempotent and every upload has a [precondition](#generations-and-preconditions).
 
 An upload that still fails is counted by the client's [circuit breaker](rawdata-client-provider-avro.md#failures),
-which holds every upload back after three such failures in a row and tries again later; nothing is lost.
+which holds every upload back after `avro-file.upload.circuit-breaker.failures` (3) such failures in a row and tries
+again later; nothing is lost.
 
 A 401 from GCS drops the kept token if it is the one the request carried (it may have been revoked, or the clock may
 be off) and sends the request once more, with a new token and its own retries. A second 401 fails. Requests refused
@@ -411,36 +412,26 @@ Pass the keys to `RawdataClient.create(Map<String, String>)`. The provider's own
 | `gcs.http.version` | `http-1-1` | `http-1-1`, `http-2`, or `http-3` (Java 26 and later); see [HTTP versions](#http-versions) |
 | `gcs.http.connections` | `8` with `http-2`, else `1` | how many HTTP clients the provider keeps, used in turn, each with a connection of its own for HTTP/2 and HTTP/3; 1 to 64 |
 | `gcs.listing.min-interval-seconds` | `1` | how often a waiting consumer looks for new messages, in whole seconds; `0` as often as it asks (at least 10 ms apart) |
+| `retry.max-seconds` | `60` | the retry budget of a request: it is retried until its waits between attempts would pass this; 1 or more; see [retries](#retries) |
+| `local-temp-folder` | | required: the local disk where producers buffer the upload window |
 
-The Avro engine's upload window keys, the same in `filesystem`, `gcs` and `s3`; the
-[Avro engine](rawdata-client-provider-avro.md) explains each:
-
-| Key | Default | Meaning |
-|---|---|---|
-| `local-temp-folder` | | required: a local disk where producers buffer, one folder per topic; one process per folder |
-| `avro-file.max.seconds` | `60` | the longest a window stays open |
-| `avro-file.max.bytes` | `67108864` (64 MiB) | the size at which a window closes; at most 1 GiB |
-| `avro-file.sync.interval` | `524288` (512 KiB) | the block size Avro's buffer is sized for; every publish call ends its own block, written to the file; the file is forced to disk every this many bytes |
-| `avro-file.max.pending-uploads` | `4` | sealed windows that may wait for upload before `publish` waits |
-| `avro-file.close-timeout-seconds` | `30` | the longest `close()` waits for the uploads |
-| `avro-file.upload.max-concurrency` | `16` | the most uploads of a client at once, across its topics |
-| `avro-file.upload.circuit-breaker.failures` | `3` | uploads in a row that must fail, each after the store's retries, before the client's circuit breaker opens |
-| `avro-file.upload.circuit-breaker.open-seconds` | `30` | how long an open breaker holds every upload of the client back before it tries one again |
-| `retry.max-seconds` | `60` | the retry budget of a request: it is retried until its waits between attempts would pass this |
+The other keys of the upload window (`avro-file.max.seconds`, `avro-file.max.bytes`, `avro-file.sync.interval`,
+`avro-file.max.pending-uploads`, `avro-file.close-timeout-seconds`, `avro-file.upload.max-concurrency` and
+`avro-file.upload.circuit-breaker.*`) are the Avro engine's, the same in `filesystem`, `gcs` and `s3`: see
+[its configuration](rawdata-client-provider-avro.md#configuration). The API's limits (`rawdata.limits.*`) are in the
+[API's configuration](rawdata-client-api.md#configuration).
 
 ### How values are read
 
-Values are read as [dynamic-configuration](https://github.com/descoped/dynamic-configuration) reads them, so an
-application can pass `config.asMap()` or a `config.subset(..)`:
+Values follow [the value rules](../concepts.md#the-value-rules) of dynamic-configuration. In this provider:
 
-- **Enums** (`gcs.credential-provider`) are case-insensitive, trimmed, and read `-` as `_`: `compute-engine`,
-  `COMPUTE_ENGINE` and `Compute_Engine` are the same. Any other value, blank included, fails with
-  `IllegalArgumentException` that lists the allowed values.
-- **Numbers** are strict: `60`, not `60s` and not ` 60`. A default covers a missing key, never a malformed value:
+- **Enums** are `gcs.credential-provider` and `gcs.http.version`: `compute-engine`, `COMPUTE_ENGINE` and
+  `Compute_Engine` are the same. Any other value, blank included, fails with an `IllegalArgumentException` that lists
+  the allowed values.
+- **Numbers** (`gcs.http.connections`, `gcs.listing.min-interval-seconds`, `retry.max-seconds`) are strict:
   `gcs.listing.min-interval-seconds=` (blank) is an error, not `1`.
 - **Strings** are trimmed. A blank optional value (`gcs.prefix`, `gcs.endpoint`) is the default; a blank required
-  value is missing.
-- Every error names its key, for example `Missing configuration 'gcs.bucket-name'`.
+  value is missing: `Missing configuration 'gcs.bucket-name'`.
 
 ### Name limits
 
@@ -492,7 +483,8 @@ application-default login`, or run on Google Cloud.
   `gcloud auth application-default login --login-config=…`): someone who signs in through the organisation's
   identity provider (SSO with Okta, Entra ID and the like) without a Google account. The refresh token is exchanged
   at `token_url` (default `https://sts.googleapis.com/v1/oauthtoken`), with the client id and secret in HTTP Basic;
-  the file must have all three, as Google's libraries require. GCS accepts the federated token. A new refresh token in the answer is used from then on.
+  the file must have all three, as Google's libraries require. GCS accepts the federated token. A new refresh token
+  in the answer is used from then on, in memory.
 - **Impersonated service account** (`"type": "impersonated_service_account"`, written by `gcloud auth
   application-default login --impersonate-service-account=…`): the token of the file's `source_credentials` (a
   gcloud user, a workforce user or a key) asks IAM Credentials' `generateAccessToken` at
@@ -502,27 +494,30 @@ application-default login`, or run on Google Cloud.
   once more. The user needs `roles/iam.serviceAccountTokenCreator` on the account.
 - A user who signs in to Google through the organisation's SSO (Google Workspace or Cloud Identity with a SAML
   identity provider) gets an ordinary `authorized_user` file from `gcloud auth application-default login`.
-- A `token_uri`, `token_url` or `service_account_impersonation_url` must be https, or this machine's loopback address (`localhost`, `127.0.0.1`, `[::1]`, for a local
-  test server): a file with another `http://` one, or one without a host, is refused when the client starts, since
-  the request carries the signed assertion, or the client secret and refresh token. Google's libraries no longer
-  check these URLs at all, and leave checking a file from elsewhere to the application: only use credentials files
-  you trust.
+- A `token_uri`, `token_url` or `service_account_impersonation_url` must be https, or this machine's loopback address
+  (`localhost`, `127.0.0.1`, `[::1]`, for a local test server): a file with another `http://` one, or one without a
+  host, is refused when the client starts, since the request carries the signed assertion, or the client secret and
+  refresh token. Google's libraries no longer check these URLs at all, and leave checking a file from elsewhere to the
+  application: only use credentials files you trust.
 - A file whose `universe_domain` is not `googleapis.com` is refused: its tokens are not for Google's public
   endpoints.
 - **Metadata server**: `GET /computeMetadata/v1/instance/service-accounts/default/token` with
   `Metadata-Flavor: Google` gives a token for the runtime's service account.
 
-A token is kept until five minutes before it expires, or for half its lifetime if that is shorter, and shared by all
-requests of the client. An answer without a positive `expires_in`, or an `expireTime` already past, is a failure, as
-in Google's libraries, not a token fetched again on every request. If a fetch fails while the held token is still
-good for more than three minutes (Google's libraries' expiration margin), the held token is used and the fetch tried
-again a second later. One fetch runs at a time, outside any lock, and every request that needs a token meanwhile
-takes its outcome: the token, or its failure, which stays the answer for a second, so that while Google's token
-endpoint is down or hangs the waiting requests do not each ask it again, one after another. If the thread that fetches
-is interrupted (a client closing), that is not the endpoint's failure: nothing is kept, and a waiting request fetches
-again. A failed token request (an I/O error, a 5xx, a response without a token, or anything else the fetch throws) is
-retried with the request that needed it, and is never reported as throttling. A refusal from Google (a 4xx such as
-`invalid_grant`) fails at once and is not retried: retrying cannot help. No credential's `toString` shows a secret.
+Every token request times out after 30 seconds.
+
+A token is used until five minutes before it expires, or until half its lifetime is over if that is later (a token of 8
+minutes is used for 4), and shared by all requests of the client. An answer without a positive `expires_in`, or an
+`expireTime` already past, is a failure, as in Google's libraries, not a token fetched again on every request. If a
+fetch fails while the held token is still good for more than three minutes (Google's libraries' expiration margin), the
+held token is used and the fetch tried again a second later. One fetch runs at a time, outside any lock, and every
+request that needs a token meanwhile takes its outcome: the token, or its failure, which stays the answer for a second,
+so that while Google's token endpoint is down or hangs the waiting requests do not each ask it again, one after another.
+If the thread that fetches is interrupted (a client closing), that is not the endpoint's failure: nothing is kept, and a
+waiting request fetches again. A failed token request (an I/O error, a 5xx, a response without a token, or anything else
+the fetch throws) is retried with the request that needed it, and is never reported as throttling. A refusal from Google
+(any status but 200, 408, 429 and 5xx, such as 400 `invalid_grant`) fails at once and is not retried: retrying cannot
+help. No credential's `toString` shows a secret.
 
 ### What is not supported
 
@@ -540,20 +535,22 @@ Overwriting a metadata entry replaces an object, which GCS counts as a delete to
 |---|---|
 | `IllegalArgumentException: Provider 'gcs' is missing configuration: [gcs.bucket-name, local-temp-folder]` | a required key is missing (the list names the missing ones); add it |
 | `IllegalArgumentException: Missing configuration 'gcs.bucket-name'` (or `local-temp-folder`) | a required key is blank; give it a value |
-| `IllegalArgumentException` naming `gcs.service-account.key-file` | `gcs.credential-provider` is `service-account`, the default, and no key file is set; set it, or choose another credential provider |
-| `RawdataException: Cannot load the service-account credentials` | the key file cannot be read; check the path and permissions |
+| `IllegalArgumentException: Missing configuration 'gcs.service-account.key-file'` | `gcs.credential-provider` is `service-account`, the default, and no key file is set; set it, or choose another credential provider |
+| `RawdataException: Cannot load the service-account credentials (gcs.credential-provider)` | the key file cannot be read; check the path and permissions |
+| `IllegalArgumentException: Configuration 'gcs.endpoint' is plain http` | an `http://` endpoint with credentials would send the token in clear text; use https, or `gcs.credential-provider=none` for an emulator |
+| `IllegalArgumentException: Configuration 'gcs.http.version' is http-3, which needs a Java runtime whose HTTP client has it` | the runtime is older than Java 26; run on 26 or later, or choose `http-1-1` or `http-2` |
+| `IllegalArgumentException: Configuration 'gcs.http.connections' is at most 64` | choose 1 to 64 |
 | `IllegalArgumentException: Credentials file … has type 'external_account'` | workload identity federation files for workloads are not supported; use a key, gcloud, or the metadata server |
-| `RefusedException … HTTP 400 … invalid_grant` for gcloud or workforce credentials | the sign-in expired or was revoked; run `gcloud auth application-default login` again (with `--login-config` for a workforce pool) |
-| `RefusedException … HTTP 403` for an impersonated service account | the user lacks `roles/iam.serviceAccountTokenCreator` on the account, or a delegate on the next |
+| `Getting an access token for … failed: HTTP 400 … invalid_grant` | Google refused the credentials, at once and without retries: a revoked key, an expired or revoked sign-in, or a clock far off; run `gcloud auth application-default login` again (with `--login-config` for a workforce pool) or issue a new key |
+| `Getting an access token for service account … impersonated by … failed: HTTP 403` | the user lacks `roles/iam.serviceAccountTokenCreator` on the account, or a delegate on the next |
 | `IllegalArgumentException: … has no RSA private key in PKCS#8 PEM` | the key file is damaged or not a Google service account key |
 | `RawdataException: Cannot load the application-default credentials` | none of the three sources was found; see [Application Default Credentials](#application-default-credentials) |
 | `IllegalArgumentException` naming `gcs.prefix` | the prefix starts with `/`, or is longer than 659 bytes |
 | `RawdataException … Listing the bucket … failed: HTTP 404` (or `Uploading … failed: HTTP 404`) | the bucket does not exist, or the name is wrong |
 | `RawdataException … HTTP 403 …` | the account may not do that in the bucket; grant `roles/storage.objectUser` or equivalent |
 | `RawdataException … HTTP 401` | the token was refused twice; check the account, its key, and the machine's clock |
-| `Getting an access token for … failed: HTTP 400 … invalid_grant` | Google refused the credentials: a revoked key or refresh token, or a clock far off; log in again or issue a new key |
 | `RawdataWriterConflictException` | another process wrote the topic; only one process may write a topic. Stop one of them; a new client starts from the topic's end |
-| "The store is unavailable: uploads of topic … are held back by the circuit breaker" on `publish`, `flush` or a producer's `close` | uploads failed for the whole retry budget three times in a row, for example during an outage; the windows stay sealed in `local-temp-folder`, and the same client uploads them in order once a trial upload succeeds |
+| "The store is unavailable: uploads of topic … are held back by the circuit breaker" on `publish`, `flush` or a producer's `close` | uploads failed for the whole retry budget `avro-file.upload.circuit-breaker.failures` (3) times in a row, for example during an outage; the windows stay sealed in `local-temp-folder`, and the same client uploads them in order once a trial upload succeeds |
 | messages are not visible right after `publish` | they are visible once their window is uploaded: after `avro-file.max.seconds`, past `avro-file.max.bytes`, or when the producer closes |
 | `IllegalArgumentException: A metadata key is at most 127 bytes in UTF-8` | the key is over the limit of every provider; see [name limits](#name-limits) |
 | `IOException: Generation … of … is gone` | a segment was replaced or deleted by hand while a consumer read it; segments are written once and must not be changed |
@@ -561,11 +558,10 @@ Overwriting a metadata entry replaces an object, which GCS counts as a delete to
 
 Things to keep in mind:
 
-- **One process per buffer folder and per topic.** Give every process its own `local-temp-folder`.
-- **Set `avro-file.close-timeout-seconds` below your platform's grace period** (Kubernetes'
-  `terminationGracePeriodSeconds` defaults to 30, as does the close timeout), so `close()` returns before the
-  process is killed. Windows not uploaded in time stay on disk for the next writer.
-- **Size the heap for uploads**: `avro-file.upload.max-concurrency` × `avro-file.max.bytes`.
+- **The upload window** has its own rules: one process per `local-temp-folder`, a close timeout below the
+  platform's grace period, and heap for the uploads; see the Avro engine's
+  [graceful shutdown](rawdata-client-provider-avro.md#graceful-shutdown) and
+  [choosing values](rawdata-client-provider-avro.md#choosing-values).
 - **The bucket is checked once.** A bucket deleted while a client runs then reads as missing objects for that
   client.
 - **Do not change objects under the prefix by hand.** The engine relies on segments numbered without gaps and never
@@ -579,12 +575,12 @@ Things to keep in mind:
 |---|---|---|
 | `GcsContractTest` | the provider contract (`AvroClientContractTest`, which extends `RawdataClientContractTest`), unchanged, with a missing bucket declared | `fsouza/fake-gcs-server` in Docker (Testcontainers) |
 | `GcsStoreContractTest` | the Avro store contract (`AvroStoreContractTest`), and generation pinning beyond the start that open read | the fake GCS server |
-| `GcsProviderTest` | the objects in the bucket and the configuration checks | the fake GCS server |
+| `GcsProviderTest` | the objects in the bucket, the HTTP version and connections, and the configuration checks | the fake GCS server |
 | `GcsClientTest` | retries, statuses, the CRC32C header, name encoding, paging, token retries and the 401 refresh, and the start of an object (its generation and size from the headers, a missing, empty or undescribed one) | a local `jdk.httpserver` playing GCS |
-| `GcsIntegrityTest` | the lost-response check by size and CRC32C, timeouts reported as throttling, a token endpoint's timeout not reported, an interrupted request not retried | a local server, and an HTTP client that always times out |
+| `GcsIntegrityTest` | the lost-response check by size and CRC32C, timeouts reported as throttling, a token endpoint's timeout not reported, an interrupted request not retried, a metadata write that keeps losing gives up | a local server, and an HTTP client that always times out |
 | `GcsCredentialsTest` | the JWT, refresh tokens, the metadata server, token lifetimes, one fetch for requests refused together, a fetch that fails or is interrupted, Application Default Credentials in Google's order, refused file types | a local server playing Google's token endpoint and the metadata server |
 | `GcsFederatedCredentialsTest` | workforce identity federation users (STS, HTTP Basic, a rotated refresh token) and impersonated service accounts (`generateAccessToken`, delegates, the expire time), their refusals and failures | a local server playing Google's STS, token endpoint and IAM Credentials |
-| `GcsHttpTest` | requests spread over the HTTP clients in turn | nothing |
+| `GcsHttpTest` | requests spread over the HTTP clients in turn; closing shuts down only the clients it made | nothing |
 | `GcsLiveContractTest` | the provider contract, unchanged but with 5 minutes per test instead of 60 seconds (every request crosses the internet), on the default HTTP version or `-Drawdata.gcs.live.http-version` | a real bucket, only with `-Drawdata.gcs.live=true` |
 | `GcsTransportBenchmarkTest` | upload throughput and range-read latency of an HTTP version and number of connections; reports, asserts nothing | a real bucket, only with `-Drawdata.gcs.bench=true` |
 | `GcsLiveCredentialsTest` | a token fetched again when GCS refuses it (401), for the credentials file of the run (a gcloud user or a service account key); a gcloud user's token fetched again when it expires | Google, only with `-Drawdata.gcs.live=true` |
@@ -613,7 +609,8 @@ A run writes under `rawdata-client-test/<random>/` and removes it afterwards. To
 version, add `-Drawdata.gcs.live.http-version=http-2`; for `http-3`, also run the tests on a Java 26 or later
 runtime, keeping the build on 17: `-Djvm=<path to java>`.
 
-The **benchmark** prints one line per run. It takes the live tests' bucket and key file, and
+The **benchmark** prints one line per run. It takes the live tests' bucket and key file (without a key file, the
+metadata server's account), and
 `-Drawdata.gcs.bench.version` (`HTTP_1_1`, `HTTP_2`, `HTTP_3`), `.clients`, `.segments`, `.segment-mib` and
 `.concurrency`:
 
@@ -666,7 +663,8 @@ use it through `RawdataClient.create`.
 | [`GcsRawdataClientInitializer`](../../rawdata-client-provider-gcs/src/main/java/io/descoped/rawdata/provider/gcs/GcsRawdataClientInitializer.java) | public, `@ProviderName("gcs")` | the provider: `Set<String> configurationKeys()` returns the required keys (`gcs.bucket-name`, `local-temp-folder`); `RawdataClient initialize(Map<String, String> configuration)` reads the configuration and returns an `AvroRawdataClient` on a `GcsAvroStore` |
 | [`GcsAvroStore`](../../rawdata-client-provider-gcs/src/main/java/io/descoped/rawdata/provider/gcs/GcsAvroStore.java) | package-private | the `AvroStore` on a bucket: object names, preconditions, the lost-response check, generation pinning, the bucket check |
 | [`GcsClient`](../../rawdata-client-provider-gcs/src/main/java/io/descoped/rawdata/provider/gcs/GcsClient.java) | package-private | the JSON API calls on `java.net.http`, with retries, backoff, the 401 refresh and the throttling report |
-| [`GcsCredentials`](../../rawdata-client-provider-gcs/src/main/java/io/descoped/rawdata/provider/gcs/GcsCredentials.java) | package-private | tokens: `ServiceAccount`, `AuthorizedUser`, `MetadataServer`, and `NONE` |
+| [`GcsHttp`](../../rawdata-client-provider-gcs/src/main/java/io/descoped/rawdata/provider/gcs/GcsHttp.java) | package-private | the HTTP clients of `gcs.http.version` and `gcs.http.connections`, used in turn, shut down on close (Java 21 and later) |
+| [`GcsCredentials`](../../rawdata-client-provider-gcs/src/main/java/io/descoped/rawdata/provider/gcs/GcsCredentials.java) | package-private | tokens: `ServiceAccount`, `AuthorizedUser`, `WorkforceUser`, `Impersonated`, `MetadataServer`, and `NONE`; a fetch at a time through the engine's `AvroSingleFetch` |
 | [`module-info.java`](../../rawdata-client-provider-gcs/src/main/java/module-info.java) | | requires `io.descoped.rawdata.provider.avro`, `java.net.http`, `com.fasterxml.jackson.databind`; provides `RawdataClientInitializer` |
 
 Types from other modules that you meet with this provider: `RawdataClient`, `RawdataProducer`, `RawdataConsumer`,

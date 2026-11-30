@@ -117,18 +117,21 @@ The client retries a put whose response did not arrive. If the first attempt did
 object and S3 answers 412 Precondition Failed. The store must not mistake that for another writer, so it checks what
 the key holds:
 
-1. a `HeadObject` with checksum mode on gives the object's size and CRC32C;
-2. if either differs from the bytes the store tried to put, it is another writer's segment (one HEAD, no download);
-3. if both match, the store reads the object in 8 MiB ranges pinned to the ETag the HEAD saw (`If-Match`) and
-   compares each byte for byte, so the segment is never held whole in memory next to the window.
+1. a `HeadObject` with checksum mode on gives the object's size and, if S3 keeps one, its CRC32C;
+2. if the size differs, or the CRC32C differs, from the bytes the store tried to put, it is another writer's segment
+   (one HEAD, no download);
+3. otherwise the store reads the object in 8 MiB ranges pinned to the ETag the HEAD saw (`If-Match`) and compares
+   each byte for byte, so the segment is never held whole in memory next to the window.
 
 Only identical bytes count as "created". No other writer's file can be identical, because every Avro file carries a
-random 16-byte sync marker.
+random 16-byte sync marker. A range that comes back short, or an object that changes while it is compared, fails the
+upload with `IOException`; it is never taken for another writer.
 
-### Integrity: CRC32C on every segment
+### Integrity: CRC32C on every put
 
-Every segment put carries its CRC32C in `x-amz-checksum-crc32c`. S3 computes its own checksum of what it received
-and refuses the put if they differ, so bytes damaged on the way are never stored. The client then retries.
+Every put, of a segment or a metadata entry, carries its CRC32C in `x-amz-checksum-crc32c`. S3 computes its own
+checksum of what it received and refuses the put if they differ, so bytes damaged on the way are never stored. The
+client then retries.
 
 ### Reads are pinned to one object version: ETag pinning
 
@@ -143,11 +146,11 @@ instead of returning bytes from two different files.
 ### Throttling feedback
 
 S3 answers an overloaded prefix with 503 `SlowDown`. The client retries such responses by itself, but the engine
-also needs to know, so it can run fewer uploads at once. The client tells the engine of each attempt of a **segment
-put** (a `PutObject` with `If-None-Match: *`) that, also when a retry then saves the put, as gcs does:
+also needs to know, so it can run fewer uploads at once. The client reports to the engine each attempt of a
+**segment put** (a `PutObject` with `If-None-Match: *`) that meets one of these, even when a later attempt succeeds:
 
-- got a 503 or a 429, or
-- hit its attempt timeout: as long as the segment's bytes need at 1 MiB a second, and at least 60 s (64 s for a
+- it got a 503 or a 429;
+- it hit its attempt timeout: as long as the segment's bytes need at 1 MiB a second, and at least 60 s (64 s for a
   64 MiB window, 1024 s for 1 GiB).
 
 Reads and metadata writes are not reported: they say nothing about the bucket's upload capacity. The engine halves
@@ -162,7 +165,8 @@ once (`ListObjectsV2`, one key). For a missing bucket S3 answers `NoSuchBucket`,
 has been seen, the store does not check again. A `GetObject` tells the two apart by itself (`NoSuchKey` reads as
 missing, `NoSuchBucket` fails).
 
-This is the contract's rule: a store that does not exist fails with `RawdataException`, it never reads as empty.
+This is the contract's rule: [a store that does not exist](../contract.md#a-store-that-does-not-exist) fails with
+`RawdataException`, it never reads as empty.
 
 ### Metadata entries are plain puts
 
@@ -180,23 +184,30 @@ The provider sends its requests with the JDK alone, as `s3.http.version` chooses
 - `http-2` and `http-3`: the JDK's `HttpClient`, `s3.http.connections` of them used in turn, each with one connection
   per host (default 8 for HTTP/2, 1 for HTTP/3; 1 to 64). A body is given to them in 1 MiB slices of the engine's
   array, not copied. HTTP/2 is refused on Java 17 before 17.0.17 (JDK-8286171), HTTP/3 before Java 26. AWS S3
-  answers in HTTP/1.1 all the same; an S3-compatible store may speak HTTP/2. `s3.http.connections` with `http-1-1` is
-  refused.
+  answers in HTTP/1.1 all the same; an S3-compatible store may speak HTTP/2. With `http-1-1`, any
+  `s3.http.connections` but `1` is refused.
 
-Either way the connection timeout is 10 s, and each request has a deadline: 60 s, or a segment put's attempt timeout
-(see [throttling feedback](#throttling-feedback)). Redirects are not followed, the JVM's proxy settings apply, and
-the `HttpClient` gets no `Authenticator` (with one, a 401 without `WWW-Authenticate` becomes an `IOException`). A
-request on an interrupted thread fails at once.
+Either way the connection timeout is 10 s, and each request has a deadline, from its start until its whole answer is
+read: 60 s, or a segment put's attempt timeout (see [throttling feedback](#throttling-feedback)). On `http-1-1` a timer
+closes the connection at the deadline, since `HttpURLConnection` bounds only each read. Redirects are not followed, the
+JVM's proxy settings apply, and the `HttpClient` gets no `Authenticator` (with one, a 401 without `WWW-Authenticate`
+becomes an `IOException`). A request on an interrupted thread fails at once with `InterruptedIOException`; an
+`http-1-1` request already sent ends at its deadline, not on an interrupt. An answer whose body is shorter than its
+`Content-Length` is a failed attempt, never an answer.
 
-Every call is retried on an I/O error, a timeout, 408, 429, 5xx and S3's `RequestTimeout` or `SlowDown`, with gcs's
-backoff: 200 ms doubling to 5 s, half jitter, and as many attempts as fit the retry budget (`retry.max-seconds`, 60:
-16 attempts). Retrying is safe for every call: reads and deletes are idempotent, a metadata put is the last writer's,
-and a segment put is conditional (see [telling a lost response from another writer](#telling-a-lost-response-from-another-writer)).
-Once per call, credentials S3 says expired (`ExpiredToken`) are fetched again, and a clock S3 says is off
-(`RequestTimeTooSkewed`) is corrected from S3's `Date`. An upload that still fails is counted by the engine's
+Every call is retried on an I/O error, a timeout, 408, 429, 5xx and S3's error codes `RequestTimeout`, `SlowDown`,
+`Throttling`, `ThrottlingException`, `RequestThrottled`, `InternalError` and `ServiceUnavailable`, with gcs's backoff:
+200 ms doubling to 5 s, a wait between half and all of that, and as many attempts as fit the retry budget
+(`retry.max-seconds`, 60: 16 attempts). Retrying is safe for every call: reads and deletes are idempotent, a metadata
+put is the last writer's, and a segment put is conditional (see
+[telling a lost response from another writer](#telling-a-lost-response-from-another-writer)). A credential source that
+cannot be reached is retried the same way; one that refuses (a 4xx other than throttling, a missing profile) fails the
+call at once. Once per call, credentials S3 says expired (`ExpiredToken`, `ExpiredTokenException`,
+`TokenRefreshRequired`, `RequestExpired`) are fetched again, and a clock S3 says is off (`RequestTimeTooSkewed`) is
+corrected from S3's `Date`. An upload that still fails is counted by the engine's
 [circuit breaker](rawdata-client-provider-avro.md#failures), the same in every provider.
 
-Over HTTPS the payload is not signed (`UNSIGNED-PAYLOAD`); a segment put carries its CRC32C, which S3 checks. Over
+Over HTTPS the payload is not signed (`UNSIGNED-PAYLOAD`); every put carries its CRC32C, which S3 checks. Over
 plain HTTP (an emulator) the payload's SHA-256 is signed, as S3 requires there.
 
 ### Upload concurrency, measured
@@ -237,17 +248,26 @@ windows, and reads during uploads may wait longer.
 With the default `s3.credentials=default`, the provider looks for credentials where the AWS CLI and SDKs look, in
 their order:
 
-1. Java system properties (`aws.accessKeyId`, `aws.secretAccessKey`, `aws.sessionToken`);
+1. Java system properties (`aws.accessKeyId`, `aws.secretAccessKey` or `aws.secretKey`, `aws.sessionToken`);
 2. environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`);
-3. web identity (EKS IRSA or another OIDC provider: `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`), exchanged with
-   STS `AssumeRoleWithWebIdentity`;
-4. the profile in `aws.profile` or `AWS_PROFILE` (or `default`) in `~/.aws/credentials` and `~/.aws/config`, if it has
-   credentials: keys, a role to assume (`role_arn` with `source_profile` or `credential_source`), a
-   `web_identity_token_file`, a `credential_process`, or IAM Identity Center (SSO, see below);
+3. web identity (EKS IRSA or another OIDC provider: `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, optionally
+   `AWS_ROLE_SESSION_NAME`), exchanged with STS `AssumeRoleWithWebIdentity`;
+4. the profile in `aws.profile` or `AWS_PROFILE` (or `default`) in `~/.aws/credentials` and `~/.aws/config` (or
+   `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`), if it has credentials: keys (`aws_access_key_id`,
+   `aws_secret_access_key`, `aws_session_token`), a role to assume, a `credential_process`, or IAM Identity Center
+   (SSO, see below);
 5. container credentials (ECS, EKS Pod Identity: `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` or
    `AWS_CONTAINER_CREDENTIALS_FULL_URI`, with `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` or
    `AWS_CONTAINER_AUTHORIZATION_TOKEN`);
-6. the EC2 instance metadata service (IMDSv2), unless `AWS_EC2_METADATA_DISABLED=true`.
+6. the EC2 instance metadata service (IMDSv2; `aws.ec2MetadataServiceEndpoint` or `AWS_EC2_METADATA_SERVICE_ENDPOINT`
+   moves it), unless `aws.disableEc2Metadata`, or without it `AWS_EC2_METADATA_DISABLED`, is `true`.
+
+A profile's role is `role_arn` with one source: `source_profile` (another profile, or the profile itself for its own
+keys), `credential_source` (`Environment`, `Ec2InstanceMetadata` or `EcsContainer`) or `web_identity_token_file`;
+`role_session_name`, `external_id` and `duration_seconds` are passed to STS. A `credential_process` runs through the
+system's shell (`/bin/sh -c`, or `cmd.exe /C` on Windows) and must write `Version` 1 JSON, at most 64 KiB, within a
+minute. Over plain HTTP, `AWS_CONTAINER_CREDENTIALS_FULL_URI` must be the loopback, `169.254.170.2`,
+`169.254.170.23` or `fd00:ec2::23`.
 
 The chain looks on the first request, takes the first source that applies, and keeps it. Temporary credentials are
 kept until five minutes before they expire (or half their life, if shorter), then fetched again, by one request
@@ -270,15 +290,19 @@ SDKs do. Both forms of profile work:
 Once the token cannot be had (no login yet, expired and not refreshable, or refused), the profile is refused with
 the login to run, `aws sso login --sso-session <name>` or `aws sso login --profile <name>`. The portal and SSO-OIDC
 are called in `sso_region`, or at `AWS_ENDPOINT_URL_SSO` and `AWS_ENDPOINT_URL_SSO_OIDC`. SSO suits a developer's
-machine; on AWS, a role (container, instance, web identity) needs no login. The cache is found under the home folder as the AWS SDKs find it
-(`HOME`, then on Windows `USERPROFILE` or `HOMEDRIVE` with `HOMEPATH`, then the JVM's `user.home`), as are
-`~/.aws/config` and `~/.aws/credentials`. A cache file that is not JSON is refused with the login to run. No message
+machine; on AWS, a role (container, instance, web identity) needs no login. The cache is found under the home folder
+as the AWS SDKs find it (`HOME`, then on Windows `USERPROFILE` or `HOMEDRIVE` with `HOMEPATH`, then the JVM's
+`user.home`), as are `~/.aws/config` and `~/.aws/credentials`. A cache file that is not JSON is refused with the
+login to run. No message
 quotes a cache file or a successful answer, which may hold a token; an error answer's text is cut at 300 characters.
 After `aws sso logout`, role credentials already fetched are used until shortly before they expire, as in the SDKs: a
 logout does not end role sessions at AWS either.
 
-Without `s3.region`, the region is `aws.region`, `AWS_REGION`, the profile's `region`, then the instance metadata's.
-It is found when the client is created, so a missing region fails `RawdataClient.create`.
+Without `s3.region`, the region is `aws.region`, `AWS_REGION`, the `region` of the profile in `aws.profile` or
+`AWS_PROFILE` (or `default`), then the instance metadata's. The profile of `s3.profile` is not asked for a region, so
+with `s3.credentials=profile` set `s3.region` or `AWS_REGION`. The region is found when the client is created, so a
+missing region fails `RawdataClient.create`. The endpoint is `https://s3.<region>.amazonaws.com`
+(`amazonaws.com.cn` in the `cn-` regions), unless `s3.endpoint` sets another.
 
 Other kinds: `profile` (a named profile, `s3.profile`), `static` (`s3.access-key-id` and `s3.secret-access-key`, for
 an emulator or a store with fixed keys) and `anonymous` (unsigned requests, for a public bucket or an emulator).
@@ -391,41 +415,34 @@ missing.
 | `rawdata.client.provider` | | `s3` |
 | `s3.bucket-name` | | Required. The bucket; it must exist. |
 | `s3.prefix` | none | A folder in the bucket for the topics, for example `rawdata/`. Must not start with `/`; `/` is added at the end. At most 659 bytes in UTF-8 with that `/`. |
-| `s3.region` | `aws.region`, `AWS_REGION`, the profile's, the instance's | The bucket's region, for example `eu-north-1`. |
+| `s3.region` | `aws.region`, `AWS_REGION`, the profile's, the instance's | The bucket's region, for example `eu-north-1`; see [credentials and region](#credentials-and-region). |
 | `s3.credentials` | `default` | `default`, `profile`, `static` or `anonymous` (exact, lowercase). |
 | `s3.profile` | | Required for `profile`: the profile in `~/.aws/config` and `~/.aws/credentials`. |
 | `s3.access-key-id` | | Required for `static`. |
 | `s3.secret-access-key` | | Required for `static`. |
-| `s3.endpoint` | AWS's | Another endpoint URI with a scheme and a host, for an S3-compatible store or an emulator, for example `http://localhost:9090`; another value is refused, naming the key. The store must honour `If-None-Match: *` on `PutObject`: one that ignores it overwrites another writer's segment instead of refusing it, and the one-writer check cannot work. |
+| `s3.endpoint` | AWS's | Another endpoint, an `http` or `https` URI with a host, for an S3-compatible store or an emulator, for example `http://localhost:9090`; another value is refused, naming the key. A path in it is kept in front of the bucket and keys. The store must honour `If-None-Match: *` on `PutObject`: one that ignores it overwrites another writer's segment instead of refusing it, and the one-writer check cannot work. |
 | `s3.http.version` | `http-1-1` | `http-1-1`, `http-2` or `http-3` (exact): see [the HTTP client](#the-http-client). |
-| `s3.http.connections` | `8` for `http-2`, `1` for `http-3` | How many `HttpClient`s HTTP/2 and HTTP/3 use, 1 to 64; refused with `http-1-1`. |
+| `s3.http.connections` | `8` for `http-2`, `1` for `http-3` | How many `HttpClient`s HTTP/2 and HTTP/3 use, 1 to 64; with `http-1-1` any value but `1` is refused. |
 | `s3.path-style-access` | `true` if the bucket name has a dot, else `false` | `true` or `false` (exact): path-style requests. |
 | `s3.sse` | the bucket's default encryption | `AES256` or `aws:kms` (exact), asked for on every put. |
 | `s3.sse-kms-key-id` | the account's default KMS key | The KMS key for `aws:kms`; refused with any other `s3.sse`. |
 | `s3.listing.min-interval-seconds` | `1` | How often a waiting consumer looks for new segments, in whole seconds; `0` looks as often as a receive asks (but at most every 10 ms). |
 | `local-temp-folder` | | Required. Where producers buffer windows: a local disk, one folder per process. |
-| `avro-file.max.seconds` | `60` | The longest a window stays open. |
-| `avro-file.max.bytes` | `67108864` (64 MiB) | The size at which a window closes; at most 1 GiB. |
-| `avro-file.sync.interval` | `524288` (512 KiB) | The block size Avro's buffer is sized for; every publish call ends its own block, written to the file; the file is forced to disk every this many bytes. |
-| `avro-file.max.pending-uploads` | `4` | Sealed windows of a topic that may wait for upload before `publish` waits. |
-| `avro-file.close-timeout-seconds` | `30` | The longest `close()` waits for the uploads. |
-| `avro-file.upload.max-concurrency` | `16` | The most uploads of a client at once, across its topics. The JDK keeps at most `http.maxConnections` (a JVM-wide system property, default 5) idle connections per host; above that, connections are closed after use and the next request opens a new one. |
-| `avro-file.upload.circuit-breaker.failures` | `3` | Uploads in a row that must fail, each after the client's retries, before the client's circuit breaker opens. |
-| `avro-file.upload.circuit-breaker.open-seconds` | `30` | How long an open breaker holds every upload back before it tries one again. |
-| `retry.max-seconds` | `60` | The retry budget of a request: as many attempts as fit, with waits between them that add up to at most this. |
+| `avro-file.*` | | The upload window, its uploads and the circuit breaker: see [the Avro engine's configuration](rawdata-client-provider-avro.md#configuration). |
+| `retry.max-seconds` | `60` | The retry budget of a request: as many attempts as fit, with waits between them that add up to at most this; at least `1`. |
+| `rawdata.limits.max-position-bytes`, `rawdata.limits.max-publish-bytes` | `2000`, 256 MiB | The limits of a publish, the same keys in every provider (see [the API's configuration](rawdata-client-api.md#configuration)). |
 
 Numbers are strict: `60`, not `60s`. A default covers a missing key, never a malformed value, and every error is an
-`IllegalArgumentException` that names the key. The window keys are explained in
-[the Avro engine](rawdata-client-provider-avro.md).
+`IllegalArgumentException` that names the key.
 
 ### Limits
 
 - **Object keys** are at most 1024 bytes in S3. A metadata entry's object key is `<prefix><topic>/metadata/k` plus
   twice the key's UTF-8 length. **The prefix** is at most 659 bytes, so that a metadata key of 127 bytes
   (`RawdataMetadataClient.MAX_KEY_BYTES`, the limit in every provider) always fits, even with a 100-character topic.
-- **Memory**: each running upload holds its window in memory, once (the transport reads the engine's array, never a copy),
-  so uploads can take up to `avro-file.upload.max-concurrency` × `avro-file.max.bytes` of heap, 1 GiB at the
-  defaults.
+- **Memory**: each running upload holds its window in memory once; both transports send the engine's array, never
+  a copy. The heap this takes is in
+  [the Avro engine's choosing values](rawdata-client-provider-avro.md#choosing-values).
 
 ### Examples
 
@@ -447,8 +464,12 @@ Map<String, String> configuration = Map.of(
 Encryption with a customer-managed KMS key:
 
 ```java
-configuration.put("s3.sse", "aws:kms");
-configuration.put("s3.sse-kms-key-id", "alias/rawdata");
+Map<String, String> configuration = Map.of(
+        "rawdata.client.provider", "s3",
+        "s3.bucket-name", "my-rawdata-bucket",
+        "s3.sse", "aws:kms",
+        "s3.sse-kms-key-id", "alias/rawdata",
+        "local-temp-folder", "/var/lib/my-app/rawdata-buffer");
 ```
 
 ## Failure modes and troubleshooting
@@ -456,13 +477,15 @@ configuration.put("s3.sse-kms-key-id", "alias/rawdata");
 | Symptom | Cause | What to do |
 |---|---|---|
 | `IllegalArgumentException: Provider 's3' is missing configuration: [s3.bucket-name, local-temp-folder]` | a required key is missing (the list names the missing ones) | set it |
-| `IllegalArgumentException: Missing configuration 's3.bucket-name'` (or `local-temp-folder`, `s3.profile`, `s3.access-key-id`, `s3.secret-access-key`) | a required key is blank, or a key the chosen `s3.credentials` needs is missing | set it |
-| `IllegalArgumentException` naming `s3.credentials`, `s3.path-style-access`, `s3.sse`, `s3.http.version` or `s3.http.connections` | a value outside the allowed set; they are case-sensitive | use exactly the values in the table |
+| `IllegalArgumentException: Missing configuration 's3.bucket-name'` (or `local-temp-folder`) | a required key is blank | set it |
+| `IllegalArgumentException: Configuration 's3.profile' is required` (or `s3.access-key-id`, `s3.secret-access-key`) | a key the chosen `s3.credentials` needs is missing or blank | set it |
+| `IllegalArgumentException` naming `s3.credentials`, `s3.path-style-access`, `s3.sse`, `s3.sse-kms-key-id`, `s3.endpoint`, `s3.http.version` or `s3.http.connections` | a value outside the allowed set; they are case-sensitive | use exactly the values in the table |
 | `RawdataException: Starting the s3 client failed (set 's3.region'): No region: …` from `RawdataClient.create` | no `s3.region`, and the region chain found nothing | set `s3.region` or `AWS_REGION` |
 | `No AWS credentials found; tried …` on the first call | the default chain found nothing | set `AWS_PROFILE`, the `AWS_*` variables, or use a role |
+| `No profile '…' in …` or `Profile '…' has no credentials …` | the profile in `s3.profile`, or a `source_profile`, is missing from the shared files, or a profile has no keys, role, `credential_process` or SSO the provider can use | fix the profile or the name |
 | `Profile '…' has no SSO token in …` or `…'s SSO token expired at …` | no `aws sso login` yet, or the token expired and could not be refreshed | run the `aws sso login` the message names |
 | `The SSO portal refused profile '…''s token …` | the token was revoked, or the role is not assigned to you in that account | `aws sso login` again; check `sso_account_id` and `sso_role_name` |
-| `IllegalArgumentException` naming `s3.http.version` on Java 17 | `http-2` before 17.0.17, or `http-3` before Java 26 | use `http-1-1`, or a newer runtime |
+| `IllegalArgumentException` naming `s3.http.version` and the Java version | `http-2` on Java 17 before 17.0.17, or `http-3` before Java 26 | use `http-1-1`, or a newer runtime |
 | a `RawdataException` whose cause is `NoSuchBucket` | the bucket name is wrong, or the bucket is in another account | fix `s3.bucket-name`; the provider never creates a bucket |
 | `AccessDenied` | the role lacks a permission in the table above, or the KMS key's | grant it |
 | a TLS error with a bucket name with dots | `s3.path-style-access=false` forces virtual-hosted HTTPS | leave the key out |
@@ -490,6 +513,7 @@ packages); the JPMS smoke test (`src/it/jpms/run.sh`) covers the module path aga
 | `S3StoreContractTest` | the Avro store contract (`AvroStoreContractTest`) for `S3AvroStore`, including a missing bucket |
 | `S3Http2StoreContractTest` | the Avro store contract over HTTP/2, against [SeaweedFS](https://github.com/seaweedfs/seaweedfs) (`chrislusf/seaweedfs`) over TLS with a certificate made for the run |
 | `S3ProviderTest` | the object layout and content types, `AES256` on every put, configuration checks, every credential kind, each HTTP version the runtime serves |
+| `S3RawdataClientInitializerTest` | the client the configuration sets up, with no store behind it: a missing region fails the start, wrong values are refused, a wrong `s3.credentials` is named before the region is looked up, `http-3` is refused before Java 26 |
 | `S3AvroStoreTest` | failures as `IOException` (`NoSuchBucket`, unreachable endpoint), the KMS key on the put, metadata, 409 retries, ETag pinning, the size and CRC32C check before a download, throttling reports, attempt timeouts (a transport that answers as the test says, for what S3Mock never does) |
 | `S3ClientTest` | each call's request and answers, virtual-hosted and path-style URIs, the retry budget as attempts, interrupts, expired credentials fetched again, throttling reports |
 | `S3CredentialsTest` | every credential source of the chain, profiles, refreshing before expiry, against the JDK's HTTP server playing STS, the container endpoint and IMDS |
@@ -539,14 +563,12 @@ and the contract's second-writer test is sequential.
 - **Unit tests**: most code that uses the client does not care which provider runs. Use the `memory` provider
   (`rawdata.client.provider=memory`, in `rawdata-client-api`), which needs no Docker and no AWS. Since every
   provider passes the same TCK, behaviour carries over.
-- **Integration tests against S3**: run S3Mock in Docker (for example with Testcontainers' `GenericContainer` on
-  `adobe/s3mock`, port 9090), create the bucket, and use the emulator configuration above with
+- **Integration tests against S3**: run S3Mock in Docker (the module's tests use Testcontainers' `GenericContainer`
+  on `adobe/s3mock:5.2.3`, port 9090), create the bucket, and use the emulator configuration above with
   `s3.endpoint` set to the container's address. Set `avro-file.max.seconds` low (the module's tests use `1`) and
   `s3.listing.min-interval-seconds` to `0`, so messages show up quickly.
-- **Waiting for a publish**: close the producer, which uploads its window, or call
-  `((AvroRawdataClient) client).flush(topic)`, which uploads the topic's windows and waits, without closing anything.
-  `AvroRawdataClient` is in `io.descoped.rawdata.provider.avro`; on the module path your test module must
-  `requires io.descoped.rawdata.provider.avro` for the cast.
+- **Waiting for a publish**: close the producer, which uploads its window, or flush the topic as
+  [the Avro engine](rawdata-client-provider-avro.md#through-a-provider) shows.
 - Give each client its own `local-temp-folder`: a writer holds a lock in its topic's folder, and a second client on
   the same folder fails with "in use".
 

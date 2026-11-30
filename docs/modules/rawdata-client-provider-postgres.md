@@ -110,8 +110,6 @@ durable the moment `publish` returns, or when you want to look at the data with 
    The first client creates the schema's registry of topics if it is missing, and a topic gets its tables at its first
    write. Nothing else needs setting up in the database.
 
-The rest of this page explains what happens underneath, so you can reason about order, failures and capacity.
-
 ## Concepts
 
 The API's concepts (topics, messages, ids, positions, cursors, metadata, one writer per topic) are explained in
@@ -149,7 +147,8 @@ rawdata_<n>_content  (id uuid, ordinal integer, name varchar, data bytea)
 rawdata_<n>_metadata (name varchar COLLATE "C", data bytea)
 ```
 
-Every column is `NOT NULL` except `ordering_group`. The tables are in the schema `postgres.schema` names (`public` by
+Every column is `NOT NULL` except `ordering_group`, and `writer`, which is null until a publish records one (a topic
+created by a metadata `put` has none yet). The tables are in the schema `postgres.schema` names (`public` by
 default); one schema per class of data keeps their grants apart (see [privileges](#database-setup-and-privileges)).
 
 ### The position's hash
@@ -183,11 +182,12 @@ topic's message table, and holds it until its transaction commits or rolls back.
 one publish holds it, no other publish to that topic, from any client or process, can read the topic's end or insert.
 Advisory locks are taken through SQL and need no privilege beyond connecting.
 
-The class `0x52445043` ("RDPC") is taken for creating the registry (key 0) and for creating a topic (key
-`hashtext(schema.topic)`), so clients that create the same thing at once wait for each other. Two topics of one schema
-never share a publish lock. Advisory locks belong to the database, and an OID is unique in it, so topics of
-different schemas never share one either: a slow publish in one schema never holds up, or times out, one in another.
-The OID never changes, since nothing is dropped; the client reads it once per topic.
+The class `0x52445043` ("RDPC") is taken for creating the registry (key 0), for creating a topic (key
+`hashtext(schema.topic)`) and for the move of 3.1's tables (key `hashtext(schema/rawdata_v31)`), so clients that
+create the same thing at once wait for each other. Two topics of one schema never share a publish lock. Advisory
+locks belong to the database, and an OID is unique in it, so topics of different schemas never share one either: a
+slow publish in one schema never holds up, or times out, one in another. The OID never changes, since nothing is
+dropped; the client reads it once per topic.
 
 ### Writes are visible when `publish` returns
 
@@ -210,9 +210,8 @@ its transaction, under the topic lock: `UPDATE … SET writer = ? … RETURNING 
   (which names the topic), rolls back and writes nothing, the writer included.
 
 The check never passes again for that topic in that client, because the registry names another writer until this
-client writes, which it no longer can. Producers of
-one client take turns on a per-topic lock in the client before they take the database lock, so they never look like
-another writer to each other.
+client writes, which it no longer can. Producers of one client take turns on a per-topic lock in the client before
+they take the database lock, so they never look like another writer to each other.
 
 ### One connection pool per client
 
@@ -228,8 +227,9 @@ its connections.
 `RawdataClient.create` finds `PostgresRawdataClientInitializer` through the service loader by its name, `postgres`,
 and calls `initialize`:
 
-1. It reads the configuration. A missing or blank user, password or database, or a number key that is not a positive
-   whole number, fails with `IllegalArgumentException` naming the key.
+1. It reads the configuration. A missing or blank user, password or database, a number key that is not a positive
+   whole number, a `true`/`false` key with another value, a schema name that is not a plain identifier or an unknown
+   TLS mode fails with `IllegalArgumentException` naming the key.
 2. It creates the pool. Every connection has auto-commit off, transaction isolation READ COMMITTED, and
    `ApplicationName=rawdata-postgres`. Creating the pool opens a first connection: a database that cannot be
    reached, a database that does not exist, or a wrong password fails here with `RawdataException`, never later as
@@ -327,12 +327,11 @@ reads a topic in pages. Each fetch is one query that selects up to `rawdata.post
 after (or, for an inclusive start, from) an id, ordered by id, joined with their content ordered by `ordinal`.
 `receive` and `receiveUpTo` take messages from that page; when the page is empty, the next call fetches again.
 
-When a fetch finds nothing, the receive waits
-`rawdata.postgres.consumer.prefetch-poll-interval-when-empty` milliseconds (or until its timeout, if that is
-sooner) and fetches again. A publish through the same client wakes that client's waiting consumers of the topic,
-which fetch at once, as the Avro providers' consumers do after an upload
-(`rawdata.postgres.consumer.wake-on-publish`, on by default). A message from another process is seen up to one poll
-interval after its commit; 250 ms by default.
+When a fetch finds nothing, the receive waits `rawdata.postgres.consumer.prefetch-poll-interval-when-empty`
+milliseconds (or until its timeout, if that is sooner) and fetches again. A publish through the same client wakes
+that client's waiting consumers of the topic, which fetch at once, as the Avro providers' consumers do after an
+upload (`rawdata.postgres.consumer.wake-on-publish`, on by default). A message from another process is seen up to
+one poll interval after its commit; 250 ms by default.
 
 Where a consumer starts:
 
@@ -368,11 +367,9 @@ keeps each entry as a row of the topic's metadata table. Each call is its own tr
 
 Metadata writes do not take the topic lock and are not part of the one-writer check.
 
-**Limits.** The limits are the API's, the same in every provider: a metadata key of at most 127 bytes in UTF-8, well
-within a btree entry, and a position and a publish call as configured by `rawdata.limits.max-position-bytes` and
-`rawdata.limits.max-publish-bytes` (see [concepts](../concepts.md)). Nothing in the tables limits a position or a
-content key further: a position is indexed by its hash, and a content key is not indexed. A call over a limit is
-refused with `IllegalArgumentException` before the database sees it.
+**Limits.** The limits are the API's, the same in every provider (see [the contract](../contract.md)), checked before
+the database sees a call. A metadata key of at most 127 bytes is well within a btree entry. Nothing in the tables
+limits a position or a content key further: a position is indexed by its hash, and a content key is not indexed.
 
 ### Closing
 
@@ -398,7 +395,7 @@ Pass these keys in the map given to `RawdataClient.create`. The whole map goes t
 | `postgres.driver.max-pool-size` | `10` | most connections the client's pool opens; a positive whole number |
 | `postgres.migrate-3.1` | `false` | `true` moves the topics 3.1 wrote in the schema's shared tables to tables of their own at start, resuming a move that stopped (see [data written by 3.1](#data-written-by-31-and-earlier)) |
 | `postgres.schema` | `public` | the schema of the client's topics: a-z, 0-9 and `_`, at most 63, not starting with a digit. It must exist. One schema per class of data keeps their grants apart |
-| `rawdata.limits.max-position-bytes`, `rawdata.limits.max-publish-bytes` | `2000`, 256 MiB | the limits of a publish, the same keys in every provider (see [concepts](../concepts.md)) |
+| `rawdata.limits.max-position-bytes`, `rawdata.limits.max-publish-bytes` | `2000`, 256 MiB | the limits of a publish, the same keys in every provider (see [the contract](../contract.md)) |
 | `rawdata.postgres.consumer.prefetch-size` | `100` | most messages a consumer reads per query; a positive whole number |
 | `rawdata.postgres.consumer.prefetch-poll-interval-when-empty` | `250` | milliseconds a consumer that found nothing waits before it queries again; a positive whole number |
 | `rawdata.postgres.consumer.wake-on-publish` | `true` | whether a publish wakes the same client's waiting consumers of the topic, which then query at once; `true` or `false` |
@@ -461,9 +458,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE tax_writer IN SCHEMA rawdata_tax GRANT SELECT 
 
 Default privileges cover only the tables the named role creates, so one role writes all topics of a schema, and the
 reader gets every new topic's tables without further grants. If an administrator creates the registry instead, they also
-grant `SELECT` on `rawdata_topic` and `rawdata_probe` to the reader, and `SELECT, INSERT, UPDATE` on `rawdata_topic` to
-the writer. A role without `CREATE` that writes a new topic fails with a `RawdataException` naming the grant it lacks;
-reading a topic not written yet needs no `CREATE`.
+grant `SELECT` on `rawdata_topic` and `rawdata_probe` to the reader, and `SELECT, INSERT, UPDATE` on `rawdata_topic` and
+`SELECT` on `rawdata_probe` to the writer. A role without `CREATE` that writes a new topic fails with a
+`RawdataException` naming the grant it lacks; reading a topic not written yet needs no `CREATE`.
 
 **Logical replication** does not replicate DDL. A logical replica, a change-data-capture feed, or the target of a
 blue/green upgrade needs each new topic's tables created there too. Physical replication, point-in-time recovery and
@@ -529,16 +526,18 @@ FROM rawdata_3_message ORDER BY id;
 ## Failure modes and troubleshooting
 
 Every SQL failure leaves the provider as a `RawdataException` whose message names the operation, the topic and the
-SQLState, for example `PostgreSQL failed to publish to topic invoices (SQLState 40P01): …`, with the `SQLException`
-as its cause; as `RawdataClosedException` when the client closed meanwhile. The message keeps only the first line of
-PostgreSQL's error: its detail lines, which can show a row's values, are in the cause. A failed transaction is rolled back; if the rollback fails too, that failure is added
-to the original exception as suppressed, never in its place.
+SQLState, for example `PostgreSQL failed to publish to topic invoices (SQLState 40P01): …`, with the `SQLException` as
+its cause; as `RawdataClosedException` when the client closed meanwhile. The message keeps only the first line of
+PostgreSQL's error: its detail lines, which can show a row's values, are in the cause. A failed transaction is rolled
+back; if the rollback fails too, that failure is added to the original exception as suppressed, never in its place.
 
 | Symptom | Cause | What to do |
 |---|---|---|
 | `IllegalArgumentException: Provider 'postgres' is missing configuration: [postgres.driver.user, …]` | a required key is missing (the list names the missing ones) | add it |
 | `IllegalArgumentException: Missing configuration 'postgres.driver.user'` | a required key is blank | give it a value |
 | `IllegalArgumentException: Configuration '…' must be a positive number` | a number key is 0, negative or not a number | fix the value |
+| `IllegalArgumentException: Configuration '…' must be true or false` | a `true`/`false` key has another value | use `true` or `false` |
+| `IllegalArgumentException: Configuration 'postgres.schema' must be 1 to 63 of a-z, 0-9 and _ …` | the schema name is not a plain lower-case identifier | use one, for example `rawdata_tax` |
 | `RawdataException: PostgreSQL: …` from `RawdataClient.create` | the server cannot be reached, the database does not exist, or the login failed | check host, port, database, user and password; the cause has pgjdbc's message |
 | `RawdataException: PostgreSQL schema '…' does not exist` from `create` | `postgres.schema` names a schema that is not there | create it, or fix the name |
 | `RawdataException` from `create` mentioning `permission denied` | the registry is missing and the role may not create it, or the role may not read it | create it once with the writer, and grant the reader (see [privileges](#database-setup-and-privileges)) |
@@ -549,8 +548,11 @@ to the original exception as suppressed, never in its place.
 | `RawdataException: PostgreSQL could not move … topics written by 3.1 …` from `create` with the key | the listed topics could not be moved (the others are); the causes are attached | fix the cause and start again with the key; or copy the topic by hand from `rawdata_v31_*` and mark it: `UPDATE rawdata_v31_migration SET done = true WHERE topic = '…'` |
 | `RawdataException: PostgreSQL schema '…' has 3.1's moved tables … cannot be told` from `create` | `rawdata_v31_migration` or `rawdata_v31_migrated` was dropped, but the moved tables `rawdata_v31_*` were not | restore the dropped table from a backup, or, if the move had finished, drop `rawdata_v31_message`, `_content` and `_metadata` too |
 | `RawdataException: PostgreSQL schema '…' has 3.1 tables again …` from `create` | a 3.1 client made its tables again after the move began, and may have written to them | stop it, move or drop what it wrote, then start again |
+| `RawdataException: PostgreSQL schema '…' has some of 3.1's tables but not …` from `create` with the key | one or two of `rawdata_message`, `rawdata_content` and `rawdata_metadata` are there, not all three; nothing was moved | find what made the tables; they are not a 3.1 client's |
 | `RawdataException: PostgreSQL hashes positions differently …` from `create` | the server's `hashtextextended` differs from the one the stored hashes were made with (after `pg_upgrade` to a version that changed it) | run the statements in the message: `UPDATE rawdata_<n>_message SET position = position` for each topic, then `UPDATE rawdata_probe SET word = word` |
+| `RawdataException: PostgreSQL schema '…' has no row 'rawdata-probe' …` from `create` | the probe's row was deleted by hand | run the `INSERT` in the message |
 | `RawdataWriterConflictException` from `publish` | another process wrote the topic since this client last did | see below |
+| `RawdataException: Topic … is no longer in the registry of its schema` from `publish` | the topic's row of `rawdata_topic` was deleted by hand; nothing in the provider deletes it | restore the row from a backup |
 | `RawdataDuplicateIdException` from `publish` | a given id is taken in the topic, or earlier in the call, by a message with another position, ordering or content | give no id, or unique ids |
 | `IllegalArgumentException`: "at most 127 bytes in UTF-8" from a metadata call | a metadata key is over the limit of every provider | use a shorter one |
 | `IllegalArgumentException`: "A position is at most …" or "A publish call carries at most …" from a publish | a position or a call is over the configured limits | split the call, or raise `rawdata.limits.*` |
@@ -574,12 +576,13 @@ appends, so check `lastMessage` before you publish the same messages again.)
 topic's message table, or the topic's row of `rawdata_topic` for update, or holds a session lock on the same key, stops
 every publish to that topic until it lets go. Nothing in the provider does this outside a publish.
 
-**Deleting data by hand.** The API never deletes messages. If you delete rows from a topic's message table with SQL, their
-content rows go with them (`ON DELETE CASCADE`). The one-writer check compares writers, not ids, so a client that
+**Deleting data by hand.** The API never deletes messages. If you delete rows from a topic's message table with SQL,
+their content rows go with them (`ON DELETE CASCADE`). The one-writer check compares writers, not ids, so a client that
 writes the topic goes on after the greatest id left; ids it gives can then be below ones consumers have read.
 
-**Logging.** The provider itself logs nothing. HikariCP logs through slf4j (add a backend such as logback) and
-pgjdbc through `java.util.logging` (bridge it with `org.slf4j:jul-to-slf4j` if you want it in slf4j). In
+**Logging.** The provider's reads and writes log nothing; the move of 3.1's tables logs at INFO through the JDK's
+`System.Logger` when it fences the tables and when it has moved topics. HikariCP logs through slf4j and pgjdbc
+through `java.util.logging`; [logging](../logging-and-the-module-path.md) shows how to route all three. In
 `pg_stat_activity`, the client's connections show as `application_name = 'rawdata-postgres'`.
 
 ## Testing
@@ -592,8 +595,9 @@ and each test uses topics of its own. They run on the class path, where the prov
 `META-INF/services`; the module path is covered by the JPMS smoke test (`src/it/jpms/run.sh`).
 
 - [`PostgresContractTest`][PostgresContractTest.java]
-  runs the provider contract, `RawdataClientContractTest` from [the TCK](rawdata-client-tck.md), unchanged, with a
-  configuration whose database does not exist.
+  runs the provider contract, `RawdataClientContractTest` from [the TCK](rawdata-client-tck.md), unchanged. For the
+  contract's store that does not exist it names a database that does not exist, and for its tests of a publish that
+  waits it holds the topic's advisory lock from a connection of its own.
 - [`PostgresPublishTest`][PostgresPublishTest.java]
   checks a publish's transaction with a pool whose commit answers can be lost: a commit stored though its answer was
   lost, or one rolled back after it, is not taken for another writer, and a rolled-back commit does not hide one; the
@@ -608,17 +612,17 @@ and each test uses topics of its own. They run on the class path, where the prov
   move each topic once.
 - [`PostgresProviderTest`][PostgresProviderTest.java]
   checks what the contract cannot see: stored ids are PostgreSQL UUIDv7s; PostgreSQL orders ids as `RawdataIds.ORDER`
-  does; a publish waiting for the topic lock reads the holder's commit even when the role defaults to REPEATABLE
-  READ; a reader reads what the writer created, needs no `CREATE` to read a topic not written yet, and is told the
-  grant it lacks to create one; the schema must exist and be a plain name; schemas keep their topics apart; eight
-  clients starting and creating one topic together create the registry and the topic once; a failed creation leaves
-  nothing behind; a seek uses the position's hash and the position is stored raw; a changed hash function stops the
-  client from starting; a failed publish writes no message and no content; a topic's tables are named by its number,
-  never by the topic; missing configuration is reported;
-  closing a client closes its connections; a publish that waited for its turn writes nothing once its producer
-  closed, and one under way when the client closes is reported closed and writes nothing; a database failure names
-  the operation and the SQLState; a publish wakes the client's waiting consumers unless configured off; a publish
-  gives up after the lock timeout, writing nothing; the TLS mode and keep-alive reach the driver.
+  does; a publish waiting for the topic lock reads the holder's commit even when the role defaults to REPEATABLE READ; a
+  reader reads what the writer created, needs no `CREATE` to read a topic not written yet, and is told the grant it
+  lacks to create one; a writer without `UPDATE` on another role's registry is told the grant; the schema must exist and
+  be a plain name; schemas keep their topics apart; eight clients starting and creating one topic together create the
+  registry and the topic once; a failed creation leaves nothing behind; a seek uses the position's hash and the position
+  is stored raw; a changed hash function stops the client from starting; a failed publish writes no message and no
+  content; a repeated message adds no rows; a topic's tables are named by its number, never by the topic; missing
+  configuration is reported; closing a client closes its connections; a publish that waited for its turn writes nothing
+  once its producer closed, and one under way when the client closes is reported closed and writes nothing; a database
+  failure names the operation and the SQLState; a publish wakes the client's waiting consumers unless configured off; a
+  publish gives up after the lock timeout, writing nothing; the TLS mode and keep-alive reach the driver.
 
 Run them with:
 
@@ -659,8 +663,8 @@ here so you can read them.
 
 | Type | Role |
 |---|---|
-| [`PostgresRawdataClientInitializer`][PostgresRawdataClientInitializer.java] | the provider, `@ProviderName("postgres")`; `Set<String> configurationKeys()` returns the required keys (user, password, database); `RawdataClient initialize(Map<String, String> configuration)` builds the pool, creates the schema and returns the client |
-| [`PostgresRawdataClient`][PostgresRawdataClient.java] | the `RawdataClient`: owns the pool, the thread pool, the per-topic in-process locks and the last id written per topic |
+| [`PostgresRawdataClientInitializer`][PostgresRawdataClientInitializer.java] | the provider, `@ProviderName("postgres")`; `Set<String> configurationKeys()` returns the required keys (user, password, database); `RawdataClient initialize(Map<String, String> configuration)` builds the pool, checks the schema, creates the registry if missing, checks the probe, moves 3.1's tables or refuses them, and returns the client |
+| [`PostgresRawdataClient`][PostgresRawdataClient.java] | the `RawdataClient`: owns the pool, the thread pool, the per-topic in-process locks, its writer id and the topics it has published to |
 | [`PostgresRawdataProducer`][PostgresRawdataProducer.java] | extends `OrderedRawdataProducer`; `write` does the locked, checked publish |
 | [`PostgresRawdataConsumer`][PostgresRawdataConsumer.java] | extends `PollingRawdataConsumer`; `fill` reads the next page, `reposition` serves `seek` |
 | [`PostgresRawdataMetadataClient`][PostgresRawdataMetadataClient.java] | `RawdataMetadataClient` on the topic's metadata table |

@@ -37,12 +37,12 @@ function columnsOf(html: string): { intro: string; columns: { title: string; htm
 
 /** The figure a section shows beside its text */
 const figureOf: Record<string, () => React.ReactElement> = {
-  'One upload per window, not per message': () => <WindowFigure />,
+  'How a topic is kept': () => <WindowFigure />,
 }
 
 /** Sections shown side by side in one row, half and half: the first names the second */
 const pairOf: Record<string, string> = {
-  'The problem': 'How the rawdata client solves it',
+  'What it is for': 'What it is not',
 }
 
 /** A section's heading and its text */

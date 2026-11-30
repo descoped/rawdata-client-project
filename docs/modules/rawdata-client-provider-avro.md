@@ -12,10 +12,10 @@ large Avro files in a folder or a bucket. The [`filesystem`](rawdata-client-prov
 [`gcs`](rawdata-client-provider-gcs.md) and [`s3`](rawdata-client-provider-s3.md) providers are this engine on three
 different stores; each of them only implements `AvroStore`, the small interface the engine writes to.
 
-The engine is not a provider: it has no provider name and `RawdataClient.create` never returns it on its own. You
-meet it in two ways. As an application developer, its upload window decides when your messages become visible,
-how much heap and disk the client uses and how it shuts down, so read this page if you use `filesystem`, `gcs` or
-`s3`. As a provider author, you build on it when your store keeps files or objects.
+The engine is not a provider: it has no provider name, and `RawdataClient.create` returns it only through
+`filesystem`, `gcs` or `s3`. In those three providers its upload window decides when messages become visible, how
+much heap and disk a client uses and how it shuts down. A store of files or objects of your own builds on it through
+`AvroStore`.
 
 ## Coordinates
 
@@ -84,22 +84,11 @@ To make published messages visible without closing anything, for example in a te
 
 ### On a store of your own
 
-A provider on the engine implements `AvroStore` and hands it to the client, with the window read from the
-configuration:
-
-```java
-@Override
-public RawdataClient initialize(Map<String, String> configuration) {
-    String bucket = AvroConfiguration.required(configuration, "mystore.bucket");
-    long pollInterval = AvroConfiguration.pollIntervalMillis(configuration, "mystore.listing.min-interval-seconds", 1);
-    AvroUploadWindow window = AvroUploadWindow.of(configuration); // local-temp-folder and the avro-file.* keys
-    RawdataLimits limits = RawdataLimits.of(configuration);       // rawdata.limits.*, the same in every provider
-    return new AvroRawdataClient(new MyAvroStore(bucket), window, limits, pollInterval);
-}
-```
-
-The client owns the store and closes it. What a store must do is under [the store](#the-store-avrostore); the
-whole procedure, with the contract tests, is in [writing a provider](../writing-a-provider.md).
+A provider on the engine implements `AvroStore` and passes it to
+`new AvroRawdataClient(store, AvroUploadWindow.of(configuration), RawdataLimits.of(configuration), pollIntervalMillis)`
+from its `RawdataClientInitializer`. The client owns the store and closes it. What a store must do is under
+[the store](#the-store-avrostore); the initializer and the contract tests are in
+[writing a provider](../writing-a-provider.md#a-store-of-files-or-objects-avrostore).
 
 ## Concepts
 
@@ -148,16 +137,16 @@ A window file goes through three states, visible in its name:
 
 Inside a window, messages are written in Avro **blocks**, one per publish call: the call ends its block and writes
 it to the file before it returns. A block therefore holds one whole call, and a call that returned survives a crash of
-the process. `avro-file.sync.interval` sizes Avro's block buffer and the blocks of a window rewritten by recovery,
-and is how much is written between forcing the file to disk;
-the size is the engine's estimate of a message's encoded size (16 bytes of
-id, the position, the ordering group and each content entry's key and bytes), as 2.x estimated it.
+the process. `avro-file.sync.interval` is how many bytes are written between forcing the file to disk. It also sizes
+Avro's block buffer, and the blocks of a window that recovery encodes again; those are measured by the engine's
+estimate of a message's encoded size (16 bytes of id, the position, the ordering group and each content entry's key
+and bytes), as 2.x estimated it.
 
 ### Header summary
 
 Every segment's Avro header carries a summary of the segment: its lowest id, the topic's greatest id so far, its
-message count, and the byte offset of its last block. Readers use it to avoid reading whole segments: a seek reads only headers, and
-`lastMessage` reads only the last block. See [the segment's Avro file](#the-segments-avro-file).
+message count, and the byte offset of its last block. Readers use it to avoid reading whole segments: a seek reads
+only headers, and `lastMessage` reads only the last block. See [the segment's Avro file](#the-segments-avro-file).
 
 ### Tail and the topic writer
 
@@ -169,7 +158,9 @@ The **topic writer** (`AvroTopicWriter`) is the upload window of one topic in on
 client's first producer of the topic is created: it takes the folder lock, recovers what a crash left, and starts
 from the topic's tail, before `producer` returns. `lastMessage` read after that holds everything the topic will hold.
 `producer` can therefore take as long as uploading what a crash left (one window per leftover, through the store's
-retries), and holds the topic's publish lock meanwhile: do not create producers on a latency-sensitive thread. From then on, each window becomes the segment after the last one the writer sealed.
+retries), and holds the topic's publish lock meanwhile, so publishes to that topic wait; other topics go on. Do not
+create producers on a latency-sensitive thread. From then on, each window becomes the segment after the last one the
+writer sealed.
 
 ### One writer per topic
 
@@ -188,7 +179,7 @@ new, so only a given id at or below it is looked up, under the publish lock, bef
   id keeps none: no one sees it before its segment is uploaded, so a message given that id while it waits is another
   message, unless its segment was stored just now, and then the stored message is compared;
 - in the uploaded segments: a segment may hold the id if its header's lowest id is at or below it and its greatest id
-  so far at or above it. The writer keeps the headers it read and the ids of the last few segments it read, so an
+  so far at or above it. The writer keeps the headers it read and the ids of the last 4 segments it read, so an
   ascending run of ids, such as a copy run again, reads each segment about once.
 
 A message found with the same digest (position, ordering group, sequence number, content keys in order and their
@@ -203,7 +194,7 @@ What it costs:
 - The first lookup reads the header of every segment from the first that may hold the id to the last, one ranged
   read each; the headers are kept.
 - The writer streams a segment that may hold the id, in ranges as a consumer does, and keeps its ids and digests.
-  Ascending ids reuse the last few segments read; ids in random order, below the topic's greatest, may stream a
+  Ascending ids reuse the 4 segments kept; ids in random order, below the topic's greatest, may stream a
   segment per lookup.
 
 ### Upload concurrency (AIMD)
@@ -211,8 +202,12 @@ What it costs:
 Uploads of one topic run one at a time, in segment order. Across topics, a client runs several uploads at once,
 and adapts how many with **additive increase, multiplicative decrease** (`AvroUploadLimiter`):
 - it starts at 4 (or at `avro-file.upload.max-concurrency`, if lower);
-- it adds one after a round of uploads at the limit, up to `avro-file.upload.max-concurrency`;
-- it halves when an upload is throttled or times out, at most once a second, never below 1.
+- it adds one after a round of uploads at the limit (as many successful uploads as the limit, while uploads keep it
+  full), up to `avro-file.upload.max-concurrency`. A limit that uploads do not reach does not grow, so a burst across
+  many topics starts where the limit was earned;
+- it halves when the store reports a segment upload throttled (GCS 429 or 503, S3 503 `SlowDown` or 429) or timed
+  out, on any attempt, also one the store retries; at most once a second, never below 1. Reads and metadata writes
+  are not reported: they say nothing about the bucket's upload capacity.
 
 ### Pinned segment
 
@@ -222,8 +217,9 @@ mix of two objects. It holds no connection or file, so a reader can drop it with
 
 ### Checksum
 
-Every segment upload to GCS and S3 carries the CRC32C of its bytes (`AvroChecksums.crc32c`), so the service refuses
-bytes damaged on the way, and the store's retry sends them again.
+Every segment upload to GCS and S3 carries the CRC32C of its bytes (`AvroChecksums.crc32c`; `X-Goog-Hash` on GCS,
+`x-amz-checksum-crc32c` on S3), so the service refuses bytes damaged on the way, and the store's retry sends them
+again.
 
 ### Metadata entries
 
@@ -247,15 +243,16 @@ store at once and is visible when it returns.
 1. **Publish.** The producer takes the topic's publish lock (producers of one client take turns on a topic), gives
    the messages without an id a UUIDv7 id after the topic's greatest id, and keeps given ids. It leaves out a message
    already in the topic and refuses a different one under a taken id ([Unique ids](#unique-ids)). It appends the
-   whole call to the open window, opening one if there is none. A call always goes into one window whole, never split across two.
+   whole call to the open window, opening one if there is none. A call always goes into one window whole, never
+   split across two.
 2. **End of block.** The call ends its block: the block is written to the file before `publish` returns, which the
    operating system keeps if the process crashes. Once `avro-file.sync.interval` bytes are written since the last
-   force, the file is forced to disk, so a crash of the machine loses the calls written since: about that much, more after a larger call. Never through the file's
-   NIO channel, which an interrupted publisher would close. The client's store calls from an application's thread
-   and its waits there (for uploads in `flush` and `close`, for room among the pending uploads in `publish`) clear a
-   pending interrupt flag for the call and set it again after (`AvroCallerStore`): a file channel and the JDK's
-   HTTP clients of `gcs` and `s3` would fail at once on such a thread. The client's own upload and timer threads keep it,
-   so closing the client stops them.
+   force, the file is forced to disk, so a crash of the machine loses the calls written since: about that much, more
+   after a larger call. Never through the file's NIO channel, which an interrupted publisher would close. The
+   client's store calls from an application's thread and its waits there (for uploads in `flush` and `close`, for
+   room among the pending uploads in `publish`) clear a pending interrupt flag for the call and set it again after
+   (`AvroCallerStore`): a file channel and the JDK's HTTP clients of `gcs` and `s3` would fail at once on such a
+   thread. The client's own upload and timer threads keep it, so closing the client stops them.
 3. **Window closes.** The window is closed (sealed) when, after a call, it is at least `avro-file.max.bytes`; when a
    timer finds it `avro-file.max.seconds` old (so a producer that goes quiet still uploads; a publish to a window
    that old also seals it first); when a producer of the topic closes; or on `flush` and client close. An empty
@@ -277,9 +274,9 @@ store at once and is visible when it returns.
 | the window is sealed | no | yes, on the local disk; the next writer uploads it |
 | the window is uploaded | yes, in every process | yes, in the store |
 
-So a crash of the process loses only a call that had not returned, and that call whole. A lost disk (an ephemeral container volume, for example) loses everything not yet uploaded: up to
-`avro-file.max.seconds` of messages, or more while uploads are failing. Put `local-temp-folder` on storage that
-outlives the process if that matters.
+So a crash of the process loses only a call that had not returned, and that call whole. A lost disk (an ephemeral
+container volume, for example) loses everything not yet uploaded: up to `avro-file.max.seconds` of messages, or more
+while uploads are failing. Put `local-temp-folder` on storage that outlives the process if that matters.
 
 A consumer in the same client is woken when a segment is uploaded. A consumer elsewhere sees it on its next poll,
 after the provider's poll interval (`listing.min-interval-seconds` in `filesystem`,
@@ -314,12 +311,12 @@ reader of a long topic needs about 2 log₂(n) cheap requests the first time, an
 
 - `producer.close()` uploads its topic's open window and waits until every window of the topic sealed until then is
   uploaded; windows that other producers of the topic seal afterwards are not waited for.
-- `client.close()` waits until every window of every topic is uploaded, then closes the producers, consumers and the store. It always stops
-  its threads and closes the store, whatever failed before; it throws the first failure, with the others suppressed
-  in it.
+- `client.close()` waits until every window of every topic is uploaded, then closes the producers, consumers and the
+  store. It always stops its threads and closes the store, whatever failed before; it throws the first failure, with
+  the others suppressed in it.
 - Neither waits longer than `avro-file.close-timeout-seconds` (30). For `client.close()` that is one limit for all
   topics together, not one per topic. A publish that waits for room among the pending uploads does not hold the
-  close up: once the client closes, it queues its window at once.
+  close up: once the client closes, it queues its window within a second.
 - When the time runs out, `close()` throws `RawdataException` ("… timed out …"), and the windows not uploaded stay
   on disk; the next writer of the topic uploads them when it starts.
   - After a producer's close times out, the producer is closed, but its topic's uploads go on and the client can
@@ -336,11 +333,12 @@ other shutdown work.
 This is 2.x's `AutoCloseable` design: an application shuts down gracefully, for example on SIGTERM, by closing the
 client. The client registers no shutdown hook of its own. Its threads (`rawdata-avro-<n>` for uploads and
 asynchronous calls, `rawdata-avro-window-<n>` for the window timers) are daemon threads, so they do not keep the JVM
-alive: a JVM that exits without `close()` loses the open windows' last blocks and leaves the sealed windows to the
-next writer.
+alive. A JVM that exits without `close()` is a crash of the process: the open and sealed windows stay in
+`local-temp-folder`, and the next writer of the topic uploads them ([recovery](#recovery-after-a-crash)).
 
 `AvroRawdataClient.flush(topic)` closes a topic's open window and waits for the uploads of the windows sealed until
-then, with no time limit, without closing anything. It does nothing for a topic this client has not published to.
+then, with no time limit, without closing anything. It does nothing for a topic this client has created no producer
+of.
 
 ## Configuration
 
@@ -351,14 +349,17 @@ These keys are read by `AvroUploadWindow.of`, the same in `filesystem`, `gcs` an
 | `local-temp-folder` | none, required | where windows are buffered: a local disk, one folder per topic. Made absolute and created if missing. |
 | `avro-file.max.seconds` | `60` | the longest a window stays open, in seconds. Bounds how late a message becomes visible, and how much a lost disk loses. |
 | `avro-file.max.bytes` | `67108864` (64 MiB) | the size at which a window closes, checked after each call; a window exceeds it by at most its last call; at most `1073741824` (1 GiB), as an upload holds the whole window in memory |
-| `avro-file.sync.interval` | `524288` (512 KiB) | the block size Avro's buffer is sized for, and the blocks of a window rewritten by recovery; every publish call still ends its own block |
+| `avro-file.sync.interval` | `524288` (512 KiB) | how many bytes are written to a window between forcing it to disk; also sizes Avro's block buffer and the blocks of a window that recovery encodes again; every publish call still ends its own block |
 | `avro-file.max.pending-uploads` | `4` | sealed windows of a topic that may wait for upload (the one uploading included) before `publish` waits |
 | `avro-file.close-timeout-seconds` | `30` | the longest `producer.close()` or `client.close()` waits for the uploads |
 | `avro-file.upload.max-concurrency` | `16` | the most uploads of a client at once, across its topics; the limit starts at 4 and adapts |
 | `avro-file.upload.circuit-breaker.failures` | `3` | uploads in a row that must fail, each after the store's retries, before the client's circuit breaker opens |
 | `avro-file.upload.circuit-breaker.open-seconds` | `30` | how long an open breaker holds every upload of the client back before it tries one again |
 
-Each provider adds its store keys and a poll interval (see its page). Every value must be 1 or more.
+Every value in this table must be 1 or more. Each provider adds its store keys and a poll interval (0 or more, see
+its page); `gcs` and `s3` also read `retry.max-seconds` (60) through `AvroConfiguration.retryMaxSeconds`: how long
+the store retries a failed request, in seconds of waiting between its attempts. An upload that still fails counts
+toward the [circuit breaker](#failures).
 
 Values are read as [dynamic-configuration](https://github.com/descoped/dynamic-configuration) reads them
 (`AvroConfiguration`):
@@ -420,14 +421,16 @@ random sync marker, so equal bytes on a retry mean the write was yours.
   upload (a permission on its prefix only) never opens the client's breaker, but after as many failures in a row it
   is held back the same way. Once held back, its failures no longer count toward the client's breaker (they say
   nothing more about the store), and it tries again once per `avro-file.upload.circuit-breaker.open-seconds`, so it
-  never holds back the topics whose uploads work. While the breaker is not closed, or the topic's own uploads failed that many times in a
-  row, a `publish` to a topic whose waiting windows are already `avro-file.max.pending-uploads` **fails fast** with
-  `RawdataException` ("The store is unavailable: …"), writing nothing, instead of waiting; publish again once uploads
-  succeed. Failures that arrive while the breaker is open do not prolong the pause, and while it is half open only the
-  trial's outcome counts. A failure to read a window from the local disk is not counted: it fails the writer. A `flush`, or closing a producer, while it is
-  open fails fast the same way; the windows stay and are uploaded once the store is back, by the same client.
-  `client.close()` then throws, and the windows stay in `local-temp-folder` for the next writer of the topic. An
-  outage, however long, loses nothing. A segment that another writer took is not counted: the store answered.
+  never holds back the topics whose uploads work. While the breaker is not closed, or the topic's own uploads failed
+  that many times in a row, a `publish` to a topic whose waiting windows are already
+  `avro-file.max.pending-uploads` **fails fast** with `RawdataException` ("The store is unavailable: …"), writing
+  nothing, instead of waiting; publish again once uploads succeed. Failures that arrive while the breaker is open do
+  not prolong the pause, and while it is half open only the trial's outcome counts. A failure to read a window from
+  the local disk is not counted: it fails the writer. A `flush`, or closing a producer, that has uploads to wait for
+  fails fast the same way while the breaker is open or the topic is held back, however few windows wait; the windows
+  stay and are uploaded once the store is back, by the same client. `client.close()` then throws, and the windows
+  stay in `local-temp-folder` for the next writer of the topic. An outage, however long, loses nothing. A segment
+  that another writer took is not counted: the store answered.
 - **A disk failure** while writing the window fails the writer the same way. If it came in the middle of a call,
   the window is left as a crash would leave it, its complete blocks on disk, and recovery cuts it back.
 - **Any other failure** while a call is written, an upload runs or a window is sealed, an `Error` such as out of
@@ -439,13 +442,9 @@ random sync marker, so equal bytes on a retry mean the write was yours.
   later publish of that client to the topic fails. Because the check happens at window open and upload, the
   exception may come from a later `publish`, `flush` or `close` than the one whose messages are affected; those
   messages are never written to the topic.
-- **Throttling.** An upload that is throttled (GCS 429 or 503, S3 503 `SlowDown` or 429) or times out, on any
-  attempt, halves the client's upload limit, at most once a second. Only segment uploads count: a consumer's read or a
-  metadata write says nothing about the bucket's upload capacity. The limit grows back by one after each round of
-  uploads at the limit: as many successful uploads as the limit, while uploads keep it full. A limit that uploads do
-  not reach does not grow, so a burst across many topics starts where the limit was earned.
-- **Damaged uploads.** Every segment upload to GCS and S3 carries its CRC32C (`X-Goog-Hash` on GCS, `x-amz-checksum-crc32c` on
-  S3); the service refuses bytes that changed on the way, and the upload is retried.
+- **Throttling** halves the client's upload limit and fails nothing: see
+  [upload concurrency](#upload-concurrency-aimd).
+- **Damaged uploads** are refused by GCS and S3 and retried by the store: see [checksum](#checksum).
 - **One process per buffer folder.** A writer holds an OS file lock on `.lock` in its topic's folder. A second
   client using the same folder for the topic, in this process or another, fails with "The buffer folder … is in use
   by another client". The lock is released when the client closes or the process dies.
@@ -457,9 +456,8 @@ random sync marker, so equal bytes on a retry mean the write was yours.
 ## Recovery after a crash
 
 Each publish call is written to the file before it returns, so a crash of the process loses only a call that had
-not returned. When a
-writer of the topic starts again (when a new client creates its first producer of the topic, before `producer`
-returns), it looks at the windows the crash left, in segment order:
+not returned. When a writer of the topic starts again (when a new client creates its first producer of the topic,
+before `producer` returns), it looks at the windows the crash left, in segment order:
 
 - A **sealed** window is uploaded unchanged. If the store already has the segment with the same bytes, because the
   crash came after the upload but before the file was removed, the file is removed.
@@ -477,14 +475,15 @@ returns), it looks at the windows the crash left, in segment order:
   ends the topic. The header's `rawdata.segment` and `rawdata.previous-id` record that. Consumers therefore never see
   a gap, a duplicate or messages out of order.
 - A window that no longer belongs, because another writer went on in the meantime, is set aside as `*.invalid` and
-  never uploaded, and so is every window after it. The writer fails fast once with `RawdataWriterConflictException`;
-  the next publish starts a writer again, from the topic's end. 2.x left its temporary files on disk the same way.
-- Recovery's uploads are uploads like any other: they go through the client's circuit breaker and take a place among its
-  uploads at once (`avro-file.upload.max-concurrency`). While the breaker is open, or another upload is its half-open
-  trial, `producer` fails fast with "the store is unavailable: the circuit breaker is open" and uploads nothing; the
-  windows stay in the folder, and the topic's next `producer` after the breaker's pause recovers them. A recovery upload
-  that fails counts toward the breaker, and one that succeeds closes it. A thread with its interrupt flag set waits for
-  a place like any other, and keeps the flag.
+  never uploaded, and so is every window after it. `producer` fails with `RawdataWriterConflictException`; the
+  topic's next `producer` starts a writer again, from the topic's end. 2.x left its temporary files on disk the same
+  way.
+- Recovery's uploads are uploads like any other: they go through the client's circuit breaker and take a place among
+  its uploads at once (`avro-file.upload.max-concurrency`). While the breaker is open, or another upload is its
+  half-open trial, `producer` fails fast with "the store is unavailable: the circuit breaker is open" and uploads
+  nothing; the windows stay in the folder, and the topic's next `producer` after the breaker's pause recovers them. A
+  recovery upload that fails counts toward the breaker, and one that succeeds closes it. A thread with its interrupt
+  flag set waits for a place like any other, and keeps the flag.
 
 Recovery logs each window it uploads at INFO, and each it sets aside at ERROR, through `System.Logger` (see
 [logging](../logging-and-the-module-path.md#logging)).
@@ -507,8 +506,7 @@ The file's header also holds:
   Recovery uses them.
 - The summary: `rawdata.first-id`, the lowest id in the segment; `rawdata.last-id`, the greatest id in the topic up to
   and with the segment (it grows from segment to segment, also when ids are given out of order); `rawdata.count`; and
-  `rawdata.last-block` (the offset of the last block), as 2.x kept them in the file name. A seek reads only headers,
-  and `lastMessage` only the last block.
+  `rawdata.last-block` (the offset of the last block), as 2.x kept them in the file name.
 
 A window's header is written when it opens, before its messages are known, so the summary starts as fixed-width
 placeholders (a zero UUID, 19-digit zeros) and is filled in place when the window is sealed. A file whose count is
@@ -540,20 +538,22 @@ case-insensitive file systems.
 
 ### How the module is tested
 
-The module has six test classes of its own, in the engine's package on the class path
+The module has seven test classes of its own, in the engine's package on the class path
 (`useModulePath=false`), for what a real store cannot be made to do on cue:
 
 | Test | Covers |
 |---|---|
 | [`AvroTopicWriterTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroTopicWriterTest.java) | the window's failure paths, with an in-memory store whose uploads can be held back, failed or refused: a failed upload keeps every window sealed, a taken segment sets every window aside, back-pressure, the close timeout and recovery by the next writer (through the breaker and the limiter), leftovers without messages, interrupted publishers and an interrupted writer start |
-| [`AvroRangedReadTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroRangedReadTest.java) | the header summary, `lastMessage` reading only the last block, a seek reading only headers, a consumer going on after a failed read, malformed ranges |
+| [`AvroRangedReadTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroRangedReadTest.java) | the header summary, `lastMessage` reading only the last block, a seek reading only headers, a cursor reading lower ids published after its message, a copy run again reading each segment about once, a consumer going on after a failed read, malformed ranges |
 | [`AvroCircuitBreakerTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroCircuitBreakerTest.java) | the circuit breaker's states, on a clock the test moves |
 | [`AvroSegmentsMemoryTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroSegmentsMemoryTest.java) | opening a segment costs about one block, not Avro's buffer for the largest sync interval, and Avro never ends a block by itself |
 | [`AvroUploadWindowTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroUploadWindowTest.java) | the window's configuration limits |
 | [`AvroUploadLimiterTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroUploadLimiterTest.java) | AIMD: start at 4, one more per round at the limit up to the cap, halving at most once a second, never below 1 |
+| [`AvroSingleFetchTest`](../../rawdata-client-provider-avro/src/test/java/io/descoped/rawdata/provider/avro/AvroSingleFetchTest.java) | `AvroSingleFetch`: one fetch for all callers, a value kept until its refresh margin or half its life, a failure kept for a moment and of its own kind, the held value used while a fetch fails |
 
 The provider contract is tested through the providers: `filesystem` (offline), `gcs` (a fake GCS server) and `s3`
-(S3Mock) each run `RawdataClientContractTest` and `AvroStoreContractTest` from the [TCK](rawdata-client-tck.md).
+(S3Mock) each run `AvroClientContractTest` (`RawdataClientContractTest` plus the upload window) and
+`AvroStoreContractTest` from the [TCK](rawdata-client-tck.md#what-avroclientcontracttest-adds).
 See [building and testing](../building-and-testing.md).
 
 ### Testing code that uses it
@@ -581,7 +581,7 @@ See [building and testing](../building-and-testing.md).
 
   The cast needs `rawdata-client-provider-avro` on the test compile path; without it, close the producer instead.
 - To test a provider of your own on the engine, extend `AvroStoreContractTest` with your store and
-  `RawdataClientContractTest` with your configuration ([writing a provider](../writing-a-provider.md)).
+  `AvroClientContractTest` with your configuration ([writing a provider](../writing-a-provider.md#the-contract-tests)).
 
 ## Reference
 
@@ -589,23 +589,25 @@ Public types (package `io.descoped.rawdata.provider.avro`):
 
 | Type | Key members |
 |---|---|
-| [`AvroRawdataClient`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroRawdataClient.java) | `AvroRawdataClient(AvroStore store, AvroUploadWindow window, RawdataLimits limits, long pollIntervalMillis)`; `void flush(String topic)`; the `RawdataClient` methods: `producer`, `consumer`, `cursorOf`, `lastMessage`, `metadata`, `isClosed`, `close` |
+| [`AvroRawdataClient`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroRawdataClient.java) | `AvroRawdataClient(AvroStore store, AvroUploadWindow window, RawdataLimits limits, long pollIntervalMillis)`, the interval 1 ms or more; `void flush(String topic)`; the `RawdataClient` methods: `producer`, `consumer`, `cursorOf`, `lastMessage`, `metadata`, `isClosed`, `close` |
 | [`AvroUploadWindow`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroUploadWindow.java) | record `AvroUploadWindow(Path localTempFolder, long maxSeconds, long maxBytes, int syncInterval, int maxPendingUploads, long closeTimeoutSeconds, int maxUploadConcurrency, int breakerFailures, long breakerOpenSeconds)`; `static AvroUploadWindow of(Map<String, String> configuration)`; key constants `LOCAL_TEMP_FOLDER`, `MAX_SECONDS`, `MAX_BYTES`, `SYNC_INTERVAL`, `MAX_PENDING_UPLOADS`, `CLOSE_TIMEOUT_SECONDS`, `MAX_UPLOAD_CONCURRENCY`, `BREAKER_FAILURES`, `BREAKER_OPEN_SECONDS`; `MAX_BYTES_LIMIT` (1 GiB) |
 | [`AvroStore`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroStore.java) | `boolean create(String topic, long segment, byte[] content)`; `Optional<Segment> open(String topic, long segment)`; `boolean exists(String topic, long segment)`; `Set<String> metadataNames(String topic)`; `Optional<byte[]> readMetadata(String topic, String name)`; `void writeMetadata(String topic, String name, byte[] value)`; `void deleteMetadata(String topic, String name)`; `default void onThrottled(Runnable listener)`; `void close()` |
 | `AvroStore.Segment` | `long size()`; `byte[] read(long offset, int length)` |
-| [`AvroConfiguration`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroConfiguration.java) | `static String required(Map<String, String>, String key)`; `static String optional(Map<String, String>, String key, String defaultValue)`; `static long positive(Map<String, String>, String key, long defaultValue)`; `static long nonNegative(Map<String, String>, String key, long defaultValue)`; `static <E extends Enum<E>> E enumValue(Map<String, String>, String key, Class<E> type, E defaultValue)`; `static long pollIntervalMillis(Map<String, String>, String key, long defaultSeconds)`; `static String prefix(Map<String, String>, String key)`; `MIN_POLL_MILLIS` (10), `MAX_PREFIX_BYTES` (659) |
+| [`AvroConfiguration`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroConfiguration.java) | `static long retryMaxSeconds(Map<String, String>)`, key `RETRY_MAX_SECONDS` (`retry.max-seconds`), `DEFAULT_RETRY_MAX_SECONDS` (60); `static String required(Map<String, String>, String key)`; `static String optional(Map<String, String>, String key, String defaultValue)`; `static long positive(Map<String, String>, String key, long defaultValue)`; `static long nonNegative(Map<String, String>, String key, long defaultValue)`; `static <E extends Enum<E>> E enumValue(Map<String, String>, String key, Class<E> type, E defaultValue)`; `static long pollIntervalMillis(Map<String, String>, String key, long defaultSeconds)`; `static String prefix(Map<String, String>, String key)`; `MIN_POLL_MILLIS` (10), `MAX_PREFIX_BYTES` (659) |
 | [`AvroChecksums`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroChecksums.java) | `static String crc32c(byte[] content)`: base64 of the 4 bytes, big-endian, as GCS and S3 expect |
-| [`AvroSingleFetch<T>`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroSingleFetch.java) | `AvroSingleFetch(String what, Source<T> source, Clock clock, Duration refreshMargin, Duration heldMargin, Function<Exception, IOException> failure, UnaryOperator<IOException> copy)`; `T get()`: the held value while fresh, otherwise one fetch for all callers; `void invalidate(T rejected)`; `static Duration lifetime(Duration expiresIn, Duration refreshMargin)`; `FAILURE_KEPT` (1 s), how long a failed fetch is every caller's answer. gcs's access tokens and s3's temporary credentials use it |
+| [`AvroSingleFetch<T>`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroSingleFetch.java) | `AvroSingleFetch(String what, Source<T> source, Clock clock, Duration refreshMargin, Duration heldMargin, Function<Exception, IOException> failure, UnaryOperator<IOException> copy)`; `T get()`: the held value while fresh, otherwise one fetch for all callers; `void invalidate(T rejected)`; `interface Source<T>` with `Fetched<T> fetch()`; `record Fetched<T>(T value, Instant expiresAt)`, `expiresAt` null for never; `static Duration lifetime(Duration expiresIn, Duration refreshMargin)`; `FAILURE_KEPT` (1 s), how long a failed fetch is every caller's answer. gcs's access tokens and s3's temporary credentials use it |
 | [`AvroTopicFolders`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroTopicFolders.java) | `static String folderName(String topic)` |
 
 `AvroConfiguration.prefix` reads an optional object-name prefix for stores whose names are at most 1024 bytes: empty,
 or ending with `/` (added if missing), never starting with `/`, and at most `MAX_PREFIX_BYTES` so that the longest
 topic and a 127-byte metadata key still fit. `enumValue` is case-insensitive and reads `-` as `_`.
 
-Internal classes, for contributors:
+Internal (package-private) classes:
 
 | Class | Role |
 |---|---|
+| [`AvroCircuitBreaker`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroCircuitBreaker.java) | the client's circuit breaker over its uploads: closed, open, half open |
+| [`AvroTakenIds`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroTakenIds.java) | the unique-id lookup in the uploaded segments: kept headers, the ids and SHA-256 digests of the last 4 segments read |
 | [`AvroTopicWriter`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroTopicWriter.java) | the upload window of one topic: append, seal, upload queue, failures |
 | [`AvroRecovery`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroRecovery.java) | crash recovery of a topic's buffer folder when its writer starts: uploads, removes or sets aside the leftover windows, and returns the topic's end for the writer to start after |
 | [`AvroUploadLimiter`](../../rawdata-client-provider-avro/src/main/java/io/descoped/rawdata/provider/avro/AvroUploadLimiter.java) | the AIMD limit on a client's concurrent uploads |
@@ -625,7 +627,8 @@ Internal classes, for contributors:
   [`gcs`](rawdata-client-provider-gcs.md), [`s3`](rawdata-client-provider-s3.md).
 - [`rawdata-client-api`](rawdata-client-api.md): `RawdataClient`, `RawdataIds`, and the base classes
   `OrderedRawdataProducer` and `PollingRawdataConsumer`.
-- [`rawdata-client-tck`](rawdata-client-tck.md): `RawdataClientContractTest` and `AvroStoreContractTest`.
+- [`rawdata-client-tck`](rawdata-client-tck.md): `RawdataClientContractTest`, `AvroClientContractTest` and
+  `AvroStoreContractTest`.
 - [`rawdata-client-provider-postgres`](rawdata-client-provider-postgres.md): the provider that writes in `publish`,
   without a window.
 - [Architecture](../architecture.md) and [writing a provider](../writing-a-provider.md).

@@ -17,7 +17,7 @@ The module holds three contracts:
 | Class | Package | Checks | Extended by |
 |---|---|---|---|
 | `RawdataClientContractTest` | `io.descoped.rawdata.tck` | everything an application can see through `RawdataClient` | every provider |
-| `AvroClientContractTest` | `io.descoped.rawdata.tck.avro` | the client contract, plus the Avro engine's upload window | `filesystem`, `gcs`, `s3` |
+| `AvroClientContractTest` | `io.descoped.rawdata.tck.avro` | the client contract, plus the Avro engine's upload window | `filesystem`, `gcs`, `s3`, and `bridge` running `filesystem` |
 | `AvroStoreContractTest` | `io.descoped.rawdata.tck.avro` | an `AvroStore`, the storage layer under the Avro engine | the stores of `filesystem`, `gcs`, `s3` |
 
 This page explains what the TCK checks and how it runs. The step-by-step guide to building a provider, including
@@ -39,16 +39,18 @@ the provider service and `AvroStore`, is [Writing a provider](../writing-a-provi
     <artifactId>rawdata-client-tck</artifactId>
     <scope>test</scope>
 </dependency>
-<!-- The TCK brings the JUnit API; the engine that runs the tests is yours to add. -->
+<!-- The TCK brings the JUnit 6 API; add the engine at the same JUnit version (junit.version is yours to set).
+     The BOM manages only the rawdata modules. -->
 <dependency>
     <groupId>org.junit.jupiter</groupId>
     <artifactId>junit-jupiter</artifactId>
+    <version>${junit.version}</version>
     <scope>test</scope>
 </dependency>
 ```
 
-Inside this repository the providers declare the TCK with `${project.version}` and the JUnit version from the
-`junit.version` property of the root POM.
+Inside this repository the providers declare the TCK with `${project.version}` and JUnit with the `junit.version`
+property of the root POM (JUnit 6).
 
 The module `requires transitive` `io.descoped.rawdata.api`, `io.descoped.rawdata.provider.avro`,
 `org.junit.jupiter.api` and `org.junit.jupiter.params`, and exports `io.descoped.rawdata.tck` and
@@ -74,7 +76,9 @@ class MemoryContractTest extends RawdataClientContractTest {
         return Map.of(RawdataClient.PROVIDER_KEY, "memory");
     }
 
-    // A memory client keeps its own topics, so there is no second client on the same store.
+    /**
+     * A memory client keeps its own topics, so there is no second client on the same store.
+     */
     @Override
     protected boolean clientsShareTheStore() {
         return false;
@@ -180,10 +184,12 @@ happens when a second process writes anyway, the TCK creates a second client fro
 
 `clientsShareTheStore()` says whether two clients made from `configuration()` see the same data. It is true for
 every provider that keeps data outside the client. It is false only for `memory`, whose topics live in the client
-and are gone when it closes. Where it is false, the seven tests that need a second client on the same store are
+and are gone when it closes (also through the bridge, where each client is a bridge process with a memory client of
+its own). Where it is false, the seven tests that need a second client on the same store are
 skipped with a JUnit assumption: the crash test, a second writer, a second writer that gives a lower id, a writer
 that restarts, a consumer in another client, `anInterruptedThreadReadsAndWritesAndKeepsTheFlag` and
-`closingTheClientDuringAPublishReportsItClosedAndWritesNothing`; the test of publishing a message again leaves out its step after a restart.
+`closingTheClientDuringAPublishReportsItClosedAndWritesNothing`; the test of publishing a message again leaves out its
+step after a restart.
 
 ### One set of limits
 
@@ -203,23 +209,26 @@ not pass.
 A store that does not exist (a missing database, bucket or folder) must fail with `RawdataException`, either when the
 client is created or on first use. It must never read as an empty topic: an application that reads a misspelt bucket
 as empty would copy or process nothing and report success. `missingStoreConfiguration()` gives the TCK such a store,
-and every call fails on it: `lastMessage`, `receive` (also after a `seek`, which only moves the consumer), and
-`cursorOf`, which throws `RawdataException` and never `RawdataNoSuchPositionException`. The hook is abstract, so a
-provider cannot pass by leaving it out; one that has nothing that can be missing (`memory`) returns null, and the test
-is skipped.
+and every call fails on it: `lastMessage`, the metadata client's `keys`, `get`, `put` and `remove`, `publish`,
+`receive` (also after a `seek`, which only moves the consumer), and `cursorOf`, which throws `RawdataException` and
+never `RawdataNoSuchPositionException`. The hook is abstract, so a provider cannot pass by leaving it out; one that
+has nothing that can be missing (`memory`) returns null, and the test is skipped.
+
+Finding a store that cannot exist takes some care. The filesystem provider creates a missing folder, so its test
+points the storage folder inside a regular file. The postgres test names a database that does not exist, and gcs and
+s3 name a bucket that does not exist.
 
 ### A publish under way
 
 Closing a producer, or the client, while a publish waits must behave the same in every provider: the publish throws
 `RawdataClosedException` and writes nothing. `holdPublishes(client, topic)` gives the TCK a hold on the topic's
-publishes, so it can close while one waits behind it. postgres holds the topic's advisory lock from a connection of
+publishes, so it can close while one waits behind it. Two tests use it:
+`aPublishThatWaitedForItsTurnWritesNothingOnceItsProducerClosed`, where a second producer's publish waits for its
+turn behind a held one and its producer is closed, and `closingTheClientDuringAPublishReportsItClosedAndWritesNothing`,
+where the client is closed while a held publish waits. postgres holds the topic's advisory lock from a connection of
 its own. The hook is abstract too; a provider whose publish waits on nothing outside the client returns null (`memory`,
 and the Avro engine, whose publish writes to the local window and whose own tests hold the store), and the two tests
 are skipped.
-
-Finding a store that cannot exist takes some care. The filesystem provider creates a missing folder, so its test
-points the storage folder inside a regular file. The postgres test names a database that does not exist, and gcs and
-s3 name a bucket that does not exist.
 
 ### Visibility: `awaitPublished`
 
@@ -230,7 +239,10 @@ uploaded (see [the upload window](rawdata-client-provider-avro.md#upload-window)
 `awaitPublished(client, topic)` is the TCK's barrier: it waits until what `client` has published to `topic` is
 visible and durable. The default does nothing. `AvroClientContractTest` implements it with
 `AvroRawdataClient.flush(topic)`, which closes the topic's open window and waits for its upload. A failure of a
-buffered publish, such as `RawdataWriterConflictException`, is thrown from `awaitPublished`.
+buffered publish, such as `RawdataWriterConflictException`, is thrown from `awaitPublished`. A client that runs the
+engine in another process is not an `AvroRawdataClient`, so its test overrides `awaitPublished` with its own flush:
+`BridgeFilesystemContractTest` calls `BridgeRawdataClient.flush(topic)` (see [the `bridge`
+provider](rawdata-bridge.md#the-bridge-provider)).
 
 Most tests do not need the barrier, because they close the producer before they read: closing a producer makes what
 it published visible and durable, in every provider. `awaitPublished` is used where the producer stays open, and in
@@ -245,19 +257,22 @@ of its store, and a store that breaks one corrupts a topic in ways the client te
   eight writers in two stores racing for one segment, ten rounds, get exactly one true, and the segment holds the
   winner's bytes (`writersRacingForASegmentCreateItOnce`). This is how the engine finds another writer; a store that
   checks and then writes fails it, which the TCK's own tests check. A fake backend that checks and then writes fails it
-  too; a store test on one returns false from `backendCreatesAtomically()`, which skips only this test. S3Mock does
-  (5.2.3); `fsouza/fake-gcs-server` and the file system do not.
+  too; a store test on one returns false from `backendCreatesAtomically()`, which skips only this test. S3Mock (5.2.3)
+  and SeaweedFS (4.55) do; `fsouza/fake-gcs-server` and the file system do not.
 - **A retry is a success.** Creating a segment again with the same bytes, as a retry after a lost response does,
   returns true. Other bytes return false, and the segment keeps the first bytes.
+- **Bytes come back as written**, a segment of just over 3 MiB included.
 - **Ranged reads.** An opened segment reports its size and reads any range; a range past the end is cut short, and a
   read at the end returns no bytes.
+- **An unknown topic is empty**: no segments, no metadata.
 - **Metadata.** A write replaces the value, entries are listed, and removing an entry twice is fine.
 - **Topics apart.** Topics whose names differ only by case are two topics, also on a case-insensitive file system.
 - **A missing location fails.** Every method throws `IOException`; none reports an empty topic.
 
 The store contract has one required hook of its own besides `createStore()`: `createMissingStore()`, a store whose
 location does not exist. It is abstract; a store that has no location that can be missing returns null, which skips
-the test.
+the test. A store test class may use the protected `readWhole(store, topic, segment)` to read a small segment in one
+range.
 
 ### The TCK tests itself
 
@@ -266,8 +281,9 @@ The module's own tests run the contracts against the smallest implementations th
 runs the client contract against `memory`, and
 [`MemoryStoreContractTest`](../../rawdata-client-tck/src/test/java/io/descoped/rawdata/tck/test/MemoryStoreContractTest.java)
 runs the store contract against an `AvroStore` on two maps. When you change a contract test, these show that the
-test passes for a correct implementation before any real provider runs it. `MemoryStoreContractTest` is also the
-shortest example of a complete `AvroStore`.
+test passes for a correct implementation before any real provider runs it. `MemoryStoreContractTest` also checks that
+the race test fails a store that checks and then writes (`theRaceTestFailsAStoreThatChecksAndThenWrites`), and it is
+the shortest example of a complete `AvroStore`.
 
 ## How it works
 
@@ -302,15 +318,18 @@ The test methods, one of them parameterised over the invalid topic names, in gro
 |---|---|
 | Reading and writing | an unknown topic is empty; `lastMessage` follows the publishes; every field (id, ordering group, sequence number, position, content in order) survives; a message without content and empty and 1 MiB payloads survive; content is copied in and out; every character survives, a surrogate pair included, and an unpaired surrogate is refused; `receive` waits for a later message and returns null on timeout |
 | Order | one producer's messages are read in publish order; producers that follow each other keep the order within one millisecond; a generated id follows a given one and the greatest id; given ids in any order are kept, and a reader of the whole topic gets every message once; an id is unique: the same message again is a no-op (still being written, published, after a restart, within one call), and a different one under a taken id, its keys reordered included, is refused with `RawdataDuplicateIdException`, writing nothing; a message read back and published again is a no-op, and a different message under a generated id is refused; producers that publish one new id at once write it once (the same message: all succeed; different ones: one succeeds, the others are refused); a `publishAsync` with a taken id fails its future; a copy run again writes nothing twice; four parallel producers lose nothing, ids strictly increase by `RawdataIds.ORDER`, and each producer's order is kept |
-| Asynchronous calls | `publishAsync` and `receiveAsync` |
-| Consumers | two consumers read independently; `receiveUpTo` returns at most the number asked for and continues where it stopped |
-| Starting points | after or at a position, after or at an id; a position is found with a tolerance of zero; an unknown position throws `RawdataNoSuchPositionException`; `seek` moves to the first message at or after a time, among many publishes too; a start at a repeated position finds the first message with it; `cursorOf` refuses an id that is not a UUIDv7, and `consumer(topic, cursor)` a cursor of another provider |
-| Metadata | entries are written, listed, read, replaced and removed, and every metadata client of the topic sees them; values are copied in and out; a key is any string without NUL or an unpaired surrogate (case, `""`, `..`, `/` mean nothing special); a key at the provider's limit works and one byte over is refused by `put`, `get` and `remove`; `keys()` is a sorted, unmodifiable snapshot |
+| Asynchronous calls | `publishAsync` and `receiveAsync`; a `receiveAsync` that is cancelled or times out takes no message; a `seek` while a `receiveAsync` waits at the end of the topic moves it too |
+| Consumers | two consumers read independently; `receiveUpTo` returns at most the number asked for and continues where it stopped, and takes a timeout as long as a `Duration` can be |
+| Starting points | after or at a position, after or at an id; a position is found with a tolerance of zero, and with a tolerance as long as a `Duration` can be, while a negative tolerance is refused; an unknown position, or any position in an empty topic, throws `RawdataNoSuchPositionException`; `seek` moves to the first message at or after a time, among many publishes too; a start at a repeated position finds the first message with it; `cursorOf` refuses an id that is not a UUIDv7, and `consumer(topic, cursor)` a cursor of another provider |
+| Metadata | entries are written, listed, read, replaced and removed, and every metadata client of the topic sees them; the metadata of a topic never written is empty; values are copied in and out; a key is any string without NUL or an unpaired surrogate (case, `""`, `..`, `/` mean nothing special); `keys()` is a sorted, unmodifiable snapshot |
+| Limits | see [One set of limits](#one-set-of-limits) |
 | A crash of the writing process | five publishes, one call each, by a client from `crashingConfiguration` never closed; a client restarted from `afterCrash` creates its producer, and `lastMessage` is the last returned publish; its next publish follows, and readers get every returned publish once, in order (skipped where clients do not share a store) |
-| One writer, several clients | a second writer makes the first fail with `RawdataWriterConflictException`, naming the topic, and the first keeps failing while the topic stays whole; a new writer continues after the last message; a consumer of another client sees what is published; a refused batch writes nothing |
+| One writer, several clients | a second writer makes the first fail with `RawdataWriterConflictException`, naming the topic, and the first keeps failing while the topic stays whole; a second writer is found also when it publishes only a given id below the topic's greatest; a new writer continues after the last message; a consumer of another client sees what is published; a refused batch writes nothing; many small publishes are all read, in order |
+| An interrupted thread | a thread whose interrupt flag is set starts a writer, publishes, reads and closes like any other, and the flag is kept; a `receive` on an interrupted thread with nothing to read throws `InterruptedException` |
 | A missing store | fails with `RawdataException` at creation or on use, never reads as empty |
+| A publish under way | closing its producer, or the client, while a publish waits makes it throw `RawdataClosedException`, writing nothing |
 | Topic names | names that differ only by case are two topics; invalid names are refused by every method that takes a topic; names at the edges of the rule (1 character, 100 characters, `.`, `_`, `-`) work; a name may start with a digit, not with `_` |
-| Closing | a closed client refuses everything and can be closed again; closing the client closes its producers, consumers and metadata clients; a closed producer or consumer refuses its calls; closing wakes a waiting `receive`, which throws `RawdataClosedException`; pending `receiveAsync` futures fail; a closed producer of an open client refuses `publishAsync` too; a `receive` on an interrupted thread with nothing to read throws `InterruptedException` |
+| Closing | a closed client refuses everything and can be closed again; closing the client closes its producers, consumers and metadata clients; a closed producer or consumer refuses its calls; closing wakes a waiting `receive`, which throws `RawdataClosedException`; pending `receiveAsync` futures fail; a closed producer of an open client refuses `publishAsync` too |
 | Copying and ids | `RawdataCopy.copy` keeps ids and order; assigned ids are valid UUIDv7 whose time is the time of the publish |
 
 The exact rules behind each row are in [the contract](../contract.md).
@@ -382,7 +401,7 @@ On `RawdataClientContractTest` (and so on `AvroClientContractTest`):
 | `PublishHold holdPublishes(RawdataClient client, String topic)` | none, abstract (`AvroClientContractTest` returns null); null skips the two tests | holds the topic's publishes until the hold is closed; `awaitWaiting()` returns once a publish waits behind it |
 | `Map<String, String> crashingConfiguration()` | `configuration()` | the configuration of the process that crashes in the crash test; it must keep what it publishes until the crash. `AvroClientContractTest` sets `avro-file.max.seconds=3600`, so its timer never uploads during the test and recovery from disk is what is checked |
 | `Map<String, String> afterCrash(Map<String, String> crashed)` | `configuration()` | the configuration of the process restarted after a crash of the one configured with `crashed`, its client left unclosed; `AvroClientContractTest` gives a new `configuration()` with a copy of the topic's buffer folder (not its `.lock`), as a process restarted on the same disk finds it |
-| `void awaitPublished(RawdataClient client, String topic)` | does nothing | waits until what `client` published to `topic` is visible and durable; `AvroClientContractTest` calls `AvroRawdataClient.flush(topic)` and a provider on the engine does not override it |
+| `void awaitPublished(RawdataClient client, String topic)` | does nothing | waits until what `client` published to `topic` is visible and durable; `AvroClientContractTest` calls `AvroRawdataClient.flush(topic)`, and a provider on the engine does not override it; `BridgeFilesystemContractTest` overrides it with `BridgeRawdataClient.flush(topic)` |
 
 On `AvroStoreContractTest`:
 
@@ -390,7 +409,7 @@ On `AvroStoreContractTest`:
 |---|---|---|
 | `AvroStore createStore()` | none, abstract | a new store on the provider's test location; stores created in one test share it (the race test uses two) |
 | `AvroStore createMissingStore()` | none, abstract; null skips the test | a store whose location does not exist, such as a missing bucket or a folder that is gone |
-| `boolean backendCreatesAtomically()` | `true` | false only when the test backend is a fake that checks a create's precondition and then writes (S3Mock); the race test is then skipped |
+| `boolean backendCreatesAtomically()` | `true` | false only when the test backend is a fake that checks a create's precondition and then writes (S3Mock, SeaweedFS); the race test is then skipped |
 
 ### Keys a provider on the Avro engine should set in `configuration()`
 
@@ -417,7 +436,7 @@ configuration](rawdata-client-provider-avro.md#configuration) and in
 | `aStoreThatDoesNotExistFails` is skipped | `missingStoreConfiguration()` returns null | give a store that cannot exist; if the provider creates missing folders, point it at a folder inside a regular file |
 | `aStoreThatDoesNotExistFails` fails on an assertion | a missing store reads as empty | throw `RawdataException` (or `IOException` from an `AvroStore`) when the database, bucket or folder is missing |
 | `aMetadataKeyOverTheLimitIsRefused` or `aLongPositionAndContentKeyAreStoredAndFound` fails | the store cannot hold a long key or position | store it so that it can: the limits are the same for every provider |
-| A limit test fails one byte over, or `invalidLimitsAreRefusedWhenTheClientIsCreated` fails | the provider does not read `RawdataLimits.of(configuration)`, or does not check with `requireValidKey` and `requirePublishable` | read the limits in `initialize`, and call the checks before the store is used |
+| A limit test fails one byte over, or `invalidLimitsAreRefusedWhenTheClientIsCreated` fails | the provider does not read `RawdataLimits.of(configuration)`, or does not check with `RawdataMetadataClient.requireValidKey` and `RawdataLimits.requirePublishable` | read the limits in `initialize`, and call the checks before the store is used |
 | Many Avro tests fail with a `RawdataException` saying the folder is in use | `configuration()` returns the same `local-temp-folder` on every call | return a new folder per call |
 | A test waits about 30 seconds and fails on null | `avro-file.max.seconds` is the default 60, so only the timer would upload the window | set it to `1` in `configuration()` |
 | A test times out after 60 seconds | a `receive` that is never woken, or a close that waits forever | closing a consumer or the client must wake a waiting `receive` |
@@ -456,14 +475,17 @@ coverage of these tests, because the `memory` provider lives in `rawdata-client-
 | `filesystem` | `FilesystemContractTest` (`AvroClientContractTest`) | `FilesystemStoreContractTest` | a JUnit `@TempDir` |
 | `gcs` | `GcsContractTest` (`AvroClientContractTest`) | `GcsStoreContractTest` | `fsouza/fake-gcs-server` in Testcontainers |
 | `s3` | `S3ContractTest` (`AvroClientContractTest`) | `S3StoreContractTest` | `adobe/s3mock` in Testcontainers |
+| `s3`, HTTP/2 | | `S3Http2StoreContractTest` | SeaweedFS (`chrislusf/seaweedfs`) over TLS in Testcontainers, on the `http-2` transport; skipped on Java 17 before 17.0.17 |
 | `gcs`, live | `GcsLiveContractTest` (`AvroClientContractTest`) | | a real bucket, only with `-Drawdata.gcs.live=true` |
 | `s3`, live | `S3LiveContractTest` (`AvroClientContractTest`) | | real S3, only with `-Drawdata.s3.live=true` |
+| `bridge` on `memory` | `BridgeMemoryContractTest` (`RawdataClientContractTest`) | | a bridge process per client, running `memory` |
+| `bridge` on `filesystem` | `BridgeFilesystemContractTest` (`AvroClientContractTest`) | | a bridge process per client, running `filesystem` on a JUnit `@TempDir` |
 
-The provider tests run on the class path, patched into the provider (`useModulePath=false` in Surefire), because
-Testcontainers' jars split packages. A store contract test sits in the provider's own package so it can create the
-package-private store; the client contract test sits in a `.test` package and reaches the provider only through
-`RawdataClient.create`, as an application does. A store test class may add tests of what only that store has, for
-example `FilesystemStoreContractTest.anOpenedSegmentIsPinnedToItsFile`.
+The provider and bridge tests run on the class path (`useModulePath=false` in Surefire); the module path is covered
+by the JPMS smoke test. A store contract test sits in the provider's own package so it can
+create the package-private store. The client contract tests of postgres, filesystem, gcs and s3 sit in a `.test`
+package and reach the provider only through `RawdataClient.create`, as an application does. A store test class may
+add tests of what only that store has, for example `FilesystemStoreContractTest.anOpenedSegmentIsPinnedToItsFile`.
 
 ### Changing the contract
 
@@ -487,7 +509,7 @@ other providers. See [`memory` and `discard`](rawdata-client-api.md#the-memory-a
 |---|---|
 | [`RawdataClientContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/RawdataClientContractTest.java) | `protected RawdataClient client`; `protected String topic`; `protected abstract Map<String, String> configuration()`; `protected boolean clientsShareTheStore()`; `protected abstract Map<String, String> missingStoreConfiguration()`; `protected abstract PublishHold holdPublishes(RawdataClient client, String topic) throws Exception`; `protected interface PublishHold extends AutoCloseable` (`void awaitWaiting() throws Exception`, `void close()`); `protected Map<String, String> crashingConfiguration()`; `protected Map<String, String> afterCrash(Map<String, String> crashed)`; `protected void awaitPublished(RawdataClient client, String topic)`; `@BeforeEach protected void createClient()`; `@AfterEach protected void closeClient()` |
 | [`AvroClientContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/avro/AvroClientContractTest.java) | `extends RawdataClientContractTest`; `protected void awaitPublished(RawdataClient client, String topic)`, which calls `((AvroRawdataClient) client).flush(topic)`; `protected PublishHold holdPublishes(RawdataClient client, String topic)`, which returns null |
-| [`AvroStoreContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/avro/AvroStoreContractTest.java) | `protected AvroStore store`; `protected String topic`; `protected abstract AvroStore createStore() throws Exception`; `protected abstract AvroStore createMissingStore() throws Exception`; `protected boolean backendCreatesAtomically()`; `@BeforeEach protected void createTheStore() throws Exception`; `@AfterEach protected void closeTheStore() throws Exception` |
+| [`AvroStoreContractTest`](../../rawdata-client-tck/src/main/java/io/descoped/rawdata/tck/avro/AvroStoreContractTest.java) | `protected AvroStore store`; `protected String topic`; `protected abstract AvroStore createStore() throws Exception`; `protected abstract AvroStore createMissingStore() throws Exception`; `protected boolean backendCreatesAtomically()`; `@BeforeEach protected void createTheStore() throws Exception`; `@AfterEach protected void closeTheStore() throws Exception`; `protected static Optional<byte[]> readWhole(AvroStore store, String topic, long segment) throws IOException` |
 | [`module-info.java`](../../rawdata-client-tck/src/main/java/module-info.java) | `open module io.descoped.rawdata.tck`; exports `io.descoped.rawdata.tck` and `io.descoped.rawdata.tck.avro` |
 
 Types from other modules that the TCK relies on:
@@ -496,6 +518,7 @@ Types from other modules that the TCK relies on:
 |---|---|---|
 | `RawdataClient.PROVIDER_KEY` (`rawdata.client.provider`) | API | choosing the provider in `configuration()` |
 | `RawdataMetadataClient.MAX_KEY_BYTES` (127), `spi.RawdataLimits` | API | the limits, the same in every provider |
+| `RawdataCopy` | API | the copy tests |
 | `RawdataWriterConflictException.topic()` | API | the topic of a writer conflict |
 | `AvroRawdataClient.flush(String topic)` | Avro engine | `awaitPublished` for providers on the engine |
 | `AvroUploadWindow` key constants | Avro engine | the upload window tests |
@@ -515,4 +538,5 @@ Types from other modules that the TCK relies on:
   [`rawdata-client-provider-postgres`](rawdata-client-provider-postgres.md),
   [`rawdata-client-provider-filesystem`](rawdata-client-provider-filesystem.md),
   [`rawdata-client-provider-gcs`](rawdata-client-provider-gcs.md),
-  [`rawdata-client-provider-s3`](rawdata-client-provider-s3.md), [`rawdata-copy-util`](rawdata-copy-util.md).
+  [`rawdata-client-provider-s3`](rawdata-client-provider-s3.md), [`rawdata-copy-util`](rawdata-copy-util.md),
+  [`rawdata-bridge`](rawdata-bridge.md).

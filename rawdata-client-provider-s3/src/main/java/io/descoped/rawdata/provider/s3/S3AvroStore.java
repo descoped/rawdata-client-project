@@ -147,7 +147,8 @@ final class S3AvroStore implements AvroStore {
                 throw failed(GETTING + range + " of " + key, e);
             }
             if (stored.length != length) { // a short answer is a failed read, never different bytes (a writer conflict)
-                throw new IOException(GETTING + range + " of " + key + " returned " + stored.length + " of " + length + " bytes");
+                throw new IOException(GETTING + range + " of " + key + " returned " + stored.length + " of " + length
+                        + " bytes");
             }
             if (!Arrays.equals(content, offset, offset + length, stored, 0, length)) {
                 return false;

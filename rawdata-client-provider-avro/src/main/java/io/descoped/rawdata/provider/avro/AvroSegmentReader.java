@@ -88,7 +88,7 @@ final class AvroSegmentReader {
                 return null;
             }
             reused = stream.next(reused);
-        } catch (AvroRuntimeException e) {
+        } catch (AvroRuntimeException | IndexOutOfBoundsException e) { // as AvroSegments.decodeBlock
             if (e.getCause() instanceof IOException failure) {
                 throw failure;
             }

@@ -1,6 +1,7 @@
 package io.descoped.rawdata.provider.avro;
 
 import io.descoped.rawdata.api.RawdataConsumer;
+import io.descoped.rawdata.api.RawdataException;
 import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataProducer;
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,10 +57,10 @@ class AvroRangedReadTest {
         final AtomicLong bytesRead = new AtomicLong();
         volatile boolean failNextRead;
         /**
-         * The first read at or past this offset fails once; with {@link #failAgain}, so does the read after it.
+         * Failures to come, in order: the first read at or past the first offset fails, then the first read at or past
+         * the next one.
          */
-        volatile long failAtOrPast = Long.MAX_VALUE;
-        volatile boolean failAgain;
+        final java.util.Deque<Long> failAt = new java.util.concurrent.ConcurrentLinkedDeque<>();
 
         @Override
         public boolean create(String topic, long segment, byte[] content) {
@@ -84,9 +86,9 @@ class AvroRangedReadTest {
                         failNextRead = false;
                         throw new IOException("the store failed once");
                     }
-                    if (offset >= failAtOrPast) {
-                        failAtOrPast = Long.MAX_VALUE;
-                        failNextRead = failAgain;
+                    Long next = failAt.peekFirst();
+                    if (next != null && offset >= next) {
+                        failAt.pollFirst();
                         throw new IOException("the store failed at " + offset);
                     }
                     byte[] range = Arrays.copyOfRange(content, (int) offset, (int) Math.min(content.length, offset + length));
@@ -372,15 +374,15 @@ class AvroRangedReadTest {
     }
 
     /**
-     * Writes one segment larger than a stream range, so that reading it takes several ranges.
+     * Writes one segment of messages of 100 KiB, larger than a stream range, so that reading it takes several ranges.
      *
      * @return the ids, in order
      */
-    private List<UUID> writeOneLargeSegment(CountingStore store) {
+    private List<UUID> writeOneLargeSegment(CountingStore store, int messages) {
         List<UUID> ids = new ArrayList<>();
         try (AvroRawdataClient client = new AvroRawdataClient(store, new AvroUploadWindow(folder, 3600, AvroUploadWindow.MAX_BYTES_LIMIT, 16 * 1024, 4, 30, 16, 3, 30), RawdataLimits.DEFAULT, 10)) {
             RawdataProducer producer = client.producer(TOPIC);
-            for (int i = 0; i < 60; i++) { // 60 messages of 100 KiB: about 6 MiB
+            for (int i = 0; i < messages; i++) {
                 producer.publish(RawdataMessage.builder().position("m" + i).put("payload", new byte[100 * 1024]).build());
             }
             client.flush(TOPIC);
@@ -398,16 +400,24 @@ class AvroRangedReadTest {
 
     /**
      * A consumer whose read fails in the middle of a segment, and whose reopening of the segment then fails too,
-     * goes on after the last message it gave: no message twice.
+     * goes on after the last message it gave: no message twice. The reopening fails at its first read, or partway
+     * through the messages it passes again (then both what it passed and what it still had to pass count).
      */
-    @Test
-    void aConsumerThatFailsTwiceInASegmentDeliversNoMessageTwice() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"at its first read", "partway through"})
+    void aConsumerThatFailsTwiceInASegmentDeliversNoMessageTwice(String reopening) {
         CountingStore store = new CountingStore();
-        List<UUID> ids = writeOneLargeSegment(store);
+        long range = AvroSegmentReader.STREAM_RANGE;
+        List<UUID> ids;
+        if (reopening.equals("at its first read")) {
+            ids = writeOneLargeSegment(store, 60); // about 6 MiB: two ranges
+            store.failAt.addAll(List.of(range, 0L)); // the second range fails, then the reopening's first
+        } else {
+            ids = writeOneLargeSegment(store, 100); // about 10 MiB: three ranges
+            store.failAt.addAll(List.of(2 * range, range)); // the third fails, then the reopening's second
+        }
         List<UUID> read = new ArrayList<>();
         int failures = 0;
-        store.failAtOrPast = AvroSegmentReader.STREAM_RANGE; // a range past the first fails,
-        store.failAgain = true; // and so does the reopening's first read
         try (AvroRawdataClient reader = client(store); RawdataConsumer consumer = reader.consumer(TOPIC)) {
             for (int receives = 0; receives < 1000; receives++) {
                 RawdataMessage message;
@@ -434,8 +444,8 @@ class AvroRangedReadTest {
     @Test
     void aStoreFailureInTheMiddleOfASegmentIsARawdataException() {
         CountingStore store = new CountingStore();
-        writeOneLargeSegment(store);
-        store.failAtOrPast = AvroSegmentReader.STREAM_RANGE;
+        writeOneLargeSegment(store, 60);
+        store.failAt.add((long) AvroSegmentReader.STREAM_RANGE);
         try (AvroRawdataClient reader = client(store); RawdataConsumer consumer = reader.consumer(TOPIC)) {
             RuntimeException failure = null;
             for (int receives = 0; receives < 1000 && failure == null; receives++) {
@@ -448,8 +458,7 @@ class AvroRangedReadTest {
                 }
             }
             assertNotNull(failure, "the store failed");
-            assertTrue(failure instanceof io.descoped.rawdata.api.RawdataException,
-                    "a RawdataException, not " + failure);
+            assertInstanceOf(RawdataException.class, failure, "a RawdataException, not " + failure);
             Throwable cause = failure.getCause();
             while (cause != null && !(cause instanceof IOException)) {
                 cause = cause.getCause();
@@ -479,7 +488,7 @@ class AvroRangedReadTest {
         Arrays.fill(content, at, content.length - 16, (byte) 0x01); // the records, before the sync marker: lengths of -1
         try (AvroRawdataClient reader = client(store); RawdataConsumer consumer = reader.consumer(TOPIC)) {
             RuntimeException failure = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> receive(consumer));
-            assertTrue(failure instanceof io.descoped.rawdata.api.RawdataException, "a RawdataException, not " + failure);
+            assertInstanceOf(RawdataException.class, failure, "a RawdataException, not " + failure);
             assertTrue(failure.getCause() instanceof IOException && failure.getCause().getMessage().contains("cannot be decoded"),
                     "the decode failure under it: " + failure.getCause());
         }

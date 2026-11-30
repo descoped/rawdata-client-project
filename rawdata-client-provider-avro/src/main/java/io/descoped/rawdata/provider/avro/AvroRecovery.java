@@ -76,7 +76,7 @@ final class AvroRecovery {
             throw new RawdataWriterConflictException(topic);
         }
         if (stopped == Outcome.DAMAGED) {
-            throw new IOException("A window that a crash left cannot be read: it and the windows after it are kept as *"
+            throw new IOException("A window that a crash left cannot be read: it and the windows after it are set aside as *"
                     + AvroTopicWriter.INVALID_SUFFIX + " in " + folder);
         }
         return tail;
@@ -97,11 +97,9 @@ final class AvroRecovery {
     private Outcome recover(Path file) throws IOException {
         boolean sealed = file.getFileName().toString().endsWith(AvroTopicWriter.SEALED_SUFFIX);
         AvroSegments.Leftover leftover = AvroSegments.readLeftover(file);
-        // A sealed window was forced to disk whole before it was sealed, and an open one's header before its first
-        // publish: either cut short there is damage, not a crash, and may hold publishes that returned.
-        if (leftover == null ? sealed || longerThanAHeader(file) : sealed && !leftover.complete()) {
+        if (damaged(file, sealed, leftover)) {
             LOG.log(System.Logger.Level.ERROR, "The window " + file + AvroTopicWriter.OF_TOPIC + topic + " that a crash left cannot be "
-                    + "read; it is kept as " + file.getFileName() + AvroTopicWriter.INVALID_SUFFIX);
+                    + "read; it is set aside as " + file.getFileName() + AvroTopicWriter.INVALID_SUFFIX);
             AvroTopicWriter.invalidate(file);
             return Outcome.DAMAGED;
         }
@@ -134,6 +132,20 @@ final class AvroRecovery {
                 + "follow the topic's end (another process wrote the topic); it is kept as " + file.getFileName() + AvroTopicWriter.INVALID_SUFFIX);
         AvroTopicWriter.invalidate(file);
         return Outcome.CONFLICT;
+    }
+
+    /**
+     * Whether a leftover window is damaged rather than cut short by a crash. A sealed window was forced to disk whole
+     * before it was sealed, and an open one's header before its first publish: either cut short there is damage, and
+     * may hold publishes that returned.
+     *
+     * @param leftover what was read of it, or null if its header could not be read
+     */
+    private static boolean damaged(Path file, boolean sealed, AvroSegments.Leftover leftover) throws IOException {
+        if (leftover == null) {
+            return sealed || longerThanAHeader(file);
+        }
+        return sealed && !leftover.complete();
     }
 
     /**

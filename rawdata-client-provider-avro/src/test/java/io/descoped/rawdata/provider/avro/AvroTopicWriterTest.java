@@ -1017,16 +1017,18 @@ class AvroTopicWriterTest {
             damaged[at] ^= 0x5a;
             String name = damage.startsWith("open") ? "0000000000000000000.window.avro" : "0000000000000000000.sealed.avro";
             Files.write(topic.resolve(name), damaged);
+            String after = "0000000000000000001.sealed.avro"; // a whole window after it, which can no longer follow
+            Files.write(topic.resolve(after), AvroSegments.encode(List.of(RawdataMessage.builder()
+                    .id(RawdataIds.next(published.get(0).id())).position("b").build()), 1, published.get(0).id(), 64));
             GatedStore store = new GatedStore();
             try (AvroRawdataClient client = client(store, 1 << 20, 4)) {
-                try {
-                    client.producer("t");
-                } catch (RawdataException e) {
-                    // the damaged window may stop the writer; what matters is the file
-                }
+                RawdataException failure = assertThrows(RawdataException.class, () -> client.producer("t"),
+                        "the writer does not start over a damaged window");
+                assertTrue(String.valueOf(failure.getCause()).contains("cannot be read"), String.valueOf(failure.getCause()));
             }
-            assertTrue(files().contains(name + AvroTopicWriter.INVALID_SUFFIX),
-                    "a window damaged in its " + damage + " is kept as invalid: " + files());
+            assertEquals(List.of(name + AvroTopicWriter.INVALID_SUFFIX, after + AvroTopicWriter.INVALID_SUFFIX), files(),
+                    "a window damaged in its " + damage + " is set aside, and so is the window after it");
+            assertEquals(Set.of(), store.segments.keySet(), "nothing uploaded");
         }
     }
 

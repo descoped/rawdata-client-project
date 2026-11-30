@@ -193,26 +193,23 @@ step after a restart.
 
 ### One set of limits
 
-The limits are the same in every provider for a given configuration. The application configures how long a position
-and how large a publish call may be (`spi.RawdataLimits`: `rawdata.limits.max-position-bytes`,
-`rawdata.limits.max-publish-bytes`); a metadata key is at most 127 bytes in UTF-8. The provider reads the limits with
-`RawdataLimits.of(configuration)` and checks every call with `requirePublishable`. The TCK checks in every provider
-that a position and a call exactly at configured limits are published and one byte more is refused, writing nothing
-(`theConfiguredLimitsAreTheSameInEveryProvider`); that limits out of range are refused when the client is created
-(`invalidLimitsAreRefusedWhenTheClientIsCreated`); that a 64 KiB position and content key that do not compress are
-stored, read back and found by a seek (`aLongPositionAndContentKeyAreStoredAndFound`); and the metadata key limit
-(`aMetadataKeyOverTheLimitIsRefused`). A provider declares no limits of its own: a store that cannot hold these does
-not pass.
+The limits are the same in every provider for a given configuration (see [the contract](../contract.md)). The provider
+reads them with `RawdataLimits.of(configuration)` and checks every call with `requirePublishable`. The TCK checks in
+every provider that a position and a call exactly at configured limits are published and one byte more is refused,
+writing nothing (`theConfiguredLimitsAreTheSameInEveryProvider`); that limits out of range are refused when the client
+is created (`invalidLimitsAreRefusedWhenTheClientIsCreated`); that a 64 KiB position and content key that do not
+compress are stored, read back and found by a seek (`aLongPositionAndContentKeyAreStoredAndFound`); and the metadata key
+limit (`aMetadataKeyOverTheLimitIsRefused`). A provider declares no limits of its own: a store that cannot hold these
+does not pass.
 
 ### A store that does not exist
 
-A store that does not exist (a missing database, bucket or folder) must fail with `RawdataException`, either when the
-client is created or on first use. It must never read as an empty topic: an application that reads a misspelt bucket
-as empty would copy or process nothing and report success. `missingStoreConfiguration()` gives the TCK such a store,
-and every call fails on it: `lastMessage`, the metadata client's `keys`, `get`, `put` and `remove`, `publish`,
-`receive` (also after a `seek`, which only moves the consumer), and `cursorOf`, which throws `RawdataException` and
-never `RawdataNoSuchPositionException`. The hook is abstract, so a provider cannot pass by leaving it out; one that
-has nothing that can be missing (`memory`) returns null, and the test is skipped.
+A store that does not exist fails as [the contract](../contract.md#a-store-that-does-not-exist) says, never reading as
+an empty topic. `missingStoreConfiguration()` gives the TCK such a store, and every call fails on it: `lastMessage`, the
+metadata client's `keys`, `get`, `put` and `remove`, `publish`, `receive` (also after a `seek`, which only moves the
+consumer), and `cursorOf`, which throws `RawdataException` and never `RawdataNoSuchPositionException`. The hook is
+abstract, so a provider cannot pass by leaving it out; one that has nothing that can be missing (`memory`) returns null,
+and the test is skipped.
 
 Finding a store that cannot exist takes some care. The filesystem provider creates a missing folder, so its test
 points the storage folder inside a regular file. The postgres test names a database that does not exist, and gcs and
@@ -232,9 +229,8 @@ are skipped.
 
 ### Visibility: `awaitPublished`
 
-Providers differ in when a published message becomes visible to consumers. In `postgres` and `memory`, it is visible
-when `publish` returns. The Avro engine buffers messages in an upload window and makes them visible when the window is
-uploaded (see [the upload window](rawdata-client-provider-avro.md#upload-window)).
+Providers differ in when a published message becomes visible to consumers (see [visibility and
+durability](../concepts.md#visibility-and-durability)).
 
 `awaitPublished(client, topic)` is the TCK's barrier: it waits until what `client` has published to `topic` is
 visible and durable. The default does nothing. `AvroClientContractTest` implements it with
@@ -352,10 +348,7 @@ sequenceDiagram
     Note over S: readers see a, b, d: each once, in order
 ```
 
-A provider passes only if it detects the other writer the same way the others do: the client remembers where it last
-wrote the topic (or where the topic ended before it first wrote: at its first publish, or, in the Avro providers, when
-its first producer of the topic was created), and a publish that finds more after that point
-fails and writes nothing.
+A provider passes only if it detects the other writer as [the contract](../contract.md#one-writer-per-topic) says.
 
 ### What `AvroClientContractTest` adds
 

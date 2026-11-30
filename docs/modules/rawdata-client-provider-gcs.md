@@ -38,33 +38,8 @@ needs no Google libraries: its only dependencies are the Avro engine and Jackson
 | Depends on | `rawdata-client-provider-avro` (and through it the API and Apache Avro), `jackson-databind` |
 | Exports | nothing: the provider is found by the service loader |
 
-Import the BOM and add the provider as a runtime dependency. Your code depends on the API only:
-
-```xml
-<dependencyManagement>
-    <dependencies>
-        <dependency>
-            <groupId>io.descoped.rawdata</groupId>
-            <artifactId>rawdata-client-bom</artifactId>
-            <version>3.1.0</version>
-            <type>pom</type>
-            <scope>import</scope>
-        </dependency>
-    </dependencies>
-</dependencyManagement>
-
-<dependencies>
-    <dependency>
-        <groupId>io.descoped.rawdata</groupId>
-        <artifactId>rawdata-client-api</artifactId>
-    </dependency>
-    <dependency>
-        <groupId>io.descoped.rawdata</groupId>
-        <artifactId>rawdata-client-provider-gcs</artifactId>
-        <scope>runtime</scope>
-    </dependency>
-</dependencies>
-```
+Import the BOM and add `rawdata-client-api` for your code and `rawdata-client-provider-gcs` in `runtime` scope, as
+in the [BOM's quick start](rawdata-client-bom.md#quick-start). Your code depends on the API only.
 
 The module is a named module with `provides io.descoped.rawdata.api.RawdataClientInitializer`, and the jar also lists
 the provider in `META-INF/services`. It works on the module path and on the class path. On the module path, an
@@ -318,9 +293,9 @@ client runs in, since a Compute Engine VM next to the bucket has far more bandwi
 
 ### Publishing
 
-A `publish` does not talk to GCS. It appends to the topic's upload window in `local-temp-folder`. When the window
-closes (after `avro-file.max.seconds`, past `avro-file.max.bytes`, or when the producer closes), the engine uploads
-it in the background as the topic's next segment:
+A `publish` does not talk to GCS: it appends to the topic's
+[upload window](rawdata-client-provider-avro.md#upload-window), which the engine uploads as the next segment when it
+closes ([choosing values](rawdata-client-provider-avro.md#choosing-values)):
 
 ```mermaid
 sequenceDiagram
@@ -347,8 +322,8 @@ sequenceDiagram
   upload returned. GCS shows an object whole or not at all, so a reader never sees half a segment.
 - **Order.** A topic's segments are uploaded one at a time, in order, and each only after the last. Consumers
   therefore never see a gap, a duplicate or messages out of order.
-- **Memory.** An upload holds its whole window in memory and sends it in one request: up to
-  `avro-file.upload.max-concurrency` × `avro-file.max.bytes` of heap at once (1 GiB at the defaults).
+- **Memory.** An upload sends its whole window in one request; the heap it takes is in
+  [choosing values](rawdata-client-provider-avro.md#choosing-values).
 
 ### Reading
 

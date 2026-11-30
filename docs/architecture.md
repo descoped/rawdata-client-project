@@ -52,26 +52,12 @@ topic and its one writer.
 
 ## Finding a provider
 
-`RawdataClient.create(configuration)` reads `rawdata.client.provider` and asks the service provider API
-(`io.descoped.spi:service-provider-api`, `ProviderConfigurator`) for the `RawdataClientInitializer` with that
-`@ProviderName`. The service loader finds it:
-- through `provides` in the provider's `module-info` on the module path;
-- through `META-INF/services/io.descoped.rawdata.api.RawdataClientInitializer` on the class path.
-
-Every provider registers both ways. `configurationKeys()` names the required keys, and `create` refuses a
-configuration without them. `initialize` then builds the client.
+`RawdataClient.create(configuration)` finds the provider named by `rawdata.client.provider` through the service
+loader, on the module path and the class path; see [creating a client](modules/rawdata-client-api.md#creating-a-client).
 
 ## Ids and the order of a topic
 
-An id is a UUIDv7 (`RawdataIds`), with the layout PostgreSQL 18's `uuidv7()` uses:
-- 48 bits of Unix milliseconds;
-- version 7;
-- a 12-bit fraction of the millisecond;
-- the variant;
-- 62 random bits.
-
-`RawdataIds.ORDER` compares ids as unsigned 128-bit numbers, the order PostgreSQL sorts `uuid` in. `UUID.compareTo`
-is signed, and is never used for ids.
+Ids are UUIDv7s, ordered by `RawdataIds.ORDER`; see [id and order](concepts.md#id-and-order).
 
 Only one process writes a topic. A provider must keep the producers of its client in
 order, and must notice when another process wrote; a publish that finds another writer throws
@@ -82,22 +68,11 @@ it.
 
 ### `postgres`: an advisory lock per topic
 
-`PostgresRawdataProducer` writes a publish in one transaction:
-1. At the topic's first write it creates the topic's tables, in a transaction of its own. Then it takes
-   `pg_advisory_xact_lock(TOPIC_LOCK, oid)`, with the OID of the topic's message table, a lock per topic, unique
-   in the database, that PostgreSQL releases at commit or rollback.
-2. It records this client as the topic's writer in the registry (`rawdata_topic.writer`) and reads the writer
-   before it. If this client wrote the topic before and that writer is another client, another process published:
-   the publish throws `RawdataWriterConflictException` and rolls back.
-3. It reads the topic's last id, and `withIds` gives the new messages ids after it.
-4. It inserts them into the topic's message and content tables and commits.
-
-Producers of one client take turns per topic, so they never look like another writer to each other. Connections run
-at READ COMMITTED, so steps 2 and 3 see every earlier commit. The topic is always a bind parameter, never part
-of the SQL: a topic's tables are named by its number.
-
-The consumer (`PostgresRawdataConsumer`) reads in pages of `prefetch-size` after the last id it has read, and polls
-when it finds nothing.
+A publish holds the topic's advisory lock (`pg_advisory_xact_lock(TOPIC_LOCK, oid)`, a lock per topic) for its
+whole transaction, so publishes to a topic happen one at a time. In that transaction it records its client as the
+topic's writer in the registry (`rawdata_topic.writer`), so another writer is found whatever ids it gave. See
+[a publish](modules/rawdata-client-provider-postgres.md#a-publish) and
+[reading](modules/rawdata-client-provider-postgres.md#reading).
 
 ### The Avro engine: conditional create of numbered segments
 
@@ -111,76 +86,37 @@ segment `n` does not exist, and readers see the whole segment or nothing.
 - **s3:** a `PutObject` with `If-None-Match: *`, through the S3 REST API on the JDK's HTTP clients (`S3Client`),
   signed with SigV4 (`S3Signer`), with credentials from `S3Credentials`.
 
-Producers buffer in an [upload window](modules/rawdata-client-provider-avro.md#upload-window) (`AvroTopicWriter`, one
-per topic and client):
-1. A publish appends to the open window, an Avro file in `local-temp-folder`, with ids after the window's last id, as
-   one block written to the file before the publish returns (forced to disk every `avro-file.sync.interval` bytes).
-2. When the window closes (on time, on size, or when a producer closes), it is forced to disk, sealed, and queued.
-3. A background upload creates it as segment `n + 1`, after the last segment `n` this client created. When the
-   client's first producer of the topic is created, `n` is the topic's last segment.
-
-If segment `n + 1` exists, another process wrote the topic, and the writer fails with `RawdataWriterConflictException`.
-(A create that finds its own bytes, after a retry whose first response was lost, counts as created.) Segments are thus
-created one after another, and ids grow in segment order. When the writer starts, it recovers the windows a crash left;
-see [recovery](modules/rawdata-client-provider-avro.md#recovery-after-a-crash).
-
-- **Finding the last segment** (`lastSegment`): from the last one seen, probe forward in doubling steps, then halve
-  the step between the last that exists and the first that does not.
-- **Starting a consumer at an id** (`firstSegmentReaching`): a binary search over the segments' last ids, read from
-  their headers alone.
-
-- **A message is visible and durable once its window is uploaded.** Closing a producer uploads the open window and
-  waits; closing the client does it for every topic. That is graceful shutdown.
-
-#### Reading large segments in ranges
-
-A segment can be as large as `avro-file.max.bytes` (64 MiB by default), so nothing reads one whole:
-- **The header's summary.** Each segment's Avro header holds its lowest id, the topic's greatest id up to and with
-  it, its count and the offset of its last block (`rawdata.first-id`, `rawdata.last-id`, `rawdata.count`, `rawdata.last-block`), as 2.x's file name did. A
-  window's header is written when it opens, so these are fixed-width placeholders, filled in place when it is sealed.
-- **Seek** reads one header per step of its binary search: on `gcs` one ranged request, whose answer also names
-  the object's generation and size; on `s3` and `filesystem` the size and the pin, then one range of 8 KiB.
-- **`lastMessage`** reads the last segment's header and its last block, which `AvroSegments.decodeBlock` decodes. The
-  block must fill the rest of the segment exactly and end with the last id the header names.
-- **A consumer** streams a segment through `AvroSegmentReader`, 4 MiB at a time, and buffers at most 1000 messages.
-  Avro checks each block's sync marker, so a range that comes back wrong fails instead of giving wrong messages. A
-  failed read drops the stream; the next receive opens the segment again and goes on after the last message given.
-- **Pinned.** `AvroStore.open` pins a segment to the object found then: the GCS generation, the S3 ETag, the file's
-  key, size and modification time on disk. A segment that changed under a reader (only by hand: the engine never
-  replaces one) fails the read instead of mixing two objects. An opened segment holds no connection or file, so a
-  dropped reader leaks nothing.
+Producers buffer in an upload window on local disk and upload each closed window as segment `n + 1`, after the
+last segment `n` this client created; see
+[the life of a message](modules/rawdata-client-provider-avro.md#the-life-of-a-message).
+If segment `n + 1` exists, another process wrote the topic, and the writer fails with
+`RawdataWriterConflictException`. Segments are thus created one after another, and ids grow in segment order.
+Readers never read a segment whole: they find the tail and seek through the segments' header summaries and stream
+segments in ranges; see [reading](modules/rawdata-client-provider-avro.md#reading) and
+[header summary](modules/rawdata-client-provider-avro.md#header-summary).
 
 ## Reading: pulled, not pushed
 
-Consumers are pulled: `receive`, `receiveUpTo` and `receiveAsync`. There is no `Flow` or reactive-streams API.
-`PollingRawdataConsumer`:
-- holds a buffer that the provider's `fill` refills, one page or segment at a time;
-- when it finds nothing, waits for the poll interval, or until a publish through the same client, a seek or a close
-  wakes it;
-- never holds its turn while waiting, so `close()` or `seek` are never blocked behind a waiting receive.
+Consumers are pulled (`receive`, `receiveUpTo`, `receiveAsync`); `postgres` and the Avro engine wait for new messages
+through [`PollingRawdataConsumer`](modules/rawdata-client-api.md#the-spi-package), as
+[how a receive waits](modules/rawdata-client-api.md#how-a-receive-waits) describes.
 
 ## Metadata
 
-Each topic has a small key-value store (`RawdataMetadataClient`):
-- **postgres:** rows in the topic's metadata table, `rawdata_<n>_metadata`;
-- **Avro engine:** one file or object per key, named `k` plus the hex of the key's UTF-8 bytes, so any key makes a
-  safe name.
-
-Writes replace the whole value atomically.
+Each provider keeps a topic's metadata its own way: see
+[postgres: metadata](modules/rawdata-client-provider-postgres.md#metadata) and
+[Avro engine: metadata entries](modules/rawdata-client-provider-avro.md#metadata-entries).
 
 ## Closing
 
 A client owns everything it creates. `close()` closes its producers and consumers, makes its metadata clients refuse
-further calls with `RawdataClosedException`, stops its
-executor (which fails pending asynchronous calls), and closes the store or the connection pool. Every method of a
-closed object throws `RawdataClosedException`, except `isClosed` and `close`.
+further calls with `RawdataClosedException`, stops its executor (which fails pending asynchronous calls), and closes
+the store or the connection pool. What a closed object then does is [the contract's](contract.md#closing).
 
 ## The copy tool
 
-`RawdataCopyTool` reads `source.*` and `target.*` configurations and opens a client on each. For each topic, it
-starts a consumer after the target's last id and runs `RawdataCopy.copy` with the target's limits, which publishes in
-batches with the source's ids, each in calls that fit the target's publish limit. Because the ids are kept and the target is written in the source's read order, a copy that stopped can be run
-again.
+`RawdataCopyTool` copies topics between two clients, resuming after the target's last id; see
+[how it works](modules/rawdata-copy-util.md#how-it-works).
 
 ## The bridge and the language clients
 

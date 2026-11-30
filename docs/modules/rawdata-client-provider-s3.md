@@ -21,28 +21,8 @@ module. Use it when your raw data should live in S3, or in an S3-compatible stor
 
 ## Quick start
 
-1. Import the BOM and add the provider:
-
-   ```xml
-   <dependencyManagement>
-       <dependencies>
-           <dependency>
-               <groupId>io.descoped.rawdata</groupId>
-               <artifactId>rawdata-client-bom</artifactId>
-               <version>3.1.0</version>
-               <type>pom</type>
-               <scope>import</scope>
-           </dependency>
-       </dependencies>
-   </dependencyManagement>
-
-   <dependencies>
-       <dependency>
-           <groupId>io.descoped.rawdata</groupId>
-           <artifactId>rawdata-client-provider-s3</artifactId>
-       </dependency>
-   </dependencies>
-   ```
+1. Import the BOM and add `rawdata-client-api` for your code and `rawdata-client-provider-s3` in `runtime` scope,
+   as in the [BOM's quick start](rawdata-client-bom.md#quick-start).
 
 2. Make sure the provider can find credentials, as the AWS CLI and SDKs find them: for example
    `AWS_PROFILE=my-profile`, or run on AWS with a role (see [credentials and region](#credentials-and-region)).
@@ -153,9 +133,9 @@ also needs to know, so it can run fewer uploads at once. The client reports to t
 - it hit its attempt timeout: as long as the segment's bytes need at 1 MiB a second, and at least 60 s (64 s for a
   64 MiB window, 1024 s for 1 GiB).
 
-Reads and metadata writes are not reported: they say nothing about the bucket's upload capacity. The engine halves
-its upload concurrency on a report, at most once a second, and grows it again after uploads succeed (AIMD, see
-[the Avro engine](rawdata-client-provider-avro.md)).
+Reads and metadata writes are not reported: they say nothing about the bucket's upload capacity. How the engine
+adjusts its upload concurrency to the reports is in
+[the Avro engine's AIMD](rawdata-client-provider-avro.md#upload-concurrency-aimd).
 
 ### A missing bucket is an error, never an empty topic
 
@@ -334,11 +314,8 @@ to use the key.
 
 ## How it works
 
-The engine does the buffering, ordering and recovery; the store does the S3 calls. A publish appends to the topic's
-open window on local disk. When the window closes (by age, size or a producer's close), the engine seals it and uploads
-it in the background as the topic's next segment. **A message is visible to consumers, and durable in S3, once its
-window is uploaded**, not when `publish` returns. Details of the window are in
-[the Avro engine](rawdata-client-provider-avro.md).
+The engine buffers, orders and recovers, and a message is visible and durable in S3 once its window is uploaded as a
+segment ([the life of a message](rawdata-client-provider-avro.md#the-life-of-a-message)); the store does the S3 calls.
 
 ### Uploading a segment
 
@@ -432,8 +409,8 @@ missing.
 | `retry.max-seconds` | `60` | The retry budget of a request: as many attempts as fit, with waits between them that add up to at most this; at least `1`. |
 | `rawdata.limits.max-position-bytes`, `rawdata.limits.max-publish-bytes` | `2000`, 256 MiB | The limits of a publish, the same keys in every provider (see [the API's configuration](rawdata-client-api.md#configuration)). |
 
-Numbers are strict: `60`, not `60s`. A default covers a missing key, never a malformed value, and every error is an
-`IllegalArgumentException` that names the key.
+Values follow [the value rules](../concepts.md#the-value-rules); `s3.credentials`, `s3.http.version`,
+`s3.path-style-access` and `s3.sse` must match one of their values exactly.
 
 ### Limits
 

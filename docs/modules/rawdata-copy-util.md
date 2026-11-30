@@ -290,9 +290,9 @@ The words are singular for 1 (`1 message`, `1 metadata entry`).
 
 Only one process writes a topic (see [One writer per topic](../contract.md#one-writer-per-topic)). During a copy, that
 process is the tool. If another process writes the target topic while the tool copies it, the target provider throws
-`RawdataWriterConflictException`: `postgres` from that publish, `filesystem`, `gcs` and `s3` from a later publish or
-from closing the producer, when a window opens or uploads. The tool reports the copy as refused (status 3). The
-source may have its own writer while you copy: the tool only reads it.
+`RawdataWriterConflictException` ([when it shows](../contract.md#one-writer-per-topic) depends on the provider), and
+the tool reports the copy as refused (status 3). The source may have its own writer while you copy: the tool only
+reads it.
 
 ### Visibility of the source
 
@@ -387,14 +387,7 @@ An option's value cannot start with `--`, so `--config --metadata a` is a usage 
 The keys of each provider, with their defaults, are on its page: [postgres](rawdata-client-provider-postgres.md),
 [filesystem](rawdata-client-provider-filesystem.md), [gcs](rawdata-client-provider-gcs.md),
 [s3](rawdata-client-provider-s3.md), and the [upload window](rawdata-client-provider-avro.md#upload-window) keys that
-`filesystem`, `gcs` and `s3` share. The most common:
-
-| Provider | Keys (after the prefix) |
-|---|---|
-| `postgres` | `postgres.driver.host` (`localhost`), `postgres.driver.port` (`5432`), `postgres.driver.user`, `postgres.driver.password`, `postgres.driver.database` |
-| `filesystem` | `filesystem.storage-folder`, `local-temp-folder` |
-| `gcs` | `gcs.bucket-name`, `gcs.credential-provider`, `local-temp-folder` |
-| `s3` | `s3.bucket-name`, `s3.region`, `local-temp-folder`; credentials from the provider's default chain, as the AWS CLI finds them |
+`filesystem`, `gcs` and `s3` share.
 
 The file is a `java.util.Properties` file: a backslash is an escape character, so a Windows path is written with
 `\\` or with forward slashes. A password in the file is in plain text; keep the file readable by you only.
@@ -486,9 +479,8 @@ run, and do not point a second process at it at the same time (it is locked).
 **A copy stops while the source is still busy.** The idle timeout ended it: the source had nothing new for
 `--idle-timeout-ms`. That is by design; run again later, or raise the timeout.
 
-**`The buffer folder ... is in use by another client`.** Another process (or another client in the same JVM) writes
-the same topic with the same `local-temp-folder`. Give each process its own folder, and make sure only one writes
-the topic.
+**`The buffer folder ... is in use by another client`.** Two clients share the topic's folder in `local-temp-folder`;
+see [Failures](rawdata-client-provider-avro.md#failures) of the Avro engine.
 
 ## Testing
 

@@ -44,33 +44,8 @@ durable the moment `publish` returns, or when you want to look at the data with 
    It listens on port 5432 with user `rdc`, password `rdc` and database `rdc` (see
    [the local database](#the-local-database)).
 
-2. Import the BOM and add the API and the provider. The provider is only needed at run time:
-
-   ```xml
-   <dependencyManagement>
-       <dependencies>
-           <dependency>
-               <groupId>io.descoped.rawdata</groupId>
-               <artifactId>rawdata-client-bom</artifactId>
-               <version>3.1.0</version>
-               <type>pom</type>
-               <scope>import</scope>
-           </dependency>
-       </dependencies>
-   </dependencyManagement>
-
-   <dependencies>
-       <dependency>
-           <groupId>io.descoped.rawdata</groupId>
-           <artifactId>rawdata-client-api</artifactId>
-       </dependency>
-       <dependency>
-           <groupId>io.descoped.rawdata</groupId>
-           <artifactId>rawdata-client-provider-postgres</artifactId>
-           <scope>runtime</scope>
-       </dependency>
-   </dependencies>
-   ```
+2. Import the BOM and add `rawdata-client-api` for your code and `rawdata-client-provider-postgres` in `runtime`
+   scope, as in the [BOM's quick start](rawdata-client-bom.md#quick-start).
 
 3. Create a client, publish and read:
 
@@ -333,15 +308,8 @@ that client's waiting consumers of the topic, which fetch at once, as the Avro p
 upload (`rawdata.postgres.consumer.wake-on-publish`, on by default). A message from another process is seen up to
 one poll interval after its commit; 250 ms by default.
 
-Where a consumer starts:
-
-| You call | It starts at |
-|---|---|
-| `client.consumer(topic)` | the beginning of the topic |
-| `client.consumer(topic, id)` | the first message after `id` |
-| `client.consumer(topic, id, true)` | `id` itself if a message has it, else the first after |
-| `client.consumer(topic, position, approxTimestamp, tolerance)` | after the first message with that position, searched in the time window (see below) |
-| `consumer.seek(timestamp)` | the first message whose id's time is at or after `timestamp` |
+A consumer starts where [concepts: cursor and seek](../concepts.md#cursor-and-seek) says: at an id, a position in a
+time window or a time, each a cursor whose id the first fetch starts from.
 
 `cursorOf(topic, position, inclusive, approxTimestamp, tolerance)` is one query on the `(position_hash, id)` index,
 comparing the full position too, limited to ids whose time is in

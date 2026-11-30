@@ -236,10 +236,10 @@ Descoped maintains a client per language in this repository, and each follows th
 Every client's conformance tests run the same scenarios against the bridge of the same commit. The reference flow:
 `Open` (the bridge's version and providers), `OpenProducer`, pipelined `Publish` (answered in order), a refused
 `Publish` (`INVALID_ARGUMENT`, the producer goes on), `Flush`, metadata put, get, keys and remove, `OpenConsumer`,
-`Receive` (ids UUIDv7, in unsigned order), nothing more after them, `LastMessage` (none for an empty topic), closing
-the producer, a publish refused as closed, and `Close`. The other scenarios: cursors and seek, large messages one at a
-time, unique ids, a second writer, a crashed bridge losing no publish, refusals that say what to do, and a cancelled
-receive losing nothing.
+`Receive` (ids UUIDv7, in unsigned order), nothing more after them, `LastMessage` (none for an empty topic), closing the
+producer, a publish refused as closed, and `Close`. The other scenarios: cursors and seek, 9 MiB messages one at a time
+(two would pass 16 MiB), unique ids, a second writer, a crashed bridge losing no publish, refusals that say what to do,
+and a cancelled receive losing nothing.
 
 ## The `bridge` provider
 

@@ -139,12 +139,8 @@ time. One cursor can open several consumers. See [concepts: cursor and seek](../
 
 ### Visibility and durability
 
-A publish that resolved survives a crash of the process in `postgres`, `filesystem`, `gcs` and `s3`. When consumers
-see it depends on the provider: in `postgres` when the publish resolves; in `filesystem`, `gcs` and `s3` once the
-topic's upload window is uploaded, which happens when `client.flush(topic)` is called, when the window reaches
-`avro-file.max.seconds` (60 by default) or `avro-file.max.bytes`, or when the producer or the client closes. Until
-then the window is a file in `local-temp-folder`, which must outlive the process. See
-[concepts: visibility and durability](../concepts.md#visibility-and-durability).
+In `filesystem`, `gcs` and `s3` consumers see a publish once the topic's upload window is uploaded, which
+`client.flush(topic)` does at once; see [concepts: visibility and durability](../concepts.md#visibility-and-durability).
 
 ## How it works
 
@@ -189,8 +185,8 @@ What it asked of the bridge may still be done: a publish already sent is still w
 cursor the bridge opens for it is closed when the answer comes. A receive waits in the bridge in slices of at most a
 second, so an aborted receive holds its consumer for a second at most.
 
-A received batch is acknowledged with the consumer's next receive, only once it was returned: a receive that fails or
-is aborted loses nothing, and the next receive gets the same messages.
+A receive that fails or is aborted loses nothing: the next one gets the same messages (see
+[rawdata-bridge: what a host can rely on](rawdata-bridge.md#what-a-host-can-rely-on)).
 
 Times and durations are whole milliseconds: a fraction is cut off, and `NaN` or an infinity is refused with
 `InvalidArgumentError`. A negative timeout is 0.
@@ -332,7 +328,7 @@ in time after `Close`. The windows not uploaded stay in `local-temp-folder`, and
 |---|---|
 | [`test/codec.test.ts`](../../clients/typescript/test/codec.test.ts) | the codec against protobufjs and `rawdata_bridge.proto`: messages and requests it writes, responses protobufjs writes, frames split anywhere, the call, result and error numbers, ids, and a string with an unpaired surrogate refused |
 | [`test/connection.test.ts`](../../clients/typescript/test/connection.test.ts) | the client's own behaviour against a fake bridge (`test/fake-bridge.ts`), with no runtime: calls and `open` that give up, a handle opened for a call that gave up is closed, publishes in the order called, the exit status after the bridge exited, its last log line, times as whole milliseconds |
-| [`test/conformance.test.ts`](../../clients/typescript/test/conformance.test.ts) | the reference flow of [writing a host client](rawdata-bridge.md#writing-a-host-client), cursors, seek and `for await`, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, a client never closed, and an aborted receive that loses nothing; on the runtime in `RAWDATA_BRIDGE_RUNTIME`, skipped without it |
+| [`test/conformance.test.ts`](../../clients/typescript/test/conformance.test.ts) | the [conformance scenarios](rawdata-bridge.md#writing-a-host-client) every client runs, plus `for await`, a client never closed and an aborted receive that loses nothing; on the runtime in `RAWDATA_BRIDGE_RUNTIME`, skipped without it |
 
 [`.github/workflows/clients-typescript.yml`](../../.github/workflows/clients-typescript.yml) builds the bridge and a
 filesystem runtime from the same commit, then runs the type check and Biome (`npm run lint`), the tests, the build

@@ -90,8 +90,8 @@ Each concept is the Java API's, explained in full in [concepts](../concepts.md) 
 [the contract](../contract.md).
 
 - **Topic.** A named, ordered stream of messages with its own metadata. It exists from its first use; an unknown
-  topic reads as empty. Names are 1 to 100 characters of `A-Z a-z 0-9 _ . -` and start with a letter or a digit;
-  another name raises `InvalidArgumentError` ([topic](../concepts.md#topic)).
+  topic reads as empty. A name the [rule](../contract.md#topics) refuses raises `InvalidArgumentError`
+  ([topic](../concepts.md#topic)).
 - **Message.** `Message`, a frozen dataclass: `position` (your own identifier of the message, required), `data` (a
   mapping of names to `bytes`), `id`, `ordering_group` and `sequence_number` (0 when not used). Messages compare by
   value and are not hashable. A NUL in a position, ordering group or content name raises `InvalidArgumentError`; a
@@ -120,12 +120,9 @@ Each concept is the Java API's, explained in full in [concepts](../concepts.md) 
 - **One writer per topic.** Only one process writes a topic; each `Client` is a bridge, and a bridge is a process.
   Any number of producers and threads of one client may publish; consumers may be anywhere. A second writer raises
   `WriterConflictError` ([one writer per topic](../concepts.md#one-writer-per-topic)).
-- **Visibility.** In `postgres`, `filesystem`, `gcs` and `s3`, a `publish` that returned survives a crash of the
-  bridge. In `postgres` it is visible when `publish` returns. `filesystem`, `gcs` and `s3` write it to an upload
-  window on the local disk (`local-temp-folder`), which becomes visible when it is uploaded: when it closes on time
-  (`avro-file.max.seconds`, 60 by default) or size, when the topic's producer closes, or at `client.flush(topic)`. In
-  `memory` a message is visible at once, in this client only, and gone when it closes
-  ([visibility and durability](../concepts.md#visibility-and-durability)).
+- **Visibility.** When a published message is visible and whether it survives a crash of the bridge depends on the
+  provider ([visibility and durability](../concepts.md#visibility-and-durability)). In `filesystem`, `gcs` and `s3`,
+  `client.flush(topic)` uploads the topic's window without closing its producer.
 
 ## How it works
 
@@ -286,7 +283,7 @@ skipped without it. They use the `filesystem` provider in a folder of their own,
 | Test | What it covers |
 |---|---|
 | `tests/test_codec.py` | the codec against Google's protobuf: messages and requests Google reads, responses Google writes, the call, result and error numbers of `rawdata_bridge.proto` (compiled at test time with grpcio-tools, in the dependency group `codec`; skipped without it, as on free-threaded Python, which grpcio-tools has no Linux wheel for) |
-| `tests/test_conformance.py` | the bridge's [reference flow](rawdata-bridge.md#writing-a-host-client), which every language client runs, cursors and seek, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, the memory provider and garbage collection, and a cancelled async receive that loses nothing |
+| `tests/test_conformance.py` | the [scenarios every language client runs](rawdata-bridge.md#writing-a-host-client), plus garbage collection and a cancelled async receive that loses nothing |
 | `tests/test_async.py` | the asyncio face: publishes started together keep their order, a 48 MiB publish never stalls the event loop, 100 waiting consumers hold no thread, receives cancelled by deadlines lose nothing, a cancelled `open` ends its bridge, a cancelled `close` still closes, iteration, cursors and metadata |
 | `tests/test_threads.py` | 16 threads sharing a client, and closes racing; on a free-threaded Python, that the GIL stayed disabled |
 

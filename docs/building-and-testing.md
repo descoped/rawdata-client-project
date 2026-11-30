@@ -28,6 +28,9 @@ section: "Developing"
 | `./mvnw verify javadoc:javadoc` | plus Javadoc with doclint; warnings fail |
 | `./mvnw verify -P coverage` | plus JaCoCo: per module in `<module>/target/site/jacoco/index.html`, and the reactor's, every module's classes with every module's tests, in `rawdata-client-coverage/target/site/jacoco-aggregate/index.html` (the one SonarCloud imports) |
 | `./mvnw verify -pl <module> -am` | one module and what it needs |
+| `./mvnw install` | install every module in your local Maven repository |
+| `./mvnw -pl rawdata-copy-util -am package -DskipTests` | the [copy tool](modules/rawdata-copy-util.md)'s zip, `rawdata-copy-util/target/rawdata-copy-<version>.zip` |
+| `./mvnw -pl rawdata-bridge -am package -DskipTests` | the [bridge](modules/rawdata-bridge.md)'s zip, `rawdata-bridge/target/rawdata-bridge-<version>.zip` |
 | `src/it/jpms/run.sh` | the JPMS smoke test (Docker) |
 
 The build fails fast on mistakes that are easy to miss:
@@ -54,14 +57,9 @@ dependencies, so this doesn't affect what is published.
 
 ### The contract tests (TCK)
 
-`RawdataClientContractTest` is the contract every provider keeps: topics, ids and order, one writer per topic,
-reading from every starting point, metadata, a missing store, and closing. A provider is compliant when it passes it
-unchanged; `AvroStoreContractTest` does the same for the stores of the Avro engine. A provider's test supplies three
-hooks, `configuration()`, `missingStoreConfiguration()` and `holdPublishes(client, topic)`, and may override others
-(see [writing a provider](writing-a-provider.md#the-contract-tests)).
-
-Each test gets a new client and its own topic. A provider's own tests check only what the contract can't see: its
-internals, such as the SQL it runs, the files and objects it writes, its configuration and its credentials.
+Every provider runs `RawdataClientContractTest`, and every store of the Avro engine `AvroStoreContractTest`; their
+hooks, what passing means and what a provider's own tests may check are on the
+[TCK's page](modules/rawdata-client-tck.md).
 
 ### The JPMS smoke test
 
@@ -92,8 +90,8 @@ Central, publishes its GitHub release (see [releasing](../RELEASING.md)).
 
 ## Running against real stores
 
-- **PostgreSQL 18:** `docker compose up -d` in `rawdata-client-provider-postgres` (port 5432, user and database
-  `rdc`, password `rdc`).
+- **PostgreSQL 18:** `docker compose up -d` in `rawdata-client-provider-postgres`; see [the local
+  database](modules/rawdata-client-provider-postgres.md#the-local-database).
 - **A real GCS bucket:** the [live tests](modules/rawdata-client-provider-gcs.md#testing), or the [`gcs`
   configuration](modules/rawdata-client-provider-gcs.md#configuration) with `gcs.credential-provider=application-default`.
 - **Real S3:** the [live tests](modules/rawdata-client-provider-s3.md#testing), or the [`s3`

@@ -120,6 +120,11 @@ message once. The layout is PostgreSQL's so the
 `Comparator.naturalOrder()`. `UUID.compareTo` compares two signed `long`s and gets the order wrong whenever the top
 bit of either half differs. Use `RawdataIds.ORDER`. An id from `UUID.randomUUID()` (version 4) is refused.
 
+```java
+ids.sort(RawdataIds.ORDER);              // right
+ids.sort(Comparator.naturalOrder());     // wrong: UUID.compareTo is signed
+```
+
 **Read more.** [API: id and order](modules/rawdata-client-api.md#id-and-order),
 [API: how ids are assigned](modules/rawdata-client-api.md#how-ids-are-assigned),
 [postgres: ids are PostgreSQL UUIDv7s](modules/rawdata-client-provider-postgres.md#ids-are-postgresql-uuidv7s).
@@ -195,7 +200,7 @@ It is for one thread at a time, and at most one `receiveAsync` may be outstandin
 |---|---|
 | `receive(timeout, unit)` | the next message, waiting up to the timeout; null if none came |
 | `receiveUpTo(max, timeout)` | waits up to the timeout for the first message, then takes what is there at once, up to `max` |
-| `receiveAsync()` | a future of the next message, completed on the client's threads |
+| `receiveAsync()` | a future of the next message, completed on the client's threads; cancelled or timed out, it takes no message |
 | `seek(timestamp)` | moves the position to the first message whose id time is at or after the timestamp |
 
 **Why.** A consumer is cheap and holds its own position, so each reading thread makes its own. Consumers may be in
@@ -209,14 +214,8 @@ any process: reading needs no coordination with the writer.
 **What.** Reading is pulled by the caller. Nothing is delivered until you call `receive`, `receiveUpTo` or
 `receiveAsync`, so you take only as much as you can handle. There is no reactive-streams or `Flow` API.
 
-How a waiting receive learns of new messages depends on the provider:
-
-- `memory` wakes on the next publish to the topic, and on a seek.
-- `postgres` queries again every `rawdata.postgres.consumer.prefetch-poll-interval-when-empty` milliseconds (250).
-  A publish through the same client wakes it at once (`rawdata.postgres.consumer.wake-on-publish`, default `true`).
-- `filesystem`, `gcs` and `s3` look for the next segment every `listing.min-interval-seconds`,
-  `gcs.listing.min-interval-seconds` or `s3.listing.min-interval-seconds` (1 second), and a consumer of the client
-  that uploaded is woken at once.
+A waiting receive polls the store, and a publish through the same client wakes it; see
+[API: how a receive waits](modules/rawdata-client-api.md#how-a-receive-waits) for each provider.
 
 **Why.** Pulling gives back-pressure for free: a slow consumer simply asks less often, and no buffer grows between
 the store and your code. The owner decided on pull and decided against `Flow`; it will be looked at again when the JDK
@@ -292,14 +291,11 @@ and needs no second database. Keep keys within 127 bytes and they work in every 
 
 ### Closing
 
-**What.** `client.close()` closes the client and every producer, consumer and metadata client it made. After that,
-every method throws `RawdataClosedException`, except `isClosed()` and `close()`, which may be called any number of
-times. Closing wakes a waiting `receive`, which then throws, and fails a pending `receiveAsync` or `publishAsync`
-future with `RawdataClosedException`. Closing a producer or a consumer closes only that one.
+**What.** `client.close()` closes the client and everything it made, after which its methods throw
+`RawdataClosedException` ([the contract: closing](contract.md#closing)).
 
-In the Avro providers, closing does real work: `producer.close()` uploads its topic's open window and waits for the
-topic's uploads, and `client.close()` does so for every topic. Neither waits longer than
-`avro-file.close-timeout-seconds` (30).
+In the Avro providers, closing also uploads what is buffered
+([Avro engine: graceful shutdown](modules/rawdata-client-provider-avro.md#graceful-shutdown)).
 
 **Why.** A client holds threads, connections and buffers. A clear end makes shutdown graceful: an application closes
 the client on SIGTERM, and what it published is in the store. The client registers no shutdown hook of its own.
@@ -321,13 +317,10 @@ the client on SIGTERM, and what it published is in the store. The client registe
 | `filesystem` | `rawdata-client-provider-filesystem` | Avro files in a local folder |
 | `gcs` | `rawdata-client-provider-gcs` | Avro files in a Google Cloud Storage bucket |
 | `s3` | `rawdata-client-provider-s3` | Avro files in an Amazon S3 bucket |
+| `bridge` | `rawdata-bridge` | the store of the provider a [bridge process](modules/rawdata-bridge.md#the-bridge-provider) runs |
 
-A provider is a `RawdataClientInitializer` (a `ProviderInitializer<RawdataClient>` from
-`io.descoped.spi:service-provider-api`) with a `@ProviderName` annotation. `RawdataClient.create` reads the name in
-`rawdata.client.provider`, loads every initializer with the JDK's `ServiceLoader`, picks the one with that name, checks
-that the configuration has its required keys, and calls it. Every provider is registered twice, with `provides` in
-its `module-info.java` and in `META-INF/services/io.descoped.rawdata.api.RawdataClientInitializer`, so it is found on
-the module path and on the class path.
+`RawdataClient.create` finds the provider named in `rawdata.client.provider` with the JDK's `ServiceLoader`, on the
+module path or the class path ([API: creating a client](modules/rawdata-client-api.md#creating-a-client)).
 
 `filesystem`, `gcs` and `s3` share one implementation, the Avro engine (`rawdata-client-provider-avro`), and differ
 only in their store. The engine is not a provider itself.
@@ -378,7 +371,8 @@ wrong configuration fails at start, not on the first publish.
 - **A default covers a missing key only**, never a malformed or blank value.
 - **Strings** are trimmed. A blank optional string takes its default; a blank required string counts as missing.
 - **Enums** (`gcs.credential-provider`) are case-insensitive, trimmed, and read `-` as `_`.
-- **Every error names its key**, as an `IllegalArgumentException`.
+- **Every error names its key**, as an `IllegalArgumentException`, for example
+  `Configuration 'avro-file.max.seconds' must be a whole number: '60s'`.
 
 Two providers differ in places. `s3` matches the values of `s3.credentials`, `s3.path-style-access` and `s3.sse`
 exactly and case-sensitively. `postgres` trims its numbers and gives a blank number its default.
@@ -402,17 +396,8 @@ throws `RawdataWriterConflictException`, which names the topic (`topic()`). The 
 topic, so two writers never merge into one stream. A new client, created after the other writer stopped, starts from
 the topic's current end.
 
-How each provider sees the other writer:
-
-| Provider | Check | When it shows |
-|---|---|---|
-| `postgres` | under the topic's advisory lock, the registry names another client as the topic's last writer | that `publish`, which writes nothing |
-| `filesystem`, `gcs`, `s3` | the next segment number is already taken when a window opens or uploads | that `publish`, or a later `publish`, `AvroRawdataClient.flush(topic)` or `close`; the windows not uploaded are kept as `*.invalid` files |
-| `memory`, `discard` | none: nothing a second process could see | never |
-
-The create of a segment is atomic in each store: a hard link in `filesystem`, an upload with `ifGenerationMatch=0` in
-`gcs`, a put with `If-None-Match: *` in `s3`. A create that finds its own bytes, after a lost response, counts as
-created, so a retry is never mistaken for another writer.
+When the failure shows in each provider is in [the contract](contract.md#one-writer-per-topic), and how each provider
+detects the other writer in [architecture](architecture.md#ids-and-the-order-of-a-topic).
 
 **Why.** A single writer gives one total order with no coordination between processes, which is what lets a consumer
 read "everything after id X" and never miss or repeat a message. Supporting several writing processes would need a
@@ -428,8 +413,9 @@ on one topic) fails loudly instead of corrupting the order.
 ### Visibility and durability
 
 **What.** In every provider, a `publish` that returned survives a crash of the process, and once a client has a
-producer of a topic, `lastMessage` holds everything the topic will hold. When consumers see the messages depends on
-the provider:
+producer of a topic, `lastMessage` holds everything the topic will hold: `producer` finishes what a crash left before it
+returns, and can throw `RawdataException` if the topic cannot be taken for writing. When consumers see the messages
+depends on the provider:
 
 | Provider | Survives a crash of the process | Visible to consumers |
 |---|---|---|
@@ -465,144 +451,59 @@ publishes and consumes can skip it.
 
 ### The upload window
 
-**What.** A producer does not upload each `publish`. It appends the call to the topic's open window, an Avro file in
-`local-temp-folder`, and the window is uploaded as the topic's next segment when it closes. All producers of a topic in
-one client share the topic's window. A window closes when:
+**What.** A producer does not upload each `publish`: it appends the call, as one Avro block, to the topic's open window
+in `local-temp-folder`, and the window is sealed and uploaded as the topic's next segment when it closes, on time
+(`avro-file.max.seconds`), on size (`avro-file.max.bytes`), when a producer closes, or when the topic is flushed or
+the client closed.
 
-- it is `avro-file.max.seconds` old (60): a timer closes it, so a producer that goes quiet still uploads;
-- it is at least `avro-file.max.bytes` (64 MiB) after a call;
-- a producer of the topic closes, the topic is flushed, or the client closes.
-
-A closed window is forced to disk, sealed and uploaded in the background, one window at a time per topic, while
-publishes go on in a new window. If `avro-file.max.pending-uploads` (4) sealed windows of the topic are already
-waiting, the publish that seals the next one waits too.
-
-A window file's name shows its state, in `local-temp-folder/<topic folder>/`:
-
-| File | State |
-|---|---|
-| `<segment>.window.avro` | open: publishes append to it |
-| `<segment>.sealed.avro` | sealed: closed, forced to disk, waiting for or in its upload |
-| `*.invalid` | set aside after a writer conflict; never uploaded, never deleted |
-| `<segment>.reseal.tmp` | recovery rewriting a crash's open window as sealed; removed at the next start if a crash left it |
-| `.lock` | the writer's lock: one client per buffer folder and topic |
-
-Inside a window, each publish call is one Avro block, written to the file before the call returns, so a call that
-returned survives a crash of the process. The file is forced to disk every `avro-file.sync.interval` bytes, not per
-call, so a crash of the machine loses the calls written since: about that much, more after a larger call.
-
-**Why.** An object per publish would cost a request each, make consumers read millions of small objects, and fill a
-bucket with them. A window turns a stream of small publishes into a few large files, which are cheap to store and fast
-to read. These are the 2.x keys and the 2.x design, so a deployment tunes it as before.
-
-**Pitfalls.**
-
-- `local-temp-folder` is required, also for a client that only reads.
-- Each running upload holds its window in heap: up to `avro-file.upload.max-concurrency` × `avro-file.max.bytes`,
-  1 GiB at the defaults.
-- `avro-file.close-timeout-seconds` (30) equals Kubernetes' default `terminationGracePeriodSeconds`; lower the one or
-  raise the other.
-- Two clients on one buffer folder and topic, even in one JVM, fail with "The buffer folder … is in use by another
-  client". Give each writing process its own folder.
+**Why.** An object per publish would cost a request each and fill a bucket with small objects; a window turns many small
+publishes into a few large files, as in 2.x.
 
 **Read more.** [Avro engine: upload window](modules/rawdata-client-provider-avro.md#upload-window),
+[Avro engine: block](modules/rawdata-client-provider-avro.md#block),
 [Avro engine: configuration](modules/rawdata-client-provider-avro.md#configuration),
-[filesystem: the buffer folder and its lock
-file](modules/rawdata-client-provider-filesystem.md#the-buffer-folder-and-its-lock-file).
+[Avro engine: failures](modules/rawdata-client-provider-avro.md#failures).
 
 ### Segments
 
-**What.** In the store, a topic is a sequence of segments numbered 0, 1, 2… without gaps. Each segment is one Avro
-file holding the messages of one upload window, in the order they were published. A segment is created once, only
-if its number is free, and never changed or removed. Next to the segments, each metadata entry is one file or object
-named `k` plus the lowercase hex of the key's UTF-8 bytes.
+**What.** In the store, a topic is a sequence of segments numbered 0, 1, 2… without gaps, each one uploaded window,
+created once, only if its number is free, and never changed; the last one is the topic's tail.
 
-| Provider | Segment | Created with |
-|---|---|---|
-| `filesystem` | `<storage folder>/<topic folder>/segments/<19 digits>.avro` | a temporary file, then a hard link that fails if the name exists |
-| `gcs` | `<prefix><topic>/segments/<19 digits>.avro` | an upload with the precondition `ifGenerationMatch=0` |
-| `s3` | `<prefix><topic>/segments/<19 digits>.avro` | a `PutObject` with `If-None-Match: *` |
-
-The engine finds the end of a topic, its tail, by probing `exists` forward from the last segment it saw in doubling
-steps, then bisecting.
-
-**Why.** "Create segment n unless it exists" is the one atomic operation every store offers. From it alone the engine
-gets a total order, a cheap way to find the end, and the detection of a second writer: a taken number means somebody
-else wrote. Gapless numbers make the tail easy to find without listing a bucket.
-
-**Pitfall.** Never edit, rename or delete segments while a topic is in use. A gap breaks the numbering, and a
-replaced segment makes open readers fail.
+**Why.** "Create segment n unless it exists" is the one atomic operation every store offers, and from it alone the
+engine gets a total order, a cheap way to find the tail and the detection of a second writer.
 
 **Read more.** [Avro engine: segment](modules/rawdata-client-provider-avro.md#segment),
-[filesystem: writing a
-segment](modules/rawdata-client-provider-filesystem.md#writing-a-segment-a-temporary-file-and-a-hard-link),
-[gcs: generations and preconditions](modules/rawdata-client-provider-gcs.md#generations-and-preconditions),
-[s3: the conditional put](modules/rawdata-client-provider-s3.md#the-conditional-put-how-one-writer-is-guaranteed).
+[Avro engine: tail and the topic writer](modules/rawdata-client-provider-avro.md#tail-and-the-topic-writer).
 
 ### The segment header and ranged reads
 
-**What.** A segment is an uncompressed Avro container file of records in the 2.x `RawdataMessage` schema (`id`
-`fixed(16)` named `uuid`, `orderingGroup`, `sequenceNumber`, `position`, `data` a map of bytes). Its header carries a
-summary: `rawdata.first-id` (the segment's lowest id), `rawdata.last-id` (the topic's greatest id up to and with the
-segment), `rawdata.count` and `rawdata.last-block` (the byte offset of the last block), filled in when the window is sealed, and `rawdata.segment` and `rawdata.previous-id` for recovery.
+**What.** Each segment's Avro header carries a summary (its lowest id, the topic's greatest id so far, its count and the
+offset of its last block), and readers use it to read segments in ranges, pinned to the object they opened.
 
-Readers use the summary so they never read a whole segment to find something:
-
-| Operation | Reads |
-|---|---|
-| a consumer | the segment in 4 MiB ranges, buffering at most 1000 messages |
-| `consumer(topic, id)`, `seek(timestamp)` | a binary search over the segments' last ids, one header (an 8 KiB range) per step |
-| `lastMessage(topic)` | the last segment's header and its last block |
-
-Every read is pinned to the object it opened: the GCS generation, the S3 ETag, or the file's key, size and
-modification time. A read returns that object's bytes or fails, never a mix of two objects.
-
-**Why.** Segments can be large (64 MiB by default), and a consumer or a seek should cost a few small requests, not a
-download. Pinning protects a reader from a segment replaced by hand while it reads.
+**Why.** Segments are large, and a consumer, a seek or `lastMessage` should cost a few small requests, not a download.
 
 **Read more.** [Avro engine: header summary](modules/rawdata-client-provider-avro.md#header-summary),
-[Avro engine: the segment's Avro file](modules/rawdata-client-provider-avro.md#the-segments-avro-file),
-[Avro engine: pinned segment](modules/rawdata-client-provider-avro.md#pinned-segment).
+[Avro engine: reading](modules/rawdata-client-provider-avro.md#reading),
+[Avro engine: pinned segment](modules/rawdata-client-provider-avro.md#pinned-segment),
+[Avro engine: the segment's Avro file](modules/rawdata-client-provider-avro.md#the-segments-avro-file).
 
 ### Crash recovery
 
-**What.** A crash of the writing process loses only a call that had not returned, because every call is written to
-the file before it returns. When a writer of the topic starts again on the same `local-temp-folder`, creating its first
-producer of the topic looks at what the crash left, in segment order, before `producer` returns:
+**What.** When a writer starts again on the same `local-temp-folder`, its first `producer` of the topic uploads the
+windows a crash left, cut back to their complete blocks, only where they belong right after the topic's end, and sets
+aside as `*.invalid` any that no longer belong.
 
-- a sealed window is uploaded unchanged, or removed if the store already has it with the same bytes;
-- an open window is cut back to its complete blocks, then uploaded;
-- an empty window is removed;
-- a window is uploaded only where it belongs, as the segment right after the tail and after the id it was written
-  after. One that no longer belongs, because another writer went on, is set aside as `*.invalid` with every later
-  one, and the start fails once with `RawdataWriterConflictException`.
-
-**Why.** Consumers must never see a gap, a duplicate or messages out of order. Recovering in place, with the header
-fields `rawdata.segment` and `rawdata.previous-id` saying where a window belongs, keeps that promise after a crash.
-
-**Pitfall.** A lost disk (an ephemeral container volume) loses everything not yet uploaded. Put `local-temp-folder`
-on storage that outlives the process if that matters.
+**Why.** Consumers must never see a gap, a duplicate or messages out of order, also after a crash.
 
 **Read more.** [Avro engine: recovery after a crash](modules/rawdata-client-provider-avro.md#recovery-after-a-crash).
 
 ### Throttling and AIMD
 
-**What.** Uploads of one topic always run one at a time, in order. Across its topics, a client runs several uploads
-at once, and adapts how many with additive increase, multiplicative decrease (AIMD):
+**What.** A topic's uploads run one at a time, in order, and across topics a client adapts how many run at once with
+additive increase, multiplicative decrease (AIMD), halving when the store reports a segment upload throttled.
 
-- it starts at 4, or at `avro-file.upload.max-concurrency` (16) if that is lower;
-- it adds one after a round of as many successful uploads at the limit as the limit, up to
-  `avro-file.upload.max-concurrency`;
-- it halves when a segment upload is throttled or times out, at most once a second, and never goes below 1.
-
-A store reports throttling through `AvroStore.onThrottled`: `gcs` on a 429 or 503 or a timeout of a segment upload
-attempt, `s3` on a 503 or 429 or a timeout of a conditional segment put. Reads, metadata writes and getting a token
-are not reported.
-
-**Why.** Buckets limit request rates, and the right number of concurrent uploads depends on the bucket and the
-network. AIMD finds it without configuration: it backs off quickly when the store pushes back and grows slowly when
-it does not. Only segment uploads count, because a busy read or a busy metadata entry says nothing about upload
-capacity.
+**Why.** The right number of concurrent uploads depends on the bucket and the network, and AIMD finds it without
+configuration.
 
 **Read more.**
 [Avro engine: upload concurrency (AIMD)](modules/rawdata-client-provider-avro.md#upload-concurrency-aimd),
@@ -611,14 +512,10 @@ capacity.
 
 ### Checksums
 
-**What.** Every segment upload to GCS and S3 carries the CRC32C of its bytes (`X-Goog-Hash: crc32c=…` on GCS,
-`x-amz-checksum-crc32c` on S3), and the service refuses bytes that changed on the way; the retry sends them again.
-After a failed precondition, `gcs` and `s3` compare the stored object's size and CRC32C with their own bytes, and only
-if both match compare the bytes themselves: equal bytes mean the client's own upload succeeded and its response was
-lost.
+**What.** Every segment upload to GCS and S3 carries the CRC32C of its bytes, so the service refuses bytes damaged on
+the way, and the same checksum tells a lost response from another writer.
 
-**Why.** A damaged segment would be a permanent error in an append-only topic, so it is stopped at the door. The
-cheap checksum comparison avoids downloading a segment to tell a lost response from another writer.
+**Why.** A damaged segment would be a permanent error in an append-only topic, so it is stopped at the door.
 
 **Read more.** [Avro engine: checksum](modules/rawdata-client-provider-avro.md#checksum),
 [gcs: the CRC32C upload hash](modules/rawdata-client-provider-gcs.md#the-crc32c-upload-hash),
@@ -630,20 +527,9 @@ writer](modules/rawdata-client-provider-s3.md#telling-a-lost-response-from-anoth
 ### The TCK
 
 **What.** The TCK (technology compatibility kit, `rawdata-client-tck`) is the provider contract written as abstract
-JUnit 6 tests. `RawdataClientContractTest` checks everything an application can see through the API;
-`AvroClientContractTest` adds the upload window; `AvroStoreContractTest` checks an `AvroStore` directly. A provider's
-test class extends one, describes the provider through hooks (`configuration()`, `clientsShareTheStore()`,
-`missingStoreConfiguration()`, `holdPublishes(client, topic)`, `awaitPublished(client, topic)`), and runs every inherited
-test.
-
-A provider is compliant only if it passes the TCK unchanged: no skipped, overridden or edited test. Hooks describe a
-provider; they never relax a behaviour. Two rules follow:
-
-- A behaviour test goes in the TCK, never in one provider's tests, which only check internals: SQL, files and
-  objects, configuration, credentials.
-- The limits are the same in every provider for a given configuration, and the API checks them: a position and a
-  publish call as configured (`rawdata.limits.*`, default 2000 bytes and 256 MiB), a metadata key of at most 127
-  bytes. A provider declares no limits of its own.
+JUnit 6 tests: `RawdataClientContractTest` checks everything an application can see through the API.
+A provider's test class extends it and runs every inherited test; a provider is compliant only if it passes them
+unchanged ([TCK: compliance means passing unchanged](modules/rawdata-client-tck.md#compliance-means-passing-unchanged)).
 
 **Why.** Providers can be swapped only if they behave the same. One set of tests, run against every provider, is the
 proof, and the reason [code tested against one provider holds for another](tutorial.md#step-12-switch-the-store).
@@ -668,26 +554,21 @@ proof, and the reason [code tested against one provider holds for another](tutor
 | `rawdata-copy-util` | `io.descoped.rawdata.copy` |
 | `rawdata-bridge` | `io.descoped.rawdata.bridge` |
 
-An application module needs only `requires io.descoped.rawdata.api;`. The API declares
-`uses RawdataClientInitializer`, so provider modules that no module requires are still resolved and found. Everything
-on the class path works too. CI's JPMS smoke test (`src/it/jpms/run.sh`) checks both layouts.
+What an application module requires, and how it runs on the module path or the class path, is in
+[logging and the module path](logging-and-the-module-path.md#the-module-path).
 
 **Why.** Applications choose their own layout. With both `provides` and `META-INF/services`, a provider works either
 way. A module whose exported API shows another module's types `requires transitive` it, so an application's
 `requires` list stays short: the API brings `io.descoped.service.provider.api`, for its `ProviderException`.
-
-**Pitfall.** The provider modules export nothing. To call `AvroRawdataClient.flush` on the module path, add
-`requires io.descoped.rawdata.provider.avro;`.
 
 **Read more.** [Logging and the module path](logging-and-the-module-path.md#the-module-path),
 [Building and testing: the JPMS smoke test](building-and-testing.md#the-jpms-smoke-test).
 
 ### Copying
 
-**What.** `RawdataCopy.copy(from, to, batchSize, targetLimits, idleTimeout)` copies from a consumer to a producer in
-batches, in calls that fit the target's publish limit, keeping ids and order, until the source has had nothing new for the idle timeout. The copy tool, `rawdata-copy`, is a
-command-line program on top of it that copies topics between any two providers and resumes after the target's last
-id.
+**What.** `RawdataCopy.copy` copies from a consumer to a producer, keeping ids and order. The copy tool,
+`rawdata-copy`, is a command-line program on top of it that copies topics between any two providers and resumes after
+the target's last id.
 
 **Why.** Because every provider keeps the same contract and ids are kept, a copy is the way to move a system from one
 store or cloud to another. Resuming after the target's last id makes a copy safe to run again, as long as nothing

@@ -46,35 +46,10 @@ version, excluded from Avro, so that each resolves to one version (see [dependen
 
 ### Through a provider
 
-The smallest working setup is the `filesystem` provider: two folders on a local disk. `gcs` and `s3` behave the same;
-only the store keys differ.
-
-```java
-Map<String, String> configuration = Map.of(
-        RawdataClient.PROVIDER_KEY, "filesystem",              // "rawdata.client.provider"
-        "filesystem.storage-folder", "/var/lib/rawdata/store", // the segments: the provider's "bucket"
-        "local-temp-folder", "/var/lib/rawdata/buffer",        // the upload windows: a local disk
-        "avro-file.max.seconds", "10");                        // upload at least every 10 seconds
-
-try (RawdataClient client = RawdataClient.create(configuration)) {
-    try (RawdataProducer producer = client.producer("invoices")) {
-        producer.publish(
-                RawdataMessage.builder().position("invoice-1001").put("document", invoice1001).build(),
-                RawdataMessage.builder().position("invoice-1002").put("document", invoice1002).build());
-    } // close() uploads the open window and waits: the two messages are now segment 0, visible to every reader
-
-    try (RawdataConsumer consumer = client.consumer("invoices")) {
-        for (RawdataMessage message : consumer.receiveUpTo(100, Duration.ofSeconds(5))) {
-            System.out.println(message.id() + " " + message.position());
-        }
-    }
-}
-```
-
-The one thing to take from it: **`publish` returning does not make a message visible.** It is in a local upload
-window until the window is uploaded, which happens after `avro-file.max.seconds`, when the window reaches
-`avro-file.max.bytes`, or when a producer of the topic or the client closes. [How it works](#how-it-works) explains
-why.
+The smallest working setup is the `filesystem` provider, two folders on a local disk: see its
+[quick start](rawdata-client-provider-filesystem.md#quick-start). `gcs` and `s3` behave the same; only the store keys
+differ. `publish` returning does not make a message visible: it is in a local [upload window](#upload-window) until
+the window is uploaded ([the life of a message](#the-life-of-a-message)).
 
 To make published messages visible without closing anything, for example in a test, flush the topic:
 
@@ -132,6 +107,14 @@ A window file goes through three states, visible in its name:
 | `.lock` | the writer's lock on the folder |
 
 `<segment>` is the segment number in 19 digits, so the names sort in segment order.
+
+When a client creates its first producer of a topic, it takes an exclusive lock on
+`<local-temp-folder>/<topic folder>/.lock` (`FileChannel.tryLock`) and holds it until the topic's writer closes. A
+second client that tries to write the topic from the same folder, in this JVM or another, fails with
+`The buffer folder <folder> of topic '<topic>' is in use by another client: only one process may write a topic`.
+The lock protects the buffer, not the topic: processes with folders of their own are kept apart by the segment
+numbers ([one writer per topic](#one-writer-per-topic)). The lock file stays after the lock is released and holds no
+data. A client that only reads never takes the lock and writes nothing in the folder.
 
 ### Block
 
@@ -301,7 +284,11 @@ Starting somewhere else:
 | `consumer(topic, id)`, a cursor from `cursorOf(topic, id, inclusive)` | as 2.x: binary search over the segments' `last-id`s, from their headers, to the first segment whose `first-id` is at or below the id; there it finds the message with the id and reads everything after it in segment order, also a lower id published later; if no uploaded segment holds the id (its message is still in an open window, for example), it starts as a seek, at the first id at or past it | one header (an 8 KiB range) per step |
 | `seek(timestamp)` | as an id: the beginning of that millisecond, inclusive | as above |
 | `cursorOf(topic, position, inclusive, approxTimestamp, tolerance)` | from the segment reaching `approxTimestamp - tolerance`, reads messages until one has the position or an id past `approxTimestamp + tolerance`, as 2.x did; so a message whose id is in the range but that was published after a higher id is not found | streams the segments in the time range; throws `RawdataNoSuchPositionException` if not found |
-| `lastMessage(topic)` | the tail's segment: header, then its last block only | two small reads; `null` for an empty topic |
+| `lastMessage(topic)` | the tail's segment: header, then its last block only, which must fill the rest of the segment exactly and end with an id no greater than the header's `last-id` | two small reads; `null` for an empty topic |
+
+A header read is the store's `open` and one range of 8 KiB: on `gcs` that is one ranged request, whose answer also
+names the object's generation and size; on `s3` a `HEAD` for the size and ETag, and on `filesystem` the file's
+attributes, then the range.
 
 **Finding the tail.** Segments have no gaps, so the client probes `exists` forward from the last segment it saw, in
 doubling steps (n+1, n+2, n+4…), then halves the step between the last that exists and the first that does not. A
@@ -346,7 +333,7 @@ These keys are read by `AvroUploadWindow.of`, the same in `filesystem`, `gcs` an
 
 | Key | Default | Meaning |
 |---|---|---|
-| `local-temp-folder` | none, required | where windows are buffered: a local disk, one folder per topic. Made absolute and created if missing. |
+| `local-temp-folder` | none, required | where windows are buffered: a local disk, one folder per topic. Made absolute and created if missing. Required also by a client that only reads, which writes nothing there. |
 | `avro-file.max.seconds` | `60` | the longest a window stays open, in seconds. Bounds how late a message becomes visible, and how much a lost disk loses. |
 | `avro-file.max.bytes` | `67108864` (64 MiB) | the size at which a window closes, checked after each call; a window exceeds it by at most its last call; at most `1073741824` (1 GiB), as an upload holds the whole window in memory |
 | `avro-file.sync.interval` | `524288` (512 KiB) | how many bytes are written to a window between forcing it to disk; also sizes Avro's block buffer and the blocks of a window that recovery encodes again; every publish call still ends its own block |
@@ -361,12 +348,8 @@ its page); `gcs` and `s3` also read `retry.max-seconds` (60) through `AvroConfig
 the store retries a failed request, in seconds of waiting between its attempts. An upload that still fails counts
 toward the [circuit breaker](#failures).
 
-Values are read as [dynamic-configuration](https://github.com/descoped/dynamic-configuration) reads them
-(`AvroConfiguration`):
-- numbers are strict: `60`, not `60s` and not ` 60`; a blank number is an error, not the default;
-- a default covers a missing key, never a malformed value;
-- every error is an `IllegalArgumentException` that names its key, for example
-  `Configuration 'avro-file.max.seconds' must be a whole number: '60s'`.
+Values are read by `AvroConfiguration` under [the value rules](../concepts.md#the-value-rules) of
+dynamic-configuration.
 
 So an application can pass `config.asMap()` or `config.subset(..)` from dynamic-configuration to
 `RawdataClient.create`.
@@ -396,14 +379,17 @@ What the engine relies on, and what [`AvroStoreContractTest`](rawdata-client-tck
 |---|---|
 | `create(topic, segment, content)` | create the segment **only if it does not exist**, atomically, so readers see all of it or nothing. Return `false`, writing nothing, if it exists with other bytes; return `true` if it now holds these bytes (also when a retry after a lost response finds its own write). |
 | `open(topic, segment)` | return the segment pinned to the object found now (`size()`, `read(offset, length)`, short only at the end), or empty. It must hold no open resources. |
-| `exists(topic, segment)` | say whether it exists; called often, so make it cheap |
+| `exists(topic, segment)` | say whether it exists; called often, so make it cheap (a HEAD, a stat) |
 | `metadataNames`, `readMetadata`, `writeMetadata`, `deleteMetadata` | keep the metadata entries; a write replaces the value atomically; a delete of a missing entry does nothing; a name too long for the store is refused with `IllegalArgumentException` |
 | `onThrottled(listener)` | optional: call the listener on each throttled attempt of a segment upload (a 429, a 503, a timeout), also one the store retries; never for reads or metadata |
 | `close()` | release clients and pools; called once, by the client |
 
 Store failures are `IOException`s; the client wraps them in `RawdataException`. A missing bucket or folder is a
-failure, never an empty topic. Topic names reach the store validated and are case-sensitive. An Avro file carries a
-random sync marker, so equal bytes on a retry mean the write was yours.
+failure, never an empty topic. Topic names reach the store validated and are case-sensitive; metadata names reach it
+as `k` plus the lowercase hex of the key's UTF-8 bytes. An Avro file carries a random sync marker, so equal bytes on a
+retry mean the write was yours. The create must be conditional (a hard link on a file system, `ifGenerationMatch=0`
+on GCS, `If-None-Match: *` on S3): an upload, then a check, is not enough, as it would overwrite another writer's
+segment.
 
 ## Failures
 
@@ -514,11 +500,10 @@ still 0 is an open window, never a segment, and a reader refuses it. Filling in 
 bytes that happen to contain the header's keys do no harm.
 
 Where segments live is the store's business: for example
-`<storage-folder>/<topic folder>/segments/0000000000000000000.avro` in `filesystem`, and an object per segment under
-the prefix in `gcs` and `s3` (see each provider's page). Topic folders on a local disk, in the store of `filesystem`
-and in `local-temp-folder`, are named by `AvroTopicFolders`: `^` and the lower-case letter for each upper-case
-letter, `^` after a trailing `.`, `~` before a Windows device name, so topics that differ only by case stay apart on
-case-insensitive file systems.
+`<storage-folder>/<topic folder>/segments/0000000000000000000.avro` in `filesystem`, and the object
+`<prefix><topic>/segments/0000000000000000000.avro` in `gcs` and `s3` (see each provider's page).
+`AvroTopicFolders` names topic folders in the store of `filesystem` and in `local-temp-folder`
+([the topic folder](rawdata-client-provider-filesystem.md#the-topic-folder)).
 
 ## Troubleshooting
 
@@ -529,6 +514,7 @@ case-insensitive file systems.
 | `close()` throws "Waiting for the uploads of topic … timed out" | the store did not take the windows within `avro-file.close-timeout-seconds` | nothing is lost: the windows stay in `local-temp-folder` and the next writer uploads them; raise the limit within your platform's grace period |
 | "The store is unavailable: uploads of topic … are held back by the circuit breaker" | uploads failed `avro-file.upload.circuit-breaker.failures` times in a row (an outage, a missing permission) | nothing is lost; fix the store and publish again: the same client uploads the waiting windows once a trial succeeds; the log has the failures |
 | `RawdataWriterConflictException` | another process wrote the topic, or a leftover window no longer fits | find and stop the second writer; see [one writer per topic](../contract.md#one-writer-per-topic) |
+| A publish, flush or close throws "The writer of topic … failed" | the local disk failed, or an `Error` such as out of memory | the windows not uploaded stay sealed in `local-temp-folder`; fix the cause and create a client again: its first producer of the topic uploads them, in order |
 | "The buffer folder … is in use by another client" | two clients share a topic's folder in `local-temp-folder` | give each process its own folder |
 | `*.invalid` files in `local-temp-folder` | windows set aside after a conflict, or damaged on disk | look at them with any Avro tool if you need to; delete them when you no longer need them |
 | `OutOfMemoryError` under load | up to `max-concurrency` × `max.bytes` of windows in heap | raise the heap, or lower `avro-file.upload.max-concurrency` or `avro-file.max.bytes` |
@@ -558,28 +544,8 @@ See [building and testing](../building-and-testing.md).
 
 ### Testing code that uses it
 
-- Use the `filesystem` provider on a JUnit `@TempDir`: it needs no Docker and behaves exactly as `gcs` and `s3`.
-- Make messages visible before you assert on them: close the producer, or call `flush`:
-
-  ```java
-  @TempDir
-  Path folder;
-
-  @Test
-  void readsWhatWasPublished() throws Exception {
-      Map<String, String> configuration = Map.of(
-              RawdataClient.PROVIDER_KEY, "filesystem",
-              "filesystem.storage-folder", folder.resolve("store").toString(),
-              "local-temp-folder", folder.resolve("buffer").toString());
-      try (RawdataClient client = RawdataClient.create(configuration)) {
-          client.producer("t").publish(RawdataMessage.builder().position("a").put("k", new byte[]{1}).build());
-          ((AvroRawdataClient) client).flush("t");
-          assertEquals("a", client.lastMessage("t").position());
-      }
-  }
-  ```
-
-  The cast needs `rawdata-client-provider-avro` on the test compile path; without it, close the producer instead.
+- Use the `filesystem` provider on a JUnit `@TempDir`, and close the producer or call `flush` before you assert: see
+  [testing your own code with it](rawdata-client-provider-filesystem.md#testing-your-own-code-with-it).
 - To test a provider of your own on the engine, extend `AvroStoreContractTest` with your store and
   `AvroClientContractTest` with your configuration ([writing a provider](../writing-a-provider.md#the-contract-tests)).
 

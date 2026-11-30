@@ -118,12 +118,9 @@ Each concept is the Java API's, through the bridge; [concepts](../concepts.md) e
   or nil ([cursor and seek](../concepts.md#cursor-and-seek)).
 - **Metadata.** `Client.Metadata(topic)` holds the topic's named binary values, such as a checkpoint: `Keys`, `Get`,
   `Put`, `Remove`. A key is at most 127 bytes in UTF-8 ([metadata](../contract.md#metadata)).
-- **Visibility and durability.** A `Publish` that returned survives a crash of the process in `postgres`,
-  `filesystem`, `gcs` and `s3`; `memory` loses its topics with its client, and `discard` keeps nothing. `memory` and
-  `postgres` make a message visible when `Publish` returns. `filesystem`, `gcs` and `s3`
-  write it to an upload window in `local-temp-folder`, and consumers see it once the window is uploaded: after
-  `avro-file.max.seconds` (60 by default) or `avro-file.max.bytes`, on `Client.Flush(ctx, topic)`, or when the
-  producer or the client closes ([visibility and durability](../concepts.md#visibility-and-durability)).
+- **Visibility and durability.** Whether a `Publish` survives a crash, and when consumers see it, depend on the
+  provider ([visibility and durability](../concepts.md#visibility-and-durability)). In `filesystem`, `gcs` and `s3`,
+  `Client.Flush(ctx, topic)` uploads the topic's window at once, as closing its producer does.
 
 ## How it works
 
@@ -179,10 +176,9 @@ the other calls waiting, or for its context. A request larger than 64 MiB goes a
 A cleanup of a collected handle never waits.
 
 On the reading side, `ReceiveUpTo` waits at most `timeout` for the first message, then takes those already there, up
-to `limit` messages and 16 MiB together, or one larger message. It waits in the bridge in slices of at most a second,
-so a receive whose context ends holds the consumer a second at most. A batch is acknowledged with the next receive,
-and only once it was returned, so a receive that fails or returns because its context ended loses nothing: the next
-receive gets the same messages.
+to `limit` messages. It waits in the bridge in slices of at most a second, so a receive whose context ends holds the
+consumer a second at most. How large an answer may be, and why a receive that fails or ends loses nothing, are on the
+bridge's page ([what a host can rely on](rawdata-bridge.md#what-a-host-can-rely-on)).
 
 ### Closing handles
 
@@ -282,7 +278,7 @@ are skipped without it.
 |---|---|
 | `codec_test.go` | the codec against Google's protobuf and `rawdata_bridge.proto` (compiled at test time with protocompile): messages and requests it reads, responses it writes, the call, result and error numbers; ids; the runtime lookup; archives unpacked only inside their folder; the pinned runtime downloaded and started (only with `RAWDATA_CHECK_DOWNLOAD`, in the publish workflow) |
 | `connection_test.go` | the connection against a fake bridge (the test binary itself, needing no runtime): a call returns when its context ends while the bridge reads nothing; publishes are written in the order sent and a `Publication` is waited for any number of times; a handle opened for a call that gave up is closed; a producer is closed once, whether closed or collected; `Close` writes what is queued before ending the input; a call after the bridge exited says how it ended (its exit status), also when a write failed first |
-| `conformance_test.go` | the scenario every language client runs, on the `filesystem` provider: the reference flow, cursors and seek, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, concurrent publishes on `memory`, and a receive whose context ends that loses nothing |
+| `conformance_test.go` | the [scenarios every language client runs](rawdata-bridge.md#writing-a-host-client), on the `filesystem` provider; concurrent publishes on `memory`; and a receive whose context ends that loses nothing |
 
 `.github/workflows/clients-go.yml` builds the bridge and a filesystem runtime from the same commit, then runs gofmt,
 vet, `go fix -diff` (no modernization left undone), staticcheck, govulncheck, `go mod tidy -diff` and the tests with

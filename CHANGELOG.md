@@ -7,6 +7,8 @@
   reference), the bridge page shows how a language client uses the bridge, and a new page, "Other languages"
   (`docs/languages.md`), puts the four clients side by side. The site's landing page describes the client as ordered
   event streams on object storage, an append-only log, for Java and the four languages.
+  Each fact now has one home page (concepts for the ideas, contract for the guarantees, a module page for what is
+  its own); other pages give a sentence and a link instead of repeating it.
 - bridge (new module `rawdata-bridge`): the rawdata client for Rust, Go, Python and TypeScript. A host starts the
   bridge as a child process and talks to it on its standard input and output, with length-delimited protobuf
   messages (`rawdata_bridge.proto`): client, producer, consumer, cursor and metadata calls, one request per API call,

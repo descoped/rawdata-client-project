@@ -1,8 +1,8 @@
 import { defineKranthoConfig } from '@krantho/config'
 
 const description =
-  'A Java library that writes and reads ordered streams of raw data messages through one API, kept in PostgreSQL, ' +
-  'a local folder, Google Cloud Storage or Amazon S3.'
+  'Ordered event streams on object storage: an append-only log of events with their data and per-topic metadata, ' +
+  'kept in Amazon S3, Google Cloud Storage, a local folder or PostgreSQL, for Java 17, Rust, Python, TypeScript and Go.'
 
 /**
  * The site of the rawdata client: a landing page and the documentation. The documentation pages are the markdown files
@@ -36,8 +36,9 @@ export default defineKranthoConfig({
             name: 'Descoped Rawdata Client',
             description,
             applicationCategory: 'DeveloperApplication',
-            operatingSystem: 'Any with Java 17 or later',
-            programmingLanguage: 'Java',
+            // Java needs Java 17; the other clients download a runtime built for these platforms (runtimes.yml)
+            operatingSystem: 'Java: any with Java 17 or later; Rust, Python, TypeScript and Go: Linux (x64, arm64), macOS (arm64), Windows (x64)',
+            programmingLanguage: ['Java', 'Rust', 'Python', 'TypeScript', 'Go'],
             license: 'https://www.apache.org/licenses/LICENSE-2.0',
             author: { '@type': 'Organization', name: 'Descoped', url: 'https://descoped.io' },
           },

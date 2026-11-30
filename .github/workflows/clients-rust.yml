@@ -13,6 +13,8 @@ on:
       - 'rawdata-client-provider-avro/**'
       - 'rawdata-client-provider-filesystem/**'
       - 'pom.xml'
+      - 'mvnw'
+      - '.mvn/**'
       - '.github/workflows/clients-rust.yml'
   push:
     branches: [master]
@@ -23,6 +25,8 @@ on:
       - 'rawdata-client-provider-avro/**'
       - 'rawdata-client-provider-filesystem/**'
       - 'pom.xml'
+      - 'mvnw'
+      - '.mvn/**'
       - '.github/workflows/clients-rust.yml'
 
 permissions:

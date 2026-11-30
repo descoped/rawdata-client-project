@@ -50,6 +50,7 @@
 //!
 //! - `download` (default): download the prebuilt runtime on first use.
 //! - `tokio`: `AsyncClient`, an async API.
+#![warn(missing_docs)]
 
 mod client;
 mod connection;

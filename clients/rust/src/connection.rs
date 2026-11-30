@@ -66,14 +66,21 @@ impl Connection {
             .ok_or_else(|| Error::runtime("The bridge has no standard error"))?;
         let waiting = Arc::new(Mutex::new(Waiting::default()));
         let reading = Arc::clone(&waiting);
-        std::thread::Builder::new()
-            .name("rawdata-bridge-reader".into())
-            .spawn(move || read_answers(stdout, &reading))
-            .map_err(|e| Error::io("Starting the bridge's reader", e))?;
-        std::thread::Builder::new()
+        let threads = std::thread::Builder::new()
             .name("rawdata-bridge-log".into())
             .spawn(move || forward_log(stderr))
-            .map_err(|e| Error::io("Starting the bridge's log", e))?;
+            .map_err(|e| Error::io("Starting the bridge's log", e))
+            .and_then(|_| {
+                std::thread::Builder::new()
+                    .name("rawdata-bridge-reader".into())
+                    .spawn(move || read_answers(stdout, &reading))
+                    .map_err(|e| Error::io("Starting the bridge's reader", e))
+            });
+        if let Err(e) = threads {
+            let _ = child.kill(); // no bridge left running without its reader
+            let _ = child.wait();
+            return Err(e);
+        }
         Ok(Connection {
             stdin: Mutex::new(stdin),
             child: Mutex::new(child),

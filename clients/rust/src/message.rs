@@ -27,7 +27,8 @@ impl Id {
         self.0[..6].iter().fold(0u64, |time, byte| time << 8 | u64::from(*byte))
     }
 
-    /// The lowest UUIDv7 id of a millisecond: every id given at or after it orders at or after it.
+    /// The lowest UUIDv7 id of a millisecond: every id given at or after it orders at or after it. A UUIDv7 holds 48
+    /// bits of time (until the year 10889); the bits above them are left out.
     pub fn beginning_of(timestamp_millis: u64) -> Id {
         let mut bytes = [0u8; 16];
         bytes[..6].copy_from_slice(&timestamp_millis.to_be_bytes()[2..]);
@@ -58,16 +59,27 @@ impl fmt::Debug for Id {
 impl FromStr for Id {
     type Err = crate::Error;
 
-    /// Parses the hyphenated form, such as `0190f5a2-7c1e-7d3a-9f00-0123456789ab`.
+    /// Parses the hyphenated form, such as `0190f5a2-7c1e-7d3a-9f00-0123456789ab`: 32 hex digits, with hyphens
+    /// at 8, 13, 18 and 23 and nowhere else.
     fn from_str(text: &str) -> crate::Result<Id> {
-        let hex: String = text.chars().filter(|c| *c != '-').collect();
         let wrong = || crate::Error::new(crate::ErrorKind::InvalidArgument, format!("Not a UUID: {text}"));
-        if hex.len() != 32 || text.len() != 36 {
+        let given = text.as_bytes();
+        if given.len() != 36 {
             return Err(wrong());
         }
+        let mut digits = Vec::with_capacity(32);
+        for (i, c) in given.iter().enumerate() {
+            match (matches!(i, 8 | 13 | 18 | 23), *c) {
+                (true, b'-') => {}
+                (false, c) if c.is_ascii_hexdigit() => digits.push(c),
+                _ => return Err(wrong()),
+            }
+        }
+        let value = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8; // every digit is ASCII hex
         let mut bytes = [0u8; 16];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| wrong())?;
+        let (pairs, _) = digits.as_chunks::<2>();
+        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+            *byte = value(*high) << 4 | value(*low);
         }
         Ok(Id(bytes))
     }
@@ -215,6 +227,20 @@ mod tests {
         );
         assert!("not-a-uuid".parse::<Id>().is_err());
         assert!("0190f5a27c1e7d3a9f000123456789ab0000".parse::<Id>().is_err());
+        assert!(
+            "0é90f5a27c1e7d3a9f000123456789a-b-c-d".parse::<Id>().is_err(),
+            "no panic on a character of several bytes"
+        );
+        assert!("0190f5a2-7c1e-7d3a-9f00-0123456789+b".parse::<Id>().is_err(), "no sign");
+        assert!(
+            "0190f5a27-c1e-7d3a-9f00-0123456789ab".parse::<Id>().is_err(),
+            "hyphens in their places"
+        );
+        assert_eq!(
+            "0190F5A2-7C1E-7D3A-9F00-0123456789AB".parse::<Id>().unwrap(),
+            id,
+            "uppercase hex"
+        );
         assert_eq!(Id::from_slice(&[1; 15]), None);
         let start = Id::beginning_of(1_700_000_000_000);
         assert_eq!(start.timestamp_millis(), 1_700_000_000_000);

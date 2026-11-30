@@ -86,7 +86,9 @@ pub struct AsyncProducer {
 
 impl AsyncProducer {
     /// Publishes messages and waits until the provider wrote them. The publishes of a producer are written in the
-    /// order they are sent, also when several are awaited together.
+    /// order they are sent, also when several are awaited together: to keep that order, the request is written to the
+    /// bridge's input on the calling task, before the first await, so a very large publish (up to 512 MiB) holds
+    /// its tokio worker for the write. The wait for the answer runs on the blocking pool.
     pub async fn publish(&self, messages: Vec<Message>) -> Result<()> {
         let publication = self.producer.send(&messages)?; // sent now, in the caller's order
         blocking(move || publication.wait()).await

@@ -18,6 +18,7 @@ let client = Client::builder()
     .open()?;
 let producer = client.producer("events")?;
 producer.publish(&[Message::new("event-1").with_data("payload", b"hello".to_vec())])?;
+client.flush("events")?; // a message is visible once its upload window is uploaded
 
 let consumer = client.consumer("events", None)?;
 let messages = consumer.receive_up_to(100, Duration::from_secs(5))?;
@@ -39,9 +40,13 @@ In production, put the runtime in the image and set `RAWDATA_BRIDGE_RUNTIME`, so
 application starts:
 
 ```dockerfile
-ADD https://github.com/descoped/rawdata-client-project/releases/download/v3.2.0/rawdata-bridge-runtime-3.2.0-linux-x64.tar.gz /opt/
+ARG RAWDATA=https://github.com/descoped/rawdata-client-project/releases/download/v3.2.0/rawdata-bridge-runtime-3.2.0-linux-x64.tar.gz
+RUN curl -fsSLO "$RAWDATA" && curl -fsSLO "$RAWDATA.sha256" && sha256sum -c "${RAWDATA##*/}.sha256" \
+    && tar -xzf "${RAWDATA##*/}" -C /opt && rm "${RAWDATA##*/}"*
 ENV RAWDATA_BRIDGE_RUNTIME=/opt/rawdata-bridge-runtime-3.2.0-linux-x64
 ```
+
+(`linux-arm64` on an arm host.)
 
 To choose the JDK (vendor, version, security patches) and the providers, build the runtime yourself with any JDK 17
 or later:

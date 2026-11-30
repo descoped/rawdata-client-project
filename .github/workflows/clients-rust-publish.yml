@@ -54,6 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" Cargo.toml
+          cargo metadata --format-version 1 > /dev/null  # the lock file takes the new version, nothing else
           {
             echo '//! The SHA-256 of the prebuilt bridge runtime of this version, per platform, from the GitHub release.'
             echo ''

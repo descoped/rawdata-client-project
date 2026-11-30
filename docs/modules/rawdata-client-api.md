@@ -548,7 +548,7 @@ extends `AutoCloseable`; one thread at a time.
 | `String topic()` | |
 | `RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException` | the next message, or null on timeout |
 | `List<RawdataMessage> receiveUpTo(int maxMessages, Duration timeout) throws InterruptedException` | a batch, possibly empty |
-| `CompletableFuture<? extends RawdataMessage> receiveAsync()` | one outstanding at a time |
+| `CompletableFuture<RawdataMessage> receiveAsync()` | one outstanding at a time; a future cancelled, timed out or completed by the caller takes no message |
 | `void seek(long timestamp)` | to the first message at or after the time |
 | `boolean isClosed()`, `void close()` | closing wakes a waiting receive |
 

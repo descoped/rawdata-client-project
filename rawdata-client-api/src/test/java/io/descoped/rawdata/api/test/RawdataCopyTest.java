@@ -254,7 +254,7 @@ class RawdataCopyTest {
         }
 
         @Override
-        public CompletableFuture<? extends RawdataMessage> receiveAsync() {
+        public CompletableFuture<RawdataMessage> receiveAsync() {
             return consumer.receiveAsync();
         }
 

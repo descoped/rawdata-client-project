@@ -1,0 +1,2 @@
+# cargo deny check advisories, in CI: every dependency in Cargo.lock against the RustSec advisory database.
+[advisories]

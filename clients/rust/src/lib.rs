@@ -45,12 +45,22 @@
 //!   last clone sends the same close without waiting, and the bridge finishes on its own.
 //! - Only one process writes a topic: a second one fails with [`ErrorKind::WriterConflict`].
 //! - A receive that fails or is cancelled on this side loses no message: the bridge answers it again.
+//! - No call writes to the bridge itself: requests are queued in the order they are sent and written by a thread of
+//!   the connection's own. A call waits only for its turn while 64 MiB of requests wait for the bridge, and a `Drop`
+//!   never waits. A bridge that stops reading blocks no `Drop`, and no task of the async API.
+//!
+//! ## Errors
+//!
+//! Every call fails with [`ErrorKind::Closed`] if the client is closed, [`ErrorKind::BridgeEnded`] if the bridge
+//! ended (it exited, crashed or was killed: the message says how), [`ErrorKind::Rawdata`] if the store failed, and
+//! [`ErrorKind::InvalidArgument`] or [`ErrorKind::NullArgument`] for an argument the API refuses. A call's own
+//! failures are on its documentation.
 //!
 //! ## Features
 //!
 //! - `download` (default): download the prebuilt runtime on first use.
-//! - `tokio`: `AsyncClient`, an async API.
-#![warn(missing_docs)]
+//! - `tokio`: `AsyncClient`, an async API whose calls await their turn and their answer without a thread, and
+//!   whose futures are cancel-safe.
 
 mod client;
 mod connection;
@@ -64,7 +74,7 @@ mod checksums;
 #[cfg(feature = "tokio")]
 mod asynchronous;
 
-#[allow(clippy::all, clippy::pedantic, missing_docs)]
+#[allow(clippy::all, clippy::pedantic, missing_docs, dead_code)]
 mod pb {
     include!("generated/descoped.rawdata.bridge.v1.rs");
 }
@@ -75,4 +85,4 @@ pub use message::{Id, Message};
 pub use runtime::RUNTIME_ENV;
 
 #[cfg(feature = "tokio")]
-pub use asynchronous::{AsyncClient, AsyncConsumer, AsyncProducer};
+pub use asynchronous::{AsyncClient, AsyncConsumer, AsyncMetadata, AsyncProducer};

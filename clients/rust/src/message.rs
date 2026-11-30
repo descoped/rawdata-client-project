@@ -8,6 +8,7 @@ pub struct Id([u8; 16]);
 
 impl Id {
     /// An id of its 16 bytes.
+    #[must_use]
     pub fn from_bytes(bytes: [u8; 16]) -> Id {
         Id(bytes)
     }
@@ -18,20 +19,23 @@ impl Id {
     }
 
     /// The id's 16 bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
 
     /// The Unix time in milliseconds of a UUIDv7 id: its first 48 bits.
-    pub fn timestamp_millis(&self) -> u64 {
-        self.0[..6].iter().fold(0u64, |time, byte| time << 8 | u64::from(*byte))
+    #[must_use]
+    pub fn timestamp_millis(&self) -> i64 {
+        self.0[..6].iter().fold(0i64, |time, byte| time << 8 | i64::from(*byte))
     }
 
     /// The lowest UUIDv7 id of a millisecond: every id given at or after it orders at or after it. A UUIDv7 holds 48
-    /// bits of time (until the year 10889); the bits above them are left out.
-    pub fn beginning_of(timestamp_millis: u64) -> Id {
+    /// bits of time (until the year 10889); the bits above them are left out, and a time before 1970 is 1970.
+    #[must_use]
+    pub fn beginning_of(timestamp_millis: i64) -> Id {
         let mut bytes = [0u8; 16];
-        bytes[..6].copy_from_slice(&timestamp_millis.to_be_bytes()[2..]);
+        bytes[..6].copy_from_slice(&timestamp_millis.max(0).to_be_bytes()[2..]);
         bytes[6] = 0x70; // version 7
         bytes[8] = 0x80; // variant
         Id(bytes)
@@ -75,7 +79,7 @@ impl FromStr for Id {
                 _ => return Err(wrong()),
             }
         }
-        let value = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8; // every digit is ASCII hex
+        let value = |c: u8| (c as char).to_digit(16).and_then(|d| u8::try_from(d).ok()).unwrap_or(0); // ASCII hex
         let mut bytes = [0u8; 16];
         let (pairs, _) = digits.as_chunks::<2>();
         for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
@@ -109,24 +113,28 @@ impl Message {
     }
 
     /// The message with this id.
+    #[must_use]
     pub fn with_id(mut self, id: Id) -> Message {
         self.id = Some(id);
         self
     }
 
     /// The message in this ordering group.
+    #[must_use]
     pub fn with_ordering_group(mut self, group: impl Into<String>) -> Message {
         self.ordering_group = Some(group.into());
         self
     }
 
     /// The message with this sequence number in its ordering group.
+    #[must_use]
     pub fn with_sequence_number(mut self, sequence_number: i64) -> Message {
         self.sequence_number = sequence_number;
         self
     }
 
     /// The message with a content under a key, replacing one of the same key.
+    #[must_use]
     pub fn with_data(mut self, key: impl Into<String>, value: impl Into<Vec<u8>>) -> Message {
         let key = key.into();
         let value = value.into();
@@ -138,26 +146,31 @@ impl Message {
     }
 
     /// The id; `None` for a message to publish that the provider gives one.
+    #[must_use]
     pub fn id(&self) -> Option<Id> {
         self.id
     }
 
     /// The ordering group, if any.
+    #[must_use]
     pub fn ordering_group(&self) -> Option<&str> {
         self.ordering_group.as_deref()
     }
 
     /// The sequence number in the ordering group.
+    #[must_use]
     pub fn sequence_number(&self) -> i64 {
         self.sequence_number
     }
 
     /// The position.
+    #[must_use]
     pub fn position(&self) -> &str {
         &self.position
     }
 
     /// The content under a key.
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&[u8]> {
         self.data
             .iter()
@@ -171,6 +184,7 @@ impl Message {
     }
 
     /// The contents, in the order they were put.
+    #[must_use]
     pub fn data(&self) -> &[(String, Vec<u8>)] {
         &self.data
     }
@@ -188,6 +202,22 @@ impl Message {
                     key: key.clone(),
                     value: value.clone(),
                 })
+                .collect(),
+        }
+    }
+
+    /// The message for the bridge, its contents moved, not copied.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn into_pb(self) -> crate::pb::Message {
+        crate::pb::Message {
+            id: self.id.map(|id| id.0.to_vec()).unwrap_or_default(),
+            ordering_group: self.ordering_group,
+            sequence_number: self.sequence_number,
+            position: Some(self.position),
+            data: self
+                .data
+                .into_iter()
+                .map(|(key, value)| crate::pb::Entry { key, value })
                 .collect(),
         }
     }
@@ -219,7 +249,7 @@ mod tests {
     fn ids_print_parse_and_order_unsigned() {
         let id: Id = "0190f5a2-7c1e-7d3a-9f00-0123456789ab".parse().unwrap();
         assert_eq!(id.to_string(), "0190f5a2-7c1e-7d3a-9f00-0123456789ab");
-        assert_eq!(id.timestamp_millis(), 0x0190f5a27c1e);
+        assert_eq!(id.timestamp_millis(), 0x0190_f5a2_7c1e);
         let high = Id::from_bytes([0xff; 16]);
         assert!(
             id < high,

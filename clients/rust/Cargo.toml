@@ -13,6 +13,14 @@ keywords = ["rawdata", "s3", "gcs", "avro", "streaming"]
 categories = ["database", "api-bindings"]
 include = ["src/**/*.rs", "README.md"]
 
+# Clippy's pedantic group too, for a published library: every warning fails CI (RUSTFLAGS=-D warnings). An allow
+# is for one item, with the reason beside it.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[lints.rust]
+missing_docs = "warn"
+
 [features]
 default = ["download"]
 # Downloads the prebuilt bridge runtime of this version from the GitHub release on first use, checked against the
@@ -30,6 +38,13 @@ tar = { version = "0.4", optional = true }
 zip = { version = "9", optional = true, default-features = false, features = ["deflate"] }
 sha2 = { version = "0.11", optional = true }
 tokio = { version = "1", optional = true, features = ["rt", "sync", "time"] }
+
+# The connection against a fake bridge, which this test's own binary plays: its standard output must be the
+# protocol's alone, so it has no libtest harness.
+[[test]]
+name = "connection"
+harness = false
+required-features = ["tokio"]
 
 [dev-dependencies]
 prost-build = "0.14"

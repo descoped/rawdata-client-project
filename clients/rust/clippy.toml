@@ -1,0 +1,2 @@
+# Clippy: words of the documentation that are names, not code (doc_markdown).
+doc-valid-idents = ["UUIDv7", ".."]

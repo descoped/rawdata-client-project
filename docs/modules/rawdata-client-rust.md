@@ -15,7 +15,7 @@ against the bridge built from the same commit.
 | | |
 |---|---|
 | Crate | `rawdata-client` on crates.io, the version of the reactor |
-| Minimum Rust | 1.88 (`rust-version`), edition 2024 |
+| Minimum Rust | 1.89 (`rust-version`), edition 2024 |
 | Features | `download` (default): download the prebuilt runtime; `tokio`: the async API |
 | Runtime dependencies | `prost` and `log`; with `download`, `ureq`, `flate2`, `tar`, `zip` and `sha2`; with `tokio`, `tokio` |
 

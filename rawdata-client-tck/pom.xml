@@ -51,4 +51,28 @@
         </dependency>
     </dependencies>
 
+    <profiles>
+        <!-- The contract tests' coverage goes to the reactor's report (rawdata-client-coverage) through this module's
+             execution data. A report of its own would hold only its classes, which SonarCloud analyses as tests, and
+             SonarCloud, finding no report for this module, falls back to target/site/jacoco/jacoco.xml: none is
+             written, so no report is matched to no source. -->
+        <profile>
+            <id>coverage</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.jacoco</groupId>
+                        <artifactId>jacoco-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>report</id>
+                                <phase>none</phase>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+
 </project>

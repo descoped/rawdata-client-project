@@ -256,7 +256,8 @@
              aggregate of every module's classes and every module's tests (the API's classes are covered by the TCK's
              contract tests too, the Avro engine by the filesystem, gcs and s3 tests). Each module with sources reads
              it (rawdata.coverage.reports set to rawdata.coverage.aggregate in its POM); the others (this POM, the BOM,
-             the TCK, the coverage module) read a report they do not have, so no report is matched to no source. -->
+             the TCK, the coverage module) name none, and SonarCloud's fallback, target/site/jacoco/jacoco.xml, finds none
+             there (the TCK writes no report of its own), so no report is matched to no source. -->
         <profile>
             <id>sonar</id>
             <properties>

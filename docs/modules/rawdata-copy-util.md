@@ -507,8 +507,8 @@ need Docker for the PostgreSQL test:
 JAVA_HOME=<a JDK 17> ./mvnw -pl rawdata-copy-util -am verify
 ```
 
-The module depends on every provider, so with `-P coverage` it also writes the aggregate JaCoCo report for the whole
-reactor (`rawdata-copy-util/target/site/jacoco-aggregate`). See [Building and testing](../building-and-testing.md).
+With `-P coverage`, its coverage goes into the reactor's JaCoCo report, `rawdata-client-coverage/target/site/jacoco-aggregate`.
+See [Building and testing](../building-and-testing.md).
 
 ### Testing your own copy
 

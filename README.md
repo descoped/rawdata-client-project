@@ -167,7 +167,7 @@ git clone https://github.com/descoped/rawdata-client-project.git
 cd rawdata-client-project
 ./mvnw verify                    # compile with -Xlint:all -Werror, tests
 ./mvnw verify javadoc:javadoc    # plus Javadoc with doclint, warnings fail the build
-./mvnw verify -P coverage        # JaCoCo report per module in <module>/target/site/jacoco
+./mvnw verify -P coverage        # JaCoCo: per module in <module>/target/site/jacoco, the reactor's in rawdata-client-coverage/target/site/jacoco-aggregate
 ./mvnw install                   # install every module in your local repository
 ```
 

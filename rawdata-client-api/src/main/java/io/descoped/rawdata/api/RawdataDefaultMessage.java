@@ -27,20 +27,33 @@ final class RawdataDefaultMessage implements RawdataMessage {
         this.id = builder.id;
         this.orderingGroup = builder.orderingGroup;
         this.sequenceNumber = builder.sequenceNumber;
-        this.position = requireNoNul(builder.position, "The position");
-        requireNoNul(builder.orderingGroup, "The ordering group");
+        this.position = requireStorable(builder.position, "The position");
+        requireStorable(builder.orderingGroup, "The ordering group");
         Map<String, byte[]> copy = new LinkedHashMap<>();
         builder.data.forEach((key, value) -> copy.put(key, value.clone()));
         this.data = Collections.unmodifiableMap(copy);
     }
 
     /**
-     * Refuses a NUL character, which a PostgreSQL text column cannot hold, so that every provider takes the same
-     * strings.
+     * Refuses what a store cannot keep as it is, so that every provider takes the same strings: the NUL character,
+     * which a PostgreSQL text column cannot hold, and an unpaired surrogate, which has no UTF-8 form and which every
+     * store but memory would write as {@code ?}, making two different strings one.
      */
-    static String requireNoNul(String value, String what) {
-        if (value != null && value.indexOf('\0') >= 0) {
-            throw new IllegalArgumentException(what + " must not contain the NUL character (U+0000)");
+    static String requireStorable(String value, String what) {
+        if (value == null) {
+            return null;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\0') {
+                throw new IllegalArgumentException(what + " must not contain the NUL character (U+0000)");
+            }
+            if (Character.isHighSurrogate(c) && i + 1 < value.length() && Character.isLowSurrogate(value.charAt(i + 1))) {
+                i++; // a surrogate pair: one character
+            } else if (Character.isSurrogate(c)) {
+                throw new IllegalArgumentException(what + " must not contain an unpaired surrogate (U+"
+                        + Integer.toHexString(c).toUpperCase(java.util.Locale.ROOT) + " at index " + i + "), which has no UTF-8 form");
+            }
         }
         return value;
     }
@@ -197,7 +210,7 @@ final class RawdataDefaultMessage implements RawdataMessage {
 
         @Override
         public RawdataMessage.Builder put(String key, byte[] payload) {
-            requireNoNul(Objects.requireNonNull(key, "key"), "A content key");
+            requireStorable(Objects.requireNonNull(key, "key"), "A content key");
             Objects.requireNonNull(payload, "payload");
             data.put(key, payload.clone());
             return this;

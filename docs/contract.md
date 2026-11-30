@@ -60,8 +60,8 @@ A message has:
 - content: named byte arrays, `put(name, bytes)` / `get(name)`, in the order they were put.
 
 The position, the ordering group and the content names may be any string without the NUL character (U+0000), which
-a PostgreSQL text column cannot hold; the builder refuses NUL with `IllegalArgumentException`, so every provider
-stores the same messages.
+a PostgreSQL text column cannot hold, or an unpaired surrogate, which has no UTF-8 form; the builder refuses both with
+`IllegalArgumentException`, so every provider stores the same messages.
 
 Messages are immutable, and content is copied in and out: changing an array you published, or one you read, changes
 nothing in the store.
@@ -132,8 +132,8 @@ A consumer is for one thread at a time. A client can be shared.
 client of a topic sees the same entries. `keys()` is a snapshot sorted in `String` order (never a database collation),
 `get` returns a copy or null, `put` replaces, `remove` does nothing for a missing key.
 
-A key is any string without NUL, the empty string, `..` and `/` included, and case matters, of at most 127 bytes in
-UTF-8 (`RawdataMetadataClient.MAX_KEY_BYTES`) in every provider. A longer key, or one with NUL, is refused by `put`,
+A key is any string without NUL or an unpaired surrogate, the empty string, `..` and `/` included, and case matters, of at most 127 bytes in
+UTF-8 (`RawdataMetadataClient.MAX_KEY_BYTES`) in every provider. A longer key, or one with NUL or an unpaired surrogate, is refused by `put`,
 `get` and `remove` with `IllegalArgumentException`.
 
 ## Starting a client

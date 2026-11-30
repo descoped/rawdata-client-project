@@ -4,6 +4,8 @@
  * protobuf library; `test/codec.test.ts` checks it against protobufjs and the `.proto`.
  */
 
+import { InvalidArgumentError } from "./errors.js";
+
 const MASK64 = (1n << 64n) - 1n;
 
 // Request: id = 1, then the call's field
@@ -50,6 +52,8 @@ export function varint(value: number | bigint): Uint8Array {
 }
 
 const encoder = new TextEncoder();
+/** A high surrogate not followed by a low one, or a low surrogate not after a high one. */
+const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /**
@@ -90,8 +94,18 @@ export class Writer {
     return this;
   }
 
+  /**
+   * A string field in UTF-8. A string with an unpaired surrogate has no UTF-8 form: `TextEncoder` would send it as
+   * U+FFFD, a different string, so it is refused, as the Java API refuses it.
+   */
   string(field: number, value: string | undefined): this {
-    return value === undefined ? this : this.bytes(field, encoder.encode(value));
+    if (value === undefined) {
+      return this;
+    }
+    if (UNPAIRED_SURROGATE.test(value)) {
+      throw new InvalidArgumentError(`field ${field}: a string with an unpaired surrogate has no UTF-8 form`);
+    }
+    return this.bytes(field, encoder.encode(value));
   }
 
   /** A message field, written even if empty: a `oneof` case such as `Ok` is told by its presence. */

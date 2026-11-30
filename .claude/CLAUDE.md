@@ -75,7 +75,7 @@ this repository.
   and the API checks them before anything is written (`spi.RawdataLimits`): the application configures a position's
   length and a publish call's size (`rawdata.limits.max-position-bytes`, default 2000;
   `rawdata.limits.max-publish-bytes`, default 256 MiB, at most 512 MiB, which every store holds); a metadata key is at
-  most 127 bytes in UTF-8 (the filesystem's file name). No store limits a position or content key further. NUL is refused in positions, ordering groups, content names and metadata keys by the API. A store that does not exist fails with `RawdataException`, never reads as empty. Topic names are
+  most 127 bytes in UTF-8 (the filesystem's file name). No store limits a position or content key further. NUL and unpaired surrogates are refused in positions, ordering groups, content names and metadata keys by the API. A store that does not exist fails with `RawdataException`, never reads as empty. Topic names are
   validated and never spliced into SQL, file paths or object names. One exception, by the owner's decision of
   2026-11-19 to follow 2.x: given ids are kept in any order, and where a lower id published later is read (id order
   in memory and postgres, publish order in the Avro providers) and what `lastMessage` returns depend on the provider.

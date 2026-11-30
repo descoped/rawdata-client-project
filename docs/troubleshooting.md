@@ -60,7 +60,7 @@ dots](modules/rawdata-client-provider-s3.md#bucket-names-with-dots-path-style).
 in every provider: a metadata key is at most 127 bytes in UTF-8 (`RawdataMetadataClient.MAX_KEY_BYTES`); a position
 and a publish call are at most what `rawdata.limits.max-position-bytes` (default 2000) and
 `rawdata.limits.max-publish-bytes` (default 256 MiB) allow, checked when the call is published. Raise the limits, or
-split the call. NUL is refused in positions, keys and ordering groups. See the [contract](contract.md).
+split the call. NUL and unpaired surrogates are refused in positions, keys and ordering groups. See the [contract](contract.md).
 
 **A publish throws `RawdataWriterConflictException`.** Another process published to the topic since this client last
 wrote it: only one process may write a topic. Find the other writer (two instances of a service, or an old one still

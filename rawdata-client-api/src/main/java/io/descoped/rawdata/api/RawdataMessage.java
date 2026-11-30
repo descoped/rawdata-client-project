@@ -14,7 +14,8 @@ import java.util.UUID;
  * made by {@link #builder()} only, so a store can keep a message as it is.
  * <p>
  * The position, the ordering group and the content keys may be any string without the NUL character (U+0000), which
- * a PostgreSQL text column cannot hold, so every provider stores the same messages. How long a position and how large a
+ * a PostgreSQL text column cannot hold, or an unpaired surrogate, which has no UTF-8 form, so every provider stores
+ * the same messages. How long a position and how large a
  * publish call may be is configured by the application ({@link io.descoped.rawdata.api.spi.RawdataLimits}): every
  * provider refuses a call over the limits when it is published, with {@link IllegalArgumentException}, and writes
  * nothing of it.
@@ -192,7 +193,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * @param payload the content
          * @return this builder
          * @throws NullPointerException     if the key or the payload is null
-         * @throws IllegalArgumentException if the key has a NUL character (U+0000)
+         * @throws IllegalArgumentException if the key has a NUL character (U+0000) or an unpaired surrogate
          */
         Builder put(String key, byte[] payload);
 
@@ -233,7 +234,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * Builds the message.
          *
          * @return the message
-         * @throws IllegalArgumentException if the position is missing, or the position or the ordering group has a NUL
+         * @throws IllegalArgumentException if the position is missing, or the position or the ordering group has a NUL or an unpaired surrogate
          *                                  character (U+0000)
          */
         RawdataMessage build();

@@ -9,7 +9,7 @@ import protobuf from "protobufjs";
 
 import * as codec from "../src/codec.js";
 import { _errorOf, FrameReader } from "../src/connection.js";
-import { BY_CODE, DuplicateIdError } from "../src/errors.js";
+import { BY_CODE, DuplicateIdError, InvalidArgumentError } from "../src/errors.js";
 import { beginningOf, decodeMessage, encodeMessage, idBytes, timestampMillis } from "../src/message.js";
 
 const PROTO = fileURLToPath(new URL("../../../../rawdata-bridge/src/main/proto/rawdata_bridge.proto", import.meta.url));
@@ -192,4 +192,12 @@ test("frames whose length spans chunks, several in a chunk", () => {
       `cut at ${cut}`,
     );
   }
+});
+
+test("a string with an unpaired surrogate is refused, never sent changed", () => {
+  for (const unpaired of ["a\uD800", "a\uD800b", "\uDC00", "a\uDC00\uD800b"]) {
+    assert.throws(() => new codec.Writer().string(1, unpaired), InvalidArgumentError, JSON.stringify(unpaired));
+  }
+  const pair = "\u00fc\u20ac\uD83D\uDE00"; // ü, € and 😀 as a surrogate pair
+  assert.equal(new codec.Writer().string(1, pair).toBytes().length, 2 + 2 + 3 + 4);
 });

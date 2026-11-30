@@ -1,5 +1,8 @@
 package io.descoped.rawdata.bridge;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -68,9 +71,26 @@ final class ProtoReader {
 
     /**
      * The current field as a string in UTF-8.
+     *
+     * @throws ProtocolException if its bytes are not valid UTF-8
      */
     String string() {
-        return new String(bytes(), StandardCharsets.UTF_8);
+        return utf8(bytes());
+    }
+
+    /**
+     * Decodes a string field. It must be valid UTF-8, as proto3 requires: decoded leniently, invalid bytes would become
+     * U+FFFD, a different string than the host sent, and a store would keep that one.
+     *
+     * @throws ProtocolException if the bytes are not valid UTF-8
+     */
+    static String utf8(byte[] bytes) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            throw new ProtocolException("A string field is not valid UTF-8: " + e);
+        }
     }
 
     /**

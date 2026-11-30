@@ -166,8 +166,9 @@ is, and two messages are `equals` when every field and every byte of content are
 Content is copied in and out. `put` keeps a copy of your array, and `get` and `data()` return copies, so changing an
 array you published or read never changes the message or the store.
 
-The position, the ordering group and the content keys may be any string without the NUL character (U+0000). NUL is
-refused because a PostgreSQL text column cannot hold it, and every provider must be able to store the same messages.
+The position, the ordering group and the content keys may be any string without the NUL character (U+0000) or an
+unpaired surrogate. NUL is refused because a PostgreSQL text column cannot hold it, and an unpaired surrogate because
+it has no UTF-8 form: every provider must be able to store the same messages.
 
 ### Id and order
 
@@ -276,7 +277,7 @@ of a shared store. A typical entry is a consumer's checkpoint, the id of the las
 | `put(key, value)` | writes, replacing any value; returns the metadata client |
 | `remove(key)` | removes; does nothing for a missing key; returns the metadata client |
 
-A key is any string without NUL, the empty string included, and case matters, of at most
+A key is any string without NUL or an unpaired surrogate, the empty string included, and case matters, of at most
 `RawdataMetadataClient.MAX_KEY_BYTES` (127) bytes of UTF-8 in every provider; a longer one is refused with
 `IllegalArgumentException`. A position and a publish call are at most the configured limits
 (`spi.RawdataLimits`: `rawdata.limits.max-position-bytes`, default 2000 bytes, and `rawdata.limits.max-publish-bytes`,

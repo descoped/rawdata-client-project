@@ -661,7 +661,7 @@ Things to know about metadata:
 
 - It is written to the store when `put` returns. It does not go through the upload window.
 - Every metadata client of the topic sees the same entries, in any process.
-- A key is any string without NUL. Keep keys within 127 bytes of UTF-8 and they work in every provider;
+- A key is any string without NUL or an unpaired surrogate. Keep keys within 127 bytes of UTF-8 and they work in every provider;
   `filesystem` takes no more.
 - The reader saves the checkpoint after it has handled a batch. If it crashes in between, it handles that batch
   again on restart. Make the handling safe to repeat, or save the checkpoint more often.

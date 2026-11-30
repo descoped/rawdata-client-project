@@ -203,7 +203,7 @@ a {
   color: var(--color-text);
 }
 
-/* Shown on a narrow screen in the documentation only */
+/* Shown on a narrow screen only */
 .menu-button {
   display: none;
 }
@@ -373,6 +373,7 @@ a {
   align-self: start;
   border-right: 1px solid var(--color-border);
   max-height: calc(100vh - var(--header-height));
+  max-height: calc(100dvh - var(--header-height)); /* the visible height, with a phone's browser bars shown */
   overflow-y: auto;
   padding: var(--space-6) var(--space-4) var(--space-6) var(--gutter);
   position: sticky;
@@ -467,6 +468,7 @@ a {
   align-self: start;
   font-size: var(--text-sm);
   max-height: calc(100vh - var(--header-height) - var(--space-6));
+  max-height: calc(100dvh - var(--header-height) - var(--space-6));
   overflow-y: auto;
   position: sticky;
   top: calc(var(--header-height) + var(--space-6));
@@ -935,8 +937,41 @@ html:has(.figure-dialog[open]) {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  body:has(.sidebar) .menu-button {
+  /* Every page has the menu: in the documentation it shows the sidebar, elsewhere the header's links */
+  .menu-button {
     display: flex;
+  }
+
+  /* Open, the header scrolls with the page: on a phone held sideways a sticky header with the links would leave
+     little height for the sidebar under it */
+  .menu-open .site-header {
+    position: static;
+  }
+
+  /* Open, the header's links wrap to a column of their own under the logo, above the sidebar if the page has one */
+  .menu-open .site-header-inner {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--header-height);
+  }
+
+  .menu-open .header-actions {
+    min-height: var(--header-height);
+  }
+
+  .menu-open .header-nav {
+    display: flex;
+    flex-basis: 100%;
+    flex-direction: column;
+    gap: 0;
+    order: 3;
+    padding-bottom: var(--space-3);
+  }
+
+  .menu-open .header-nav a {
+    color: var(--color-text);
+    font-size: 1rem;
+    padding: 0.6rem 0;
   }
 
   .sidebar {
@@ -964,6 +999,29 @@ html:has(.figure-dialog[open]) {
 @media (max-width: 30rem) {
   .logo-name {
     font-size: 0.95rem;
+  }
+}
+
+/* The smallest phones (320 px, and larger ones zoomed): the logo, the name and the three buttons need 357 px at the
+   usual sizes, so the gaps close up and the buttons take 36 px, still a comfortable target */
+@media (max-width: 22.5rem) {
+  .site-header-inner {
+    gap: var(--space-2);
+  }
+
+  .logo {
+    gap: var(--space-2);
+  }
+
+  .header-actions {
+    gap: 0;
+  }
+
+  .github,
+  .icon-button,
+  .menu-button {
+    height: 2.25rem;
+    width: 2.25rem;
   }
 }
 

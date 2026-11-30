@@ -39,7 +39,10 @@ async function receiveAll(consumer: Consumer, count: number): Promise<ReceivedMe
 
 const positions = (messages: readonly Message[]) => messages.map((m) => m.position);
 
-async function rejects<T extends rd.RawdataError>(promise: Promise<unknown>, kind: new (...args: never[]) => T): Promise<T> {
+async function rejects<T extends rd.RawdataError>(
+  promise: Promise<unknown>,
+  kind: new (...args: never[]) => T,
+): Promise<T> {
   try {
     await promise;
   } catch (e) {
@@ -49,7 +52,10 @@ async function rejects<T extends rd.RawdataError>(promise: Promise<unknown>, kin
   assert.fail(`expected ${kind.name}`);
 }
 
-describe("conformance", { skip: RUNTIME ? false : `set ${rd.RUNTIME_ENV} to a bridge runtime`, concurrency: true }, () => {
+describe("conformance", {
+  skip: RUNTIME ? false : `set ${rd.RUNTIME_ENV} to a bridge runtime`,
+  concurrency: true,
+}, () => {
   test("the reference flow", async () => {
     const client = await openFs(folder());
     assert.ok(client.bridgeVersion);
@@ -99,7 +105,10 @@ describe("conformance", { skip: RUNTIME ? false : `set ${rd.RUNTIME_ENV} to a br
     assert.deepEqual(positions(await receiveAll(await client.consumer("cursors", at), 2)), ["b", "c"]);
     const byPosition = await client.cursorAtPosition("cursors", "b", true, rd.timestampMillis(b), 60);
     assert.deepEqual(positions(await receiveAll(await client.consumer("cursors", byPosition), 2)), ["b", "c"]);
-    await rejects(client.cursorAtPosition("cursors", "nowhere", true, rd.timestampMillis(b), 1), rd.NoSuchPositionError);
+    await rejects(
+      client.cursorAtPosition("cursors", "nowhere", true, rd.timestampMillis(b), 1),
+      rd.NoSuchPositionError,
+    );
     const consumer = await client.consumer("cursors");
     assert.deepEqual(positions(await receiveAll(consumer, 3)), ["a", "b", "c"]);
     await consumer.seek(0);
@@ -116,7 +125,9 @@ describe("conformance", { skip: RUNTIME ? false : `set ${rd.RUNTIME_ENV} to a br
   test("large messages come one at a time", async () => {
     await using client = await openFs(folder(), "buffer", "512m");
     const payload = new Uint8Array(9 * 1024 * 1024);
-    await (await client.producer("large")).publish(["a", "b", "c"].map((position) => ({ position, data: { payload } })));
+    await (await client.producer("large")).publish(
+      ["a", "b", "c"].map((position) => ({ position, data: { payload } })),
+    );
     await client.flush("large");
     const consumer = await client.consumer("large");
     const seen: string[] = [];
@@ -136,7 +147,10 @@ describe("conformance", { skip: RUNTIME ? false : `set ${rd.RUNTIME_ENV} to a br
     const message = { position: "p", data: { v: bytes("1") }, id };
     await producer.publish([message]);
     await producer.publish([message]);
-    const refused = await rejects(producer.publish([{ position: "q", data: { v: bytes("2") }, id }]), rd.DuplicateIdError);
+    const refused = await rejects(
+      producer.publish([{ position: "q", data: { v: bytes("2") }, id }]),
+      rd.DuplicateIdError,
+    );
     assert.equal(refused.topic, "ids");
     assert.equal(refused.id, id);
   });
@@ -194,7 +208,9 @@ describe("conformance", { skip: RUNTIME ? false : `set ${rd.RUNTIME_ENV} to a br
     await using client = await openFs(folder());
     const producer = await client.producer("abort");
     const consumer = await client.consumer("abort");
-    await assert.rejects(consumer.receiveUpTo(10, 20_000, { signal: AbortSignal.timeout(300) }), { name: "TimeoutError" });
+    await assert.rejects(consumer.receiveUpTo(10, 20_000, { signal: AbortSignal.timeout(300) }), {
+      name: "TimeoutError",
+    });
     const started = Date.now();
     assert.deepEqual(await consumer.receiveUpTo(10, 100), [], "an aborted receive does not hold the consumer");
     assert.ok(Date.now() - started < 3_000, `the next receive waited ${Date.now() - started} ms`);

@@ -8,12 +8,30 @@ const MASK64 = (1n << 64n) - 1n;
 
 // Request: id = 1, then the call's field
 export const REQUEST_ID = 1;
-export const OPEN = 2, CLOSE = 3, OPEN_PRODUCER = 4, PUBLISH = 5, OPEN_CURSOR = 6, OPEN_CONSUMER = 7, RECEIVE = 8, SEEK = 9;
-export const CLOSE_HANDLE = 10, LAST_MESSAGE = 11, FLUSH = 12, METADATA_KEYS = 13, METADATA_GET = 14;
-export const METADATA_PUT = 15, METADATA_REMOVE = 16;
+export const OPEN = 2,
+  CLOSE = 3,
+  OPEN_PRODUCER = 4,
+  PUBLISH = 5,
+  OPEN_CURSOR = 6,
+  OPEN_CONSUMER = 7,
+  RECEIVE = 8,
+  SEEK = 9;
+export const CLOSE_HANDLE = 10,
+  LAST_MESSAGE = 11,
+  FLUSH = 12,
+  METADATA_KEYS = 13,
+  METADATA_GET = 14;
+export const METADATA_PUT = 15,
+  METADATA_REMOVE = 16;
 // Response: id = 1, then the result's field
 export const RESPONSE_ID = 1;
-export const OK = 2, HANDLE = 3, MESSAGES = 4, KEYS = 5, VALUE = 6, ERROR = 7, OPENED = 8;
+export const OK = 2,
+  HANDLE = 3,
+  MESSAGES = 4,
+  KEYS = 5,
+  VALUE = 6,
+  ERROR = 7,
+  OPENED = 8;
 
 export class ProtocolError extends Error {
   override name = "ProtocolError";
@@ -103,10 +121,10 @@ export function readVarint(data: Uint8Array, start: number): [bigint, number] {
   let shift = 0n;
   let offset = start;
   for (;;) {
-    if (offset >= data.length) {
+    const byte = data[offset++];
+    if (byte === undefined) {
       throw new ProtocolError("A varint ends past the end of its message");
     }
-    const byte = data[offset++]!;
     value |= BigInt(byte & 0x7f) << shift;
     if (byte < 0x80) {
       return [value & MASK64, offset];

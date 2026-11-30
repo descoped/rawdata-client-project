@@ -2,7 +2,7 @@
 
 import * as codec from "./codec.js";
 import { type Answer, Connection, type Log } from "./connection.js";
-import { ClosedError, ProtocolMismatchError } from "./errors.js";
+import { ClosedError, InvalidArgumentError, ProtocolMismatchError } from "./errors.js";
 import { decodeMessage, encodeMessage, idBytes, type Message, type ReceivedMessage } from "./message.js";
 import * as runtime from "./runtime.js";
 
@@ -25,6 +25,17 @@ export interface OpenOptions {
   readonly javaOptions?: readonly string[];
   /** Where the bridge's log lines go; by default its warnings and errors to `console.warn`. */
   readonly log?: Log;
+  /** Gives up opening: the bridge is killed, and `open` rejects with the signal's reason. */
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * What every call may be given: an `AbortSignal` that gives up waiting for the bridge's answer. The call rejects
+ * with the signal's reason; what it asked of the bridge may still be done (a publish may still be written), and a
+ * producer, consumer or cursor the bridge opens for it is closed.
+ */
+export interface CallOptions {
+  readonly signal?: AbortSignal;
 }
 
 function expect(answer: Answer, field: number, what: string): Uint8Array {
@@ -40,7 +51,7 @@ function handleOf(answer: Answer): bigint {
       return value;
     }
   }
-  return 0n;
+  throw new ProtocolMismatchError("A Handle without a handle");
 }
 
 function messagesOf(answer: Answer): [bigint, ReceivedMessage[]] {
@@ -68,7 +79,36 @@ function keepAlive(object: unknown): void {
 }
 
 function abortError(signal: AbortSignal): Error {
-  return signal.reason instanceof Error ? signal.reason : new DOMException("The receive was aborted", "AbortError");
+  return signal.reason instanceof Error ? signal.reason : new DOMException("The call was aborted", "AbortError");
+}
+
+/** The answer, or the signal's reason if it aborts first. */
+function unlessAborted<T>(answer: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) {
+    return answer;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    answer.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** A whole number of a time or duration: a fraction is cut off; what is not a finite number is refused. */
+function whole(value: number, what: string): number {
+  if (!Number.isFinite(value)) {
+    throw new InvalidArgumentError(`${what} is not a finite number: ${value}`);
+  }
+  return Math.trunc(value);
 }
 
 /**
@@ -110,6 +150,7 @@ export class Client implements AsyncDisposable {
         `${folder}/${runtime.LAUNCHER}`,
       ];
     }
+    options.signal?.throwIfAborted();
     const connection = await Connection.start(command, options.log);
     const args = new codec.Writer().number(2, PROTOCOL_VERSION);
     for (const [key, value] of Object.entries({ ...options.config, "rawdata.client.provider": provider })) {
@@ -117,10 +158,14 @@ export class Client implements AsyncDisposable {
     }
     let answer: Answer;
     try {
-      answer = await connection.send(codec.OPEN, args);
+      answer = await unlessAborted(connection.send(codec.OPEN, args), options.signal);
     } catch (e) {
-      connection.closeInput();
-      await connection.waitForExit(5_000).catch(() => undefined);
+      if (options.signal?.aborted) {
+        await connection.kill(); // the caller gave up: it holds nothing of the bridge
+      } else {
+        connection.closeInput();
+        await connection.waitForExit(5_000).catch(() => undefined);
+      }
       throw e;
     }
     if (answer[0] !== codec.OPENED) {
@@ -147,6 +192,32 @@ export class Client implements AsyncDisposable {
     return this.connection.send(call, args);
   }
 
+  /** @internal A call that gives up when its signal aborts; an abandoned answer is let go. */
+  call(call: number, args: codec.Writer, options: CallOptions = {}): Promise<Answer> {
+    try {
+      options.signal?.throwIfAborted();
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    const answer = this.send(call, args);
+    answer.catch(() => undefined); // an abandoned answer that fails fails no one
+    return unlessAborted(answer, options.signal);
+  }
+
+  /** @internal Opens a handle; if the call gives up first, the handle the bridge opens is closed when it comes. */
+  private async open(call: number, args: codec.Writer, options: CallOptions): Promise<bigint> {
+    const answer = this.send(call, args);
+    answer.catch(() => undefined);
+    try {
+      return handleOf(await unlessAborted(answer, options.signal));
+    } catch (e) {
+      if (options.signal?.aborted) {
+        answer.then((late) => this.forget(handleOf(late))).catch(() => undefined);
+      }
+      throw e;
+    }
+  }
+
   /** @internal A handle whose owner is gone: closed in the bridge without waiting. */
   forget(handle: bigint): void {
     if (!this.closing) {
@@ -165,22 +236,25 @@ export class Client implements AsyncDisposable {
   }
 
   /** A producer of a topic. Only one process writes a topic: a second one fails with `WriterConflictError`. */
-  async producer(topic: string): Promise<Producer> {
-    return new Producer(this, topic, handleOf(await this.send(codec.OPEN_PRODUCER, topicArgs(topic))));
+  async producer(topic: string, options: CallOptions = {}): Promise<Producer> {
+    options.signal?.throwIfAborted();
+    return new Producer(this, topic, await this.open(codec.OPEN_PRODUCER, topicArgs(topic), options));
   }
 
   /** A consumer of a topic, from its start, or after (or at, if inclusive) a cursor. */
-  async consumer(topic: string, cursor?: Cursor): Promise<Consumer> {
+  async consumer(topic: string, cursor?: Cursor, options: CallOptions = {}): Promise<Consumer> {
+    options.signal?.throwIfAborted();
     const args = topicArgs(topic).number(2, cursor?.handle ?? 0n);
-    const answer = await this.send(codec.OPEN_CONSUMER, args);
+    const handle = await this.open(codec.OPEN_CONSUMER, args, options);
     keepAlive(cursor); // the cursor's handle stays open in the bridge until the consumer is opened
-    return new Consumer(this, topic, handleOf(answer));
+    return new Consumer(this, topic, handle);
   }
 
   /** A cursor at a message's id. */
-  async cursorAtId(topic: string, id: string, inclusive = false): Promise<Cursor> {
+  async cursorAtId(topic: string, id: string, inclusive = false, options: CallOptions = {}): Promise<Cursor> {
+    options.signal?.throwIfAborted();
     const args = topicArgs(topic).bytes(2, idBytes(id)).bool(4, inclusive);
-    return new Cursor(this, handleOf(await this.send(codec.OPEN_CURSOR, args)));
+    return new Cursor(this, await this.open(codec.OPEN_CURSOR, args, options));
   }
 
   /**
@@ -193,27 +267,28 @@ export class Client implements AsyncDisposable {
     inclusive: boolean,
     approxTimestampMillis: number,
     toleranceSeconds: number,
+    options: CallOptions = {},
   ): Promise<Cursor> {
-    const seconds = Math.trunc(toleranceSeconds);
-    const nanos = Math.round((toleranceSeconds - seconds) * 1e9);
+    options.signal?.throwIfAborted();
+    const tolerance = Math.max(0, whole(toleranceSeconds * 1e3, "The tolerance")); // in milliseconds
     const args = topicArgs(topic)
       .string(3, position)
       .bool(4, inclusive)
-      .number(5, approxTimestampMillis)
-      .number(6, seconds)
-      .number(7, nanos);
-    return new Cursor(this, handleOf(await this.send(codec.OPEN_CURSOR, args)));
+      .number(5, whole(approxTimestampMillis, "The time"))
+      .number(6, Math.trunc(tolerance / 1e3))
+      .number(7, (tolerance % 1e3) * 1e6);
+    return new Cursor(this, await this.open(codec.OPEN_CURSOR, args, options));
   }
 
   /** The topic's last message, or undefined. */
-  async lastMessage(topic: string): Promise<ReceivedMessage | undefined> {
-    const [, messages] = messagesOf(await this.send(codec.LAST_MESSAGE, topicArgs(topic)));
+  async lastMessage(topic: string, options: CallOptions = {}): Promise<ReceivedMessage | undefined> {
+    const [, messages] = messagesOf(await this.call(codec.LAST_MESSAGE, topicArgs(topic), options));
     return messages[0];
   }
 
   /** Uploads the topic's open window and waits (Avro providers); nothing to do for the others. */
-  async flush(topic: string): Promise<void> {
-    expect(await this.send(codec.FLUSH, topicArgs(topic)), codec.OK, "Ok");
+  async flush(topic: string, options: CallOptions = {}): Promise<void> {
+    expect(await this.call(codec.FLUSH, topicArgs(topic), options), codec.OK, "Ok");
   }
 
   /** The topic's metadata: named binary values. */
@@ -268,9 +343,10 @@ export class Producer implements AsyncDisposable {
 
   /**
    * Publishes messages; resolves once the provider has written them, as it writes every publish: the Avro providers
-   * write them to the upload window's file, which survives a crash. Publishes not awaited keep their order.
+   * write them to the upload window's file, which survives a crash. Publishes not awaited keep the order they were
+   * called in: each is sent when `publish` is called. A publish whose signal aborts is still written if it was sent.
    */
-  async publish(messages: Iterable<Message>): Promise<void> {
+  async publish(messages: Iterable<Message>, options: CallOptions = {}): Promise<void> {
     if (this.closed) {
       throw new ClosedError(`The producer of '${this.topic}' is closed`);
     }
@@ -278,7 +354,7 @@ export class Producer implements AsyncDisposable {
     for (const message of messages) {
       args.message(2, encodeMessage(message));
     }
-    expect(await this.client.send(codec.PUBLISH, args), codec.OK, "Ok");
+    expect(await this.client.call(codec.PUBLISH, args, options), codec.OK, "Ok");
   }
 
   /** Closes the producer, after its publishes. */
@@ -339,7 +415,7 @@ export class Consumer implements AsyncDisposable {
    * for one slice at most, not its whole timeout.
    */
   private async fetch(maxMessages: number, timeoutMillis: number, signal?: AbortSignal): Promise<ReceivedMessage[]> {
-    const deadline = Date.now() + Math.max(0, Math.trunc(timeoutMillis));
+    const deadline = Date.now() + Math.max(0, whole(timeoutMillis, "The timeout"));
     for (;;) {
       const slice = Math.max(0, Math.min(RECEIVE_SLICE_MILLIS, deadline - Date.now()));
       const messages = await this.fetchSlice(maxMessages, slice, signal);
@@ -353,28 +429,13 @@ export class Consumer implements AsyncDisposable {
     if (this.closed) {
       throw new ClosedError(`The consumer of '${this.topic}' is closed`);
     }
-    signal?.throwIfAborted();
     const args = new codec.Writer()
       .number(1, this.handle)
-      .number(2, Math.min(Math.max(1, Math.trunc(maxMessages)), 0xffffffff))
+      .number(2, Math.min(Math.max(1, whole(maxMessages, "The number of messages")), 0xffffffff))
       .number(3, sliceMillis)
       .number(4, this.delivered);
-    const answer = this.client.send(codec.RECEIVE, args);
-    answer.catch(() => undefined); // an aborted slice's answer is not awaited
-    if (signal === undefined) {
-      return this.commit(await answer);
-    }
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(abortError(signal));
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    try {
-      // An aborted receive commits nothing: its batch is answered again to the next receive.
-      return this.commit(await Promise.race([answer, aborted]));
-    } finally {
-      signal.removeEventListener("abort", onAbort!);
-    }
+    // An aborted receive commits nothing: its batch is answered again to the next receive.
+    return this.commit(await this.client.call(codec.RECEIVE, args, signal === undefined ? {} : { signal }));
   }
 
   private commit(answer: Answer): ReceivedMessage[] {
@@ -389,12 +450,12 @@ export class Consumer implements AsyncDisposable {
    * Moves to the first message at or after a time (Unix milliseconds); what was read and not received is dropped. A
    * receive waiting meanwhile returns empty.
    */
-  async seek(timestampMillis: number): Promise<void> {
+  async seek(timestampMillis: number, options: CallOptions = {}): Promise<void> {
     if (this.closed) {
       throw new ClosedError(`The consumer of '${this.topic}' is closed`);
     }
-    const args = new codec.Writer().number(1, this.handle).number(2, timestampMillis);
-    expect(await this.client.send(codec.SEEK, args), codec.OK, "Ok");
+    const args = new codec.Writer().number(1, this.handle).number(2, whole(timestampMillis, "The time"));
+    expect(await this.client.call(codec.SEEK, args, options), codec.OK, "Ok");
   }
 
   /** Closes the consumer. */
@@ -410,7 +471,7 @@ export class Consumer implements AsyncDisposable {
     return this.close();
   }
 
-  /** The messages, as they come, waiting `timeoutMillis` at most for each batch; ends when a batch is empty. */
+  /** The messages, as they come, in batches of at most 1000; ends when no message came within a second. */
   async *[Symbol.asyncIterator](): AsyncGenerator<ReceivedMessage> {
     for (;;) {
       const batch = await this.receiveUpTo(1000, 1000);
@@ -446,10 +507,10 @@ export class Metadata {
   ) {}
 
   /** The metadata's keys. */
-  async keys(): Promise<string[]> {
-    const payload = expect(await this.client.send(codec.METADATA_KEYS, topicArgs(this.topic)), codec.KEYS, "Keys");
+  async keys(options: CallOptions = {}): Promise<string[]> {
+    const answer = await this.client.call(codec.METADATA_KEYS, topicArgs(this.topic), options);
     const keys: string[] = [];
-    for (const [number, value] of codec.fields(payload)) {
+    for (const [number, value] of codec.fields(expect(answer, codec.KEYS, "Keys"))) {
       if (number === 1 && codec.isBytes(value)) {
         keys.push(codec.text(value));
       }
@@ -458,8 +519,8 @@ export class Metadata {
   }
 
   /** The value of a key, or undefined. */
-  async get(key: string): Promise<Uint8Array | undefined> {
-    const answer = await this.client.send(codec.METADATA_GET, topicArgs(this.topic).string(2, key));
+  async get(key: string, options: CallOptions = {}): Promise<Uint8Array | undefined> {
+    const answer = await this.client.call(codec.METADATA_GET, topicArgs(this.topic).string(2, key), options);
     for (const [number, value] of codec.fields(expect(answer, codec.VALUE, "a Value"))) {
       if (number === 1 && codec.isBytes(value)) {
         return Uint8Array.from(value);
@@ -469,14 +530,17 @@ export class Metadata {
   }
 
   /** Puts the value of a key; a key is at most 127 bytes in UTF-8. */
-  async put(key: string, value: Uint8Array): Promise<void> {
-    const answer = await this.client.send(codec.METADATA_PUT, topicArgs(this.topic).string(2, key).bytes(3, value));
-    expect(answer, codec.OK, "Ok");
+  async put(key: string, value: Uint8Array, options: CallOptions = {}): Promise<void> {
+    const args = topicArgs(this.topic).string(2, key).bytes(3, value);
+    expect(await this.client.call(codec.METADATA_PUT, args, options), codec.OK, "Ok");
   }
 
   /** Removes a key. */
-  async remove(key: string): Promise<void> {
-    expect(await this.client.send(codec.METADATA_REMOVE, topicArgs(this.topic).string(2, key)), codec.OK, "Ok");
+  async remove(key: string, options: CallOptions = {}): Promise<void> {
+    expect(
+      await this.client.call(codec.METADATA_REMOVE, topicArgs(this.topic).string(2, key), options),
+      codec.OK,
+      "Ok",
+    );
   }
 }
-

@@ -2,8 +2,8 @@
 // reads; the field numbers come from rawdata_bridge.proto itself.
 
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import protobuf from "protobufjs";
 
@@ -20,7 +20,7 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 test("varints as protobuf writes them", () => {
   assert.equal(hex(codec.varint(0)), "00");
   assert.equal(hex(codec.varint(300)), "ac02");
-  assert.equal(hex(codec.varint(-1)), "ff".repeat(9) + "01", "a negative int64 takes ten bytes");
+  assert.equal(hex(codec.varint(-1)), `${"ff".repeat(9)}01`, "a negative int64 takes ten bytes");
   assert.deepEqual(codec.readVarint(Uint8Array.of(0xac, 0x02), 0), [300n, 2]);
   assert.equal(codec.signed64(codec.readVarint(codec.varint(-5), 0)[0]), -5n);
   assert.throws(() => codec.readVarint(Uint8Array.of(0x80), 0), codec.ProtocolError);
@@ -137,7 +137,10 @@ test("responses protobufjs writes", () => {
   ).finish();
   const failure = _errorOf(error);
   assert.ok(failure instanceof DuplicateIdError);
-  assert.deepEqual([failure.message, failure.topic, failure.id], ["taken", "t", "00010203-0405-0607-0809-0a0b0c0d0e0f"]);
+  assert.deepEqual(
+    [failure.message, failure.topic, failure.id],
+    ["taken", "t", "00010203-0405-0607-0809-0a0b0c0d0e0f"],
+  );
 });
 
 test("ids: the beginning of a millisecond, and unsigned order as strings", () => {
@@ -172,10 +175,21 @@ test("a large frame in small chunks is read in linear time", () => {
 test("frames whose length spans chunks, several in a chunk", () => {
   const one = new codec.Writer().number(1, 1).toBytes();
   const big = new codec.Writer().bytes(2, new Uint8Array(300)).toBytes();
-  const stream = Uint8Array.from([...codec.varint(one.length), ...one, ...codec.varint(big.length), ...big, ...codec.varint(one.length), ...one]);
+  const stream = Uint8Array.from([
+    ...codec.varint(one.length),
+    ...one,
+    ...codec.varint(big.length),
+    ...big,
+    ...codec.varint(one.length),
+    ...one,
+  ]);
   for (let cut = 1; cut < stream.length; cut++) {
     const reader = new FrameReader();
     const frames = [...reader.push(stream.subarray(0, cut)), ...reader.push(stream.subarray(cut))];
-    assert.deepEqual(frames.map((f) => f.length), [one.length, big.length, one.length], `cut at ${cut}`);
+    assert.deepEqual(
+      frames.map((f) => f.length),
+      [one.length, big.length, one.length],
+      `cut at ${cut}`,
+    );
   }
 });

@@ -45,6 +45,12 @@
       "enabled": true
     },
     {
+      "description": "The TypeScript client's Node.js types follow its floor (engines.node, .claude/rules/clients.md), so an API newer than the oldest supported Node.js fails to compile: updates within that major, raised by hand with the floor",
+      "matchFileNames": ["clients/typescript/package.json"],
+      "matchDepNames": ["@types/node"],
+      "allowedVersions": "<23"
+    },
+    {
       "description": "claude-code-action changes only claude.yml, which CI does not build, so there is no check to wait for: merged without one, once a week, to the commit the action's v1 tag points to",
       "matchManagers": [
         "github-actions"

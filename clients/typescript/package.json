@@ -36,10 +36,12 @@
     "build": "tsc -p tsconfig.json",
     "build:test": "tsc -p tsconfig.test.json",
     "test": "npm run build:test && node --test --test-concurrency=4 'build-test/test/*.test.js'",
-    "lint": "tsc -p tsconfig.test.json --noEmit"
+    "lint": "tsc -p tsconfig.test.json --noEmit && biome ci .",
+    "format": "biome check --write ."
   },
   "devDependencies": {
-    "@types/node": "^26",
+    "@biomejs/biome": "^2.6.9",
+    "@types/node": "^22.20.7",
     "protobufjs": "^8",
     "typescript": "^7"
   }

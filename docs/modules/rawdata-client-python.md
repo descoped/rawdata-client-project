@@ -48,7 +48,7 @@ The client is thread-safe, also on a free-threaded Python: nothing in it relies 
 bridge through a queue in the order they are sent, written by a thread of the client's own, and answers are read by
 another; a caller only waits for room when more than 64 MiB are queued. A client garbage-collected without `close`
 ends the bridge's input without waiting; the bridge closes its client and exits on its own. A producer, consumer or
-cursor garbage-collected is closed in the bridge with the client's next call. Use a consumer through one face,
+cursor garbage-collected is closed in the bridge with a later call of the client. Use a consumer through one face,
 `Consumer` or `AsyncConsumer`, not both at once.
 
 ## asyncio

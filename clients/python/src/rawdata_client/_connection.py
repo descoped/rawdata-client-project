@@ -192,9 +192,11 @@ class Connection:
         if status != 0:
             raise BridgeEndedError(f"The bridge exited with status {status}")
 
-    def kill(self) -> None:
+    def kill(self, wait: bool = True) -> None:
+        """Kills the bridge; without ``wait``, the reader thread reaps it when its output ends."""
         self._process.kill()
-        self._process.wait()
+        if wait:
+            self._process.wait()
 
     def _release(self, size: int) -> None:
         with self._space:

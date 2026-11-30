@@ -201,9 +201,9 @@ class Client:
         return arguments
 
     @staticmethod
-    def _opened(connection: Connection, answer: Answer) -> Client:
+    def _opened(connection: Connection, answer: Answer, *, wait: bool = True) -> Client:
         if answer[0] != _codec.OPENED:
-            connection.kill()
+            connection.kill(wait)
             raise ProtocolMismatchError("Open was not answered with Opened: the bridge is older than protocol 1")
         version = ""
         providers: list[str] = []
@@ -235,7 +235,8 @@ class Client:
 
     def _forget(self, handle: int) -> None:
         """Called by finalizers, which may run on a thread holding the connection's locks: the handle is only queued,
-        without a lock, and closed in the bridge before the client's next call."""
+        without a lock, and closed in the bridge with a later call of the client (in no particular order: handles
+        close independently)."""
         self._orphans.append(handle)
 
     def _begin_close(self) -> bool:

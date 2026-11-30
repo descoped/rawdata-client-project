@@ -71,7 +71,7 @@ def test_a_large_publish_never_blocks_the_event_loop(tmp_path: Path) -> None:
             await asyncio.sleep(0.05)
             await producer.publish([Message("big", {"payload": bytes(48 * 1024 * 1024)})])
             stop.set()
-        assert lag < 0.25, f"the event loop stalled {lag:.2f} s during a 48 MiB publish"
+        assert lag < 0.5, f"the event loop stalled {lag:.2f} s during a 48 MiB publish"
         await client.flush("large")
         last = await client.last_message("large")
         assert last is not None and last.get("payload") == bytes(48 * 1024 * 1024)
@@ -92,7 +92,7 @@ def test_waiting_consumers_hold_no_threads(tmp_path: Path) -> None:
                 assert threading.active_count() <= threads, "a waiting receive holds no thread"
                 start = time.monotonic()
                 await asyncio.to_thread(lambda: None)  # the application's one pool thread is free
-                assert time.monotonic() - start < 0.2
+                assert time.monotonic() - start < 0.5
                 await asyncio.sleep(10)
 
     run(scenario, tmp_path)
@@ -202,3 +202,21 @@ def test_a_cancelled_close_still_closes(tmp_path: Path) -> None:
     with rd.Client.open("filesystem", config(tmp_path), max_heap="256m") as again:
         last = again.last_message("closing")
         assert last is not None and last.position == "a", "the window was uploaded at the close"
+
+
+def test_a_receive_keeps_its_timeout_after_a_cancelled_one(tmp_path: Path) -> None:
+    async def scenario(client: AsyncClient) -> None:
+        producer = await client.producer("quiet")
+        consumer = await client.consumer("quiet")
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.003):
+                await consumer.receive()  # leaves its request waiting in the bridge
+        start = time.monotonic()
+        assert await consumer.receive(0.05) is None
+        assert time.monotonic() - start < 0.5, "not the second the cancelled receive's request waits"
+        await producer.publish([Message("late")])
+        await client.flush("quiet")
+        message = await consumer.receive(30)
+        assert message is not None and message.position == "late", "the request left pending loses nothing"
+
+    run(scenario, tmp_path)

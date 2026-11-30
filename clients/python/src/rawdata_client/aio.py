@@ -171,7 +171,7 @@ class AsyncClient:
             except BridgeEndedError:
                 pass
             raise
-        return AsyncClient(Client._opened(connection, answer))
+        return AsyncClient(Client._opened(connection, answer, wait=False))  # the reader reaps a killed bridge
 
     @property
     def bridge_version(self) -> str:
@@ -338,8 +338,15 @@ class AsyncConsumer:
                     wait = _SLICE if deadline is None else max(0.0, min(_SLICE, deadline - loop.time()))
                     self._pending = (await self._send_receive(ask, wait), self._seeks)
                 future, seeks = self._pending
+                waiter = _awaitable(future)
+                if deadline is not None:
+                    # A receive left pending by a cancelled one may wait in the bridge past this one's deadline.
+                    done, _ = await asyncio.wait({waiter}, timeout=max(0.0, deadline - loop.time()))
+                    if not done:
+                        waiter.cancel()
+                        return []  # the receive stays pending for the next one
                 try:
-                    answer = await _awaitable(future)  # cancelled: the receive stays pending for the next one
+                    answer = await waiter  # cancelled: the receive stays pending for the next one
                 finally:
                     if future.done():
                         self._pending = None

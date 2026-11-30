@@ -354,6 +354,13 @@ func TestAReceiveWhoseContextEndsLosesNothing(t *testing.T) {
 	if _, err := consumer.ReceiveUpTo(short, 10, 20*time.Second); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
+	started := time.Now()
+	if batch, err := consumer.ReceiveUpTo(ctx, 10, 100*time.Millisecond); err != nil || len(batch) != 0 {
+		t.Fatal(batch, err)
+	}
+	if waited := time.Since(started); waited > 3*time.Second {
+		t.Fatalf("a receive whose context ended held the consumer: the next one waited %s", waited)
+	}
 	first, second := producer.Send(at("a")), producer.Send(at("b"))
 	must(t, first.Wait(ctx))
 	must(t, second.Wait(ctx))

@@ -18,6 +18,9 @@ const ProtocolVersion = 1
 
 const exitTimeout = 30 * time.Second
 
+// receiveSlice is how long one request of a receive waits in the bridge at most.
+const receiveSlice = time.Second
+
 // Options are how to start the bridge, and its client's configuration.
 type Options struct {
 	// Config holds the provider's keys, as the Java providers read them, such as s3.bucket-name.
@@ -366,17 +369,30 @@ func (c *Consumer) Receive(ctx context.Context, timeout time.Duration) (*Message
 }
 
 // ReceiveUpTo is up to max messages: it waits at most timeout for the first, then takes those already there, at most
-// 16 MiB together or one larger message.
+// 16 MiB together or one larger message. It waits in the bridge in slices of at most a second, so a receive whose
+// context ends holds the consumer a second at most.
 func (c *Consumer) ReceiveUpTo(ctx context.Context, max int, timeout time.Duration) ([]Message, error) {
 	c.turn.Lock()
 	defer c.turn.Unlock()
+	deadline := time.Now().Add(timeout)
+	for {
+		slice := min(receiveSlice, time.Until(deadline))
+		messages, err := c.receiveSlice(ctx, max, slice)
+		if err != nil || len(messages) > 0 || !time.Now().Before(deadline) {
+			return messages, err
+		}
+	}
+}
+
+// receiveSlice is one Receive; it commits the batch only when it returns its messages.
+func (c *Consumer) receiveSlice(ctx context.Context, max int, wait time.Duration) ([]Message, error) {
 	if c.closed.Load() {
 		return nil, newError(Closed, fmt.Sprintf("The consumer of '%s' is closed", c.Topic))
 	}
-	millis := timeout.Milliseconds()
-	if millis < 0 {
-		millis = 0
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	millis := max64(0, wait.Milliseconds())
 	args := (&writer{}).uint(1, c.handle).uint(2, uint64(min(math.MaxInt32, maxOf(1, max)))).
 		uint(3, uint64(millis)).uint(4, c.delivered)
 	a, err := c.client.call(ctx, callReceive, args)
@@ -392,6 +408,13 @@ func (c *Consumer) ReceiveUpTo(ctx context.Context, max int, timeout time.Durati
 		c.delivered = batch
 	}
 	return messages, nil
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func maxOf(a, b int) int {

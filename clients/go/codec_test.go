@@ -197,7 +197,9 @@ func TestResponsesProtobufWrites(t *testing.T) {
 	}
 
 	failure := newMessage(t, file, "Error")
-	set := func(name string, v protoreflect.Value) { failure.Set(failure.Descriptor().Fields().ByName(protoreflect.Name(name)), v) }
+	set := func(name string, v protoreflect.Value) {
+		failure.Set(failure.Descriptor().Fields().ByName(protoreflect.Name(name)), v)
+	}
 	set("code", protoreflect.ValueOfEnum(5))
 	set("message", protoreflect.ValueOfString("taken"))
 	set("topic", protoreflect.ValueOfString("t"))

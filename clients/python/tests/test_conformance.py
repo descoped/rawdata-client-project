@@ -70,8 +70,8 @@ def test_the_reference_flow(tmp_path: Path) -> None:
         received = receive_all(consumer, 4)
         assert positions(received) == ["a", "b", "c", "d"]
         assert received[1].get("payload") == b"b"
-        ids = [m.id for m in received]
-        assert all(i is not None and i.version == 7 for i in ids)
+        ids = [m.id for m in received if m.id is not None]
+        assert len(ids) == 4 and all(i.version == 7 for i in ids)
         assert ids == sorted(ids), "uuid.UUID orders unsigned, as RawdataIds.ORDER"
         assert consumer.receive(0.2) is None
 

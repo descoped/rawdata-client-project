@@ -32,11 +32,14 @@
   other clients, promise based, with `await using`, `for await`, and receives that take an `AbortSignal` and lose
   nothing when aborted. The runtime comes in a package per platform, an optional dependency. Its tests run the
   conformance scenario against the bridge built from the same commit.
-- Python client (new, `clients/python`, package `rawdata-client`): the rawdata client for Python 3.10+ on the
-  bridge, with no dependencies (a protocol codec of its own, checked against Google's protobuf). The same API as the
-  Rust client, `uuid.UUID` ids, an error class for each code, and an asyncio face whose cancelled receives lose
-  nothing. The platform wheels carry the bridge's runtime. Its tests run the conformance scenario against the bridge
-  built from the same commit.
+- Python client (new, `clients/python`, package `rawdata-client`): the rawdata client for Python 3.11+ on the
+  bridge, also free-threaded (3.14t, without the GIL), with no dependencies (a protocol codec of its own, checked
+  against Google's protobuf). The same API as the Rust client, `uuid.UUID` ids, an error class for each code, and an
+  asyncio face (`rawdata_client.aio`) that never blocks the event loop or holds a thread while it waits: every call
+  is cancel-safe (a cancelled receive loses nothing), receives take their deadline from `asyncio.timeout` and
+  `TaskGroup` or an optional `timeout`, consumers work with `async for`, and metadata and cursors are async too. The
+  platform wheels carry the bridge's runtime. Its tests run the conformance, asyncio and thread scenarios against the
+  bridge built from the same commit.
 - gcs: two more credentials files of gcloud, for people who sign in through their organisation:
   `external_account_authorized_user` (workforce identity federation, SSO with Okta, Entra ID and the like, without a
   Google account; the refresh token exchanged at Google's STS) and `impersonated_service_account` (a service account

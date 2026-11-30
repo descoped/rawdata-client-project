@@ -24,9 +24,9 @@ tool that copies topics between providers. One Maven reactor, group `io.descoped
 
 Next to the reactor, `clients/` holds the language clients on the bridge, each built with its own toolchain and
 tested against the bridge of the same commit: `clients/rust` (crate `rawdata-client`, Rust 1.89, edition 2024),
-`clients/python` (package `rawdata-client`, Python 3.10, no dependencies: a protocol codec of its own),
-`clients/typescript` (npm package `rawdata-client`, Node.js 22, no dependencies; the runtime in a package per
-platform) and `clients/go` (module `…/clients/go/v3`, Go 1.26, the standard library only; the runtime downloaded and
+`clients/python` (package `rawdata-client`, Python 3.11, also free-threaded, no dependencies: a protocol codec of
+its own), `clients/typescript` (npm package `rawdata-client`, Node.js 22, no dependencies; the runtime in a package
+per platform) and `clients/go` (module `…/clients/go/v3`, Go 1.26, the standard library only; the runtime downloaded and
 checked against a pinned SHA-256).
 
 Until 2026-11 every module was a repository of its own; their histories were imported here with `git filter-repo`

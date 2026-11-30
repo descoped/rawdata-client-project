@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.27"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,11 +8,13 @@ version = "3.2.0"
 description = "Rawdata client for Python: ordered streams of raw data on S3, GCS, a file system or PostgreSQL, through the rawdata bridge"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = []
 keywords = ["rawdata", "s3", "gcs", "avro", "streaming"]
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Free Threading :: 3 - Stable",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
@@ -24,7 +26,12 @@ Homepage = "https://rdc.descoped.io"
 Repository = "https://github.com/descoped/rawdata-client-project"
 
 [dependency-groups]
-dev = ["pytest>=8", "protobuf>=6", "grpcio-tools>=1.70", "ruff>=0.9", "mypy>=1.15"]
+dev = ["pytest>=9.2.0", "ruff>=0.17.6", "ty>=0.0.114"]
+# For tests/test_codec.py only, which is skipped without it: grpcio-tools has no free-threaded wheel on every platform
+codec = ["protobuf>=7.36.2", "grpcio-tools>=1.85.4"]
+
+[tool.uv]
+default-groups = ["dev", "codec"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rawdata_client"]
@@ -37,14 +44,51 @@ exclude = ["src/rawdata_client/_runtime"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Every warning fails a test, a leaked file or process included. The one exception: on a free-threaded Python,
+# grpcio-tools (the codec test's protoc) enables the GIL; the client itself never does (tests/test_threads.py).
+filterwarnings = [
+    "error",
+    "ignore:The global interpreter lock \\(GIL\\) has been enabled to load module 'grpc_tools:RuntimeWarning",
+]
 
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "BLE"]
 
-[tool.mypy]
-strict = true
-files = ["src"]
+[tool.ty]
+# Astral's type checker, the only one: `ty check` (a dev dependency, so uv.lock pins its version and Renovate
+# updates it). Defaults that already fit and are therefore not set: the Python version is the lower bound of
+# project.requires-python (3.11); the environment is VIRTUAL_ENV under `uv run`, else `.venv` next to this file;
+# `src/` is found as first-party code; any diagnostic, warnings included, fails the run (terminal.error-on-warning).
+# A published library with a typed API (py.typed), so it is checked strictly: suppress a single line with
+# `# ty: ignore[<rule>]` and a comment saying why, never a bare `ty: ignore`.
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.analysis]
+# Only `ty: ignore` silences ty.
+respect-type-ignore-comments = false
+# Infer the return types of unannotated functions, so that their callers are checked too.
+return-type-inference = "always"
+
+[tool.ty.rules]
+# Rules off by default that hold for this code. Left off: truthiness-test-of-none-union (an empty environment
+# variable is meant to count as unset), unsound-assignment (asyncio's create_future is typed Future[Any]), and
+# missing-override-decorator (typing.override needs Python 3.12, and the package has no dependencies).
+unused-ignore-comment = "error"
+blanket-ignore-comment = "error"
+possibly-unresolved-reference = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+missing-type-argument = "error"
+missing-direct-dependency = "error"
+unsound-return = "error"
+unsound-yield = "error"
+redundant-condition-strict = "error"
+disjoint-cast = "error"
+division-by-zero = "error"
+dynamic-function-decorator-return = "error"

@@ -55,7 +55,7 @@ class Writer:
             self._out += varint(value)
         return self
 
-    def bool(self, field: int, value: bool) -> Writer:
+    def bool(self, field: int, value: builtins.bool) -> Writer:  # `bool` here would be this method
         return self.number(field, 1 if value else 0)
 
     def bytes(self, field: int, value: builtins.bytes | None) -> Writer:
@@ -74,6 +74,10 @@ class Writer:
         self._out += varint(len(message._out))
         self._out += message._out
         return self
+
+    def payload(self) -> bytearray:
+        """The message's bytes, without a copy; the writer must not be used after."""
+        return self._out
 
     def to_bytes(self) -> builtins.bytes:
         return bytes(self._out)

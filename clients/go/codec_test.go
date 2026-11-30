@@ -192,10 +192,20 @@ func TestResponsesProtobufWrites(t *testing.T) {
 	}
 	all, err := fields(frame)
 	must(t, err)
-	if all[0].number != responseID || all[0].varint != 9 {
+	// protobuf may write the fields in any order: find them by number
+	var id uint64
+	var result answer
+	for _, f := range all {
+		if f.number == responseID && !f.isBytes {
+			id = f.varint
+		} else if f.isBytes {
+			result = answer{field: f.number, data: f.data}
+		}
+	}
+	if id != 9 {
 		t.Fatal(all)
 	}
-	batch, decoded, err := messagesOf(answer{field: all[1].number, data: all[1].data})
+	batch, decoded, err := messagesOf(result)
 	if err != nil || batch != 4 || len(decoded) != 1 || decoded[0].Position != "p" {
 		t.Fatal(batch, decoded, err)
 	}

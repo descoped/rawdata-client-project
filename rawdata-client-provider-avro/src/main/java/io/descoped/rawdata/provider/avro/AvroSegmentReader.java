@@ -2,6 +2,7 @@ package io.descoped.rawdata.provider.avro;
 
 import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
+import org.apache.avro.AvroRuntimeException;
 import org.apache.avro.file.DataFileStream;
 import org.apache.avro.generic.GenericRecord;
 
@@ -75,15 +76,24 @@ final class AvroSegmentReader {
      * The next message of the stream, reading the next range when the one in memory is used up.
      *
      * @return the message, or null at the end of the segment
+     * @throws IOException if the store fails or the segment cannot be decoded: Avro reports a failure past the first
+     *                     range as its own unchecked exception, which is given back as the store's failure
      */
     RawdataMessage next() throws IOException {
         if (stream == null) {
             stream = AvroSegments.reader(new RangedInput(segment, STREAM_RANGE));
         }
-        if (!stream.hasNext()) {
-            return null;
+        try {
+            if (!stream.hasNext()) {
+                return null;
+            }
+            reused = stream.next(reused);
+        } catch (AvroRuntimeException e) {
+            if (e.getCause() instanceof IOException failure) {
+                throw failure;
+            }
+            throw new IOException("The segment cannot be decoded: " + e.getMessage(), e);
         }
-        reused = stream.next(reused);
         return AvroSegments.toMessage(reused);
     }
 

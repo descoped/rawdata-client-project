@@ -1,0 +1,92 @@
+name: Publish the Go client
+
+# Publishes the Go module github.com/descoped/rawdata-client-project/clients/go/v3 at <version>, after the GitHub
+# release v<version> (release.yml) carries the bridge's runtimes. Run by the owner, by hand, only with his go for that
+# release (see RELEASING.md):
+#
+#   gh workflow run clients-go-publish.yml -f version=3.2.0
+#
+# A Go module is published by its tag. From the tag v<version>, this sets Version and pins the release's runtime
+# checksums in checksums.go, checks and tests it, commits that on top of the tag, tags the commit clients/go/v<version>, pushes
+# only that tag, and asks the Go module proxy for it. master is not changed.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The released version, for example 3.2.0 (the tag is v3.2.0)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-go-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Go module
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: go
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+    defaults:
+      run:
+        working-directory: clients/go
+    steps:
+      - name: Check the version
+        working-directory: .
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be like 3.2.0, was '$VERSION'"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: clients/go/go.sum
+      - name: Pin the runtimes' checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work="$RUNNER_TEMP/sums"
+          mkdir -p "$work"
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "rawdata-bridge-runtime-$VERSION-*.sha256" --dir "$work"
+          {
+            echo 'package rawdata'
+            echo
+            echo '// runtimeChecksums are the SHA-256 of the prebuilt runtimes of this version, by platform, written by the publish'
+            echo '// workflow from the release'"'"'s .sha256 files.'
+            echo 'var runtimeChecksums = map[string]string{'
+            for platform in linux-x64 linux-arm64 macos-arm64 windows-x64; do
+              sum=$(cut -d' ' -f1 "$work"/rawdata-bridge-runtime-"$VERSION-$platform".*.sha256)
+              [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no SHA-256 for $platform"; exit 1; }
+              echo "	\"$platform\": \"$sum\","
+            done
+            echo '}'
+          } > checksums.go
+          gofmt -l . | (! read -r)
+          sed -i "s/^const Version = \".*\"/const Version = \"$VERSION\"/" version.go
+          cat checksums.go
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - name: The pinned runtime downloads, checks and starts
+        # Before the tag, which cannot be taken back: Open downloads this version's linux-x64 runtime from the
+        # release into an empty cache, checks it against the new checksums.go, and starts the bridge on it.
+        run: RAWDATA_CHECK_DOWNLOAD=1 XDG_CACHE_HOME="$RUNNER_TEMP/cache" go test -count=1 -run TestThePinnedRuntimeDownloads -v ./...
+      - name: Tag clients/go/v${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Go client $VERSION: its version and the runtimes' checksums" checksums.go version.go
+          git tag "clients/go/v$VERSION"
+          git push origin "refs/tags/clients/go/v$VERSION"
+      - name: The Go module proxy
+        working-directory: ${{ runner.temp }}
+        run: GOPROXY=https://proxy.golang.org go list -m "github.com/descoped/rawdata-client-project/clients/go/v3@v$VERSION"

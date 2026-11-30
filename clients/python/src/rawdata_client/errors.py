@@ -18,7 +18,7 @@ class RawdataError(Exception):
 
 
 class InvalidArgumentError(RawdataError, ValueError):
-    """An argument the API refuses: a limit, a topic name, a NUL in a position, a provider the bridge lacks."""
+    """An argument the API refuses: a limit, a topic name, a NUL or unpaired surrogate, a missing provider."""
 
     kind = "invalid_argument"
 

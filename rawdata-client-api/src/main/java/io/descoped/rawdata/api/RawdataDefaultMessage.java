@@ -51,8 +51,8 @@ final class RawdataDefaultMessage implements RawdataMessage {
             if (Character.isHighSurrogate(c) && i + 1 < value.length() && Character.isLowSurrogate(value.charAt(i + 1))) {
                 i++; // a surrogate pair: one character
             } else if (Character.isSurrogate(c)) {
-                throw new IllegalArgumentException(what + " must not contain an unpaired surrogate (U+"
-                        + Integer.toHexString(c).toUpperCase(java.util.Locale.ROOT) + " at index " + i + "), which has no UTF-8 form");
+                throw new IllegalArgumentException(String.format("%s must not contain an unpaired surrogate (U+%04X at index %d),"
+                        + " which has no UTF-8 form", what, (int) c, i));
             }
         }
         return value;

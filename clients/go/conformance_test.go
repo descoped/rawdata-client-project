@@ -108,6 +108,8 @@ func TestTheReferenceFlow(t *testing.T) {
 		must(t, publication.Wait(ctx))
 	}
 	mustKind(t, producer.Publish(ctx, at("bad\x00position")), InvalidArgument)
+	// a Go string may hold bytes that are not UTF-8: the bridge refuses them, never stores U+FFFD in their place
+	mustKind(t, producer.Publish(ctx, at(string([]byte{'b', 0xff}))), InvalidArgument)
 	must(t, producer.Publish(ctx, Message{Position: "d", Data: map[string][]byte{"payload": []byte("d")}}))
 	must(t, client.Flush(ctx, "flow"))
 

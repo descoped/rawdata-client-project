@@ -280,7 +280,7 @@ public abstract class RawdataClientContractTest {
 
     /**
      * Every character survives the store, a surrogate pair (an emoji) included, in the position, the ordering group,
-     * a content key and a metadata key. An unpaired surrogate has no UTF-8 form, so a store would change it (a two
+     * a content key and a metadata key. An unpaired surrogate has no UTF-8 form, so a store would change it (two
      * different positions becoming one), and is refused as NUL is, by the builder and by every metadata method.
      *
      * @throws Exception on failure

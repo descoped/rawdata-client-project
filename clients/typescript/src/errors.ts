@@ -30,7 +30,7 @@ export class RawdataError extends Error {
   }
 }
 
-/** An argument the API refuses: a limit, a topic name, a NUL in a position, a provider the bridge lacks. */
+/** An argument the API refuses: a limit, a topic name, a NUL or an unpaired surrogate, a provider the bridge lacks. */
 export class InvalidArgumentError extends RawdataError {
   override name = "InvalidArgumentError";
   override readonly kind = "invalid_argument";

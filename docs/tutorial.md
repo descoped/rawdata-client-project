@@ -732,7 +732,7 @@ Closed client:    client is closed
 
 | Exception | Means | What to do |
 |---|---|---|
-| `IllegalArgumentException` | a bad argument: topic name, missing position, NUL in a key, an id that is not a UUIDv7, a missing configuration key | fix the call or the configuration |
+| `IllegalArgumentException` | a bad argument: topic name, missing position, NUL or an unpaired surrogate in a key, an id that is not a UUIDv7, a missing configuration key | fix the call or the configuration |
 | `RawdataNoSuchPositionException` | no message with that position in the time window | widen the window, or start from an id |
 | `RawdataClosedException` | the client, producer or consumer was closed | do not use it after `close()` |
 | `RawdataWriterConflictException` | another process wrote the topic (step 11) | stop the other writer, then make a new client |

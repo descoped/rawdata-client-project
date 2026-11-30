@@ -11,7 +11,7 @@ type Kind int
 // The kinds, numbered as the bridge's error codes in rawdata_bridge.proto; the client's own come after them.
 const (
 	Internal        Kind = 0   // a failure of the bridge itself
-	InvalidArgument Kind = 1   // an argument the API refuses: a limit, a topic name, a NUL, a provider the bridge lacks
+	InvalidArgument Kind = 1   // refused by the API: a limit, a topic name, a NUL, invalid UTF-8, a missing provider
 	Store           Kind = 2   // the store failed, does not exist, or refused the credentials
 	Closed          Kind = 3   // the client, producer or consumer is closed
 	WriterConflict  Kind = 4   // another process writes the topic: only one process writes a topic

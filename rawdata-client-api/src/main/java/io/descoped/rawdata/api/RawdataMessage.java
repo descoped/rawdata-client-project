@@ -234,8 +234,8 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * Builds the message.
          *
          * @return the message
-         * @throws IllegalArgumentException if the position is missing, or the position or the ordering group has a NUL or an unpaired surrogate
-         *                                  character (U+0000)
+         * @throws IllegalArgumentException if the position is missing, or the position or the ordering group has a NUL
+         *                                  character (U+0000) or an unpaired surrogate
          */
         RawdataMessage build();
     }

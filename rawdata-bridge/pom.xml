@@ -18,10 +18,6 @@
         GitHub releases, not published to Maven Central.
     </description>
 
-    <properties>
-        <rawdata.coverage.reports>${rawdata.coverage.aggregate}</rawdata.coverage.reports>
-    </properties>
-
     <build>
         <plugins>
             <!-- A runnable jar: java -jar target/rawdata-bridge-<version>.jar, with the providers and their

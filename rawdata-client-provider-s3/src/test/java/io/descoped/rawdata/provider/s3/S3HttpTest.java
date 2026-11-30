@@ -5,7 +5,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
@@ -62,6 +67,52 @@ class S3HttpTest {
             assertEquals("avro/binary", received.header("content-type"));
             assertEquals(String.valueOf(body.length), received.header("content-length"));
             assertArrayEquals(body, received.body());
+        }
+    }
+
+    /**
+     * A body cut short, a connection closed before Content-Length bytes came, is a failure that the client can retry,
+     * never a complete answer.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aBodyCutShortIsAFailure(Kind kind) throws Exception {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             S3Http http = kind.transport()) {
+            Thread server = new Thread(() -> {
+                try (Socket client = socket.accept()) {
+                    InputStream in = client.getInputStream();
+                    int matched = 0;
+                    byte[] end = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+                    while (matched < end.length) { // the request's head
+                        int b = in.read();
+                        if (b < 0) {
+                            return;
+                        }
+                        matched = b == end[matched] ? matched + 1 : (b == end[0] ? 1 : 0);
+                    }
+                    String answer = """
+                            HTTP/1.1 206 Partial Content\r
+                            Content-Length: 100\r
+                            Content-Range: bytes 0-99/1000\r
+                            \r
+                            abc""";
+                    client.getOutputStream().write(answer.getBytes(StandardCharsets.US_ASCII));
+                    client.getOutputStream().flush();
+                } catch (IOException e) {
+                    // the test fails on the client's side
+                }
+            });
+            server.start();
+            URI uri = URI.create("http://127.0.0.1:" + socket.getLocalPort() + "/b/k");
+            IOException failure = assertThrows(IOException.class,
+                    () -> http.send(new S3Http.Request("GET", uri, Map.of("range", "bytes=0-99"), null, TIMEOUT)),
+                    "3 of 100 bytes is not an answer");
+            String message = String.valueOf(failure.getMessage());
+            assertTrue(message.contains("cut short: 3 of 100") || message.contains("content-length: 100, bytes received: 3"),
+                    "the body cut short, not another failure: " + failure);
+            server.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(server.isAlive(), "the server answered and ended");
         }
     }
 

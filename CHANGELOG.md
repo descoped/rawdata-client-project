@@ -109,6 +109,10 @@
   that does not read whole, or an open window whose header does not read though the file is longer than a header,
   is damaged: it is kept as `*.invalid` with every window after it, and `producer` fails with `RawdataException`.
   Before, both were deleted as if nothing had been written.
+- s3 (code review): an answer whose body is cut short is a failure that is retried, never a complete answer. The
+  HTTP/1.1 transport (`HttpURLConnection`) ended such a body quietly; it now checks it against `Content-Length`, as
+  the JDK's client does. Comparing a taken segment with a window also checks each range's length, so a short range
+  fails the create instead of reporting another writer.
 - s3 (code review): temporary credentials are fetched as gcs fetches its tokens. One request fetches, outside any
   lock, and the requests waiting meanwhile take its outcome; a failure is every request's answer for a second, so a
   credential source that is down or hangs (STS, IMDS, the container endpoint, SSO, `credential_process`) is no

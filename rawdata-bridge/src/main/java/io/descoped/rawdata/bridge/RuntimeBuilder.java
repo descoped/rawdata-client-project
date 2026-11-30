@@ -470,11 +470,13 @@ final class RuntimeBuilder {
         CompletableFuture<Void> watchdog = CompletableFuture.runAsync(process::destroyForcibly,
                 CompletableFuture.delayedExecutor(CHECK_SECONDS, TimeUnit.SECONDS));
         try {
-            BridgeRawdataClient client = new BridgeRawdataClient(new BridgeConnection(process),
-                    Map.of(BridgeRawdataClient.PROVIDER, MEMORY));
-            List<String> found = client.providers();
-            String version = client.bridgeVersion();
-            client.close();
+            List<String> found;
+            String version;
+            try (BridgeRawdataClient client = new BridgeRawdataClient(new BridgeConnection(process),
+                    Map.of(BridgeRawdataClient.PROVIDER, MEMORY))) {
+                found = client.providers();
+                version = client.bridgeVersion();
+            }
             if (!process.waitFor(CHECK_SECONDS, TimeUnit.SECONDS) || process.exitValue() != 0) {
                 throw new IllegalStateException("The bridge on the runtime did not exit cleanly");
             }

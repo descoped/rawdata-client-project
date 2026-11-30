@@ -29,7 +29,8 @@ func TestMain(m *testing.M) {
 }
 
 // fakeBridge answers Open, then, by mode: "ok" answers every request at once; "slow" answers a Producer after 300
-// ms; "stall" reads nothing more, so the client's writes fill the pipe.
+// ms; "stall" reads nothing more, so the client's writes fill the pipe; "exit" answers one request more, closes its
+// input, and exits with status 3 half a second later.
 func fakeBridge(mode string) {
 	input := bufio.NewReader(os.Stdin)
 	var handles uint64
@@ -84,6 +85,11 @@ func fakeBridge(mode string) {
 		os.Stdout.Write(append(appendVarint(nil, uint64(len(response))), response...))
 		if mode == "stall" && call == callOpen {
 			time.Sleep(time.Hour) // killed by the test
+		}
+		if mode == "exit" && call != callOpen {
+			os.Stdin.Close()
+			time.Sleep(500 * time.Millisecond)
+			os.Exit(3)
 		}
 	}
 }
@@ -190,6 +196,7 @@ func TestPublishesAreWrittenInTheOrderSentAndWaitedForAnyNumberOfTimes(t *testin
 		}
 	}
 	waits.Wait()
+	log.await(t, "fake: publish 49") // the bridge's log lines come after its answers
 	if got := log.with("fake: publish "); !slices.Equal(got, want) {
 		t.Fatalf("written as %q", got)
 	}
@@ -239,4 +246,20 @@ func TestCloseWritesWhatIsQueuedThenEndsTheInput(t *testing.T) {
 	must(t, last.Wait(ctx))
 	log.await(t, "fake: publish last")
 	mustKind(t, producer.Publish(ctx, at("after")), Closed)
+}
+
+func TestCallsAfterTheBridgeExitedSayHowItEnded(t *testing.T) {
+	client, _ := openFake(t, "exit")
+	defer client.Close()
+	ctx := context.Background()
+	producer, err := client.Producer(ctx, "t") // answered, then the bridge exits
+	must(t, err)
+	big := Message{Position: "big", Data: map[string][]byte{"payload": make([]byte, 8<<20)}}
+	// the write fails while the bridge still runs; the publish's answer is the bridge's exit, not the write's
+	if e := mustKind(t, producer.Publish(ctx, big), BridgeEnded); !strings.Contains(e.Message, "status 3") {
+		t.Fatal(e.Message)
+	}
+	if e := mustKind(t, producer.Publish(ctx, at("after")), BridgeEnded); !strings.Contains(e.Message, "status 3") {
+		t.Fatal(e.Message)
+	}
 }

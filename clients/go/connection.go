@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -76,12 +77,14 @@ type connection struct {
 	stdin  io.WriteCloser
 	mu     sync.Mutex // guards the fields below; never held across I/O, so the reader and writer always go on
 	queue  []*request
-	queued int           // bytes in the queue and the request being written
-	space  chan struct{} // closed, and replaced, when room is made in the queue or sends must look again
-	wake   chan struct{} // the writer's signal: a request queued, or the input closed
-	inputs bool          // the input is open: closing it writes what is queued, then closes stdin
-	ended  error
-	nextID uint64
+	queued int // bytes in the queue and the request being written
+	// waiters are the sends waiting for room, in the order they came: the first is told when room is made, and
+	// takes it before any later send, so a large request is never passed over for good.
+	waiters []*waiter
+	wake    chan struct{} // the writer's signal: a request queued, or the input closed
+	inputs  bool          // the input is open: closing it writes what is queued, then closes stdin
+	ended   error
+	nextID  uint64
 	// waiting are the requests sent and not answered, by id.
 	waiting map[uint64]*pending
 	exited  chan struct{}
@@ -112,7 +115,7 @@ func startConnection(command []string, log *slog.Logger) (*connection, error) {
 		return nil, &Error{Kind: RuntimeMissing, Message: fmt.Sprintf("The bridge did not start (%s): %v",
 			strings.Join(command, " "), err), cause: err}
 	}
-	c := &connection{cmd: cmd, stdin: stdin, space: make(chan struct{}), wake: make(chan struct{}, 1),
+	c := &connection{cmd: cmd, stdin: stdin, wake: make(chan struct{}, 1),
 		inputs: true, waiting: map[uint64]*pending{}, exited: make(chan struct{})}
 	logged := make(chan struct{})
 	go func() {
@@ -183,20 +186,50 @@ func (c *connection) write() {
 		}
 		c.mu.Lock()
 		c.queued -= next.size()
-		c.roomMade()
-		c.mu.Unlock()
 		if err != nil {
-			c.end(fmt.Errorf("writing to the bridge failed: %w", err))
+			// the bridge closed its input, so it ends: the reader reads the answers it gave and ends the
+			// connection with the bridge's exit; a send meanwhile finds the input closed
+			c.inputs = false
+			c.queue = nil
+			c.queued = 0
+			c.wakeAll()
+			c.mu.Unlock()
 			_ = c.stdin.Close()
 			return
+		}
+		c.roomMade()
+		c.mu.Unlock()
+	}
+}
+
+// waiter is a send waiting for room.
+type waiter struct {
+	ready chan struct{}
+}
+
+// fits tells whether a request of this size has room in the queue; mu is held.
+func (c *connection) fits(size int) bool {
+	return c.queued == 0 || c.queued+size <= maxQueued
+}
+
+// roomMade tells the first send waiting for room to look again; mu is held.
+func (c *connection) roomMade() {
+	if len(c.waiters) > 0 {
+		select {
+		case c.waiters[0].ready <- struct{}{}:
+		default:
 		}
 	}
 }
 
-// roomMade wakes the sends waiting for room in the queue; mu is held.
-func (c *connection) roomMade() {
-	close(c.space)
-	c.space = make(chan struct{})
+// wakeAll tells every send waiting for room to look again, as the connection ended or its input closed; mu is held.
+func (c *connection) wakeAll() {
+	for _, w := range c.waiters {
+		select {
+		case w.ready <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // wakeWriter tells the writer to look at the queue again; mu is held.
@@ -318,7 +351,7 @@ func (c *connection) end(reason error) {
 		waiting.settle(answer{err: bridgeEnded(reason)})
 		delete(c.waiting, id)
 	}
-	c.roomMade()
+	c.wakeAll()
 	c.wakeWriter()
 }
 
@@ -342,42 +375,71 @@ func (c *connection) post(call int, args *writer) *pending {
 
 func (c *connection) enqueue(ctx context.Context, call int, args *writer, wait bool) *pending {
 	body := args.buf
-	for {
-		c.mu.Lock()
-		if c.ended != nil {
-			ended := c.ended
+	// the head: the frame's length, the id, and the call's tag and length; the arguments follow as they were built
+	fieldsTail := appendVarint(appendVarint(nil, uint64(call)<<3|2), uint64(len(body)))
+	size := 1 + 10 + len(fieldsTail) + len(body) + 10 // at most: the id's tag and varint, the frame's length
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if failure := c.refusal(); failure != nil {
+		return failure
+	}
+	if wait && (len(c.waiters) > 0 || !c.fits(size)) {
+		w := &waiter{ready: make(chan struct{}, 1)}
+		c.waiters = append(c.waiters, w)
+		for {
 			c.mu.Unlock()
-			return failed(bridgeEnded(ended))
-		}
-		if !c.inputs {
-			c.mu.Unlock()
-			return failed(newError(BridgeEnded, "The bridge's input is closed"))
-		}
-		// the head: the frame's length, the id, and the call's tag and length; the arguments follow as they are
-		id := c.nextID + 1
-		fieldsHead := appendVarint(appendVarint([]byte{requestID << 3}, id), uint64(call)<<3|2)
-		fieldsHead = appendVarint(fieldsHead, uint64(len(body)))
-		head := append(appendVarint(make([]byte, 0, len(fieldsHead)+10), uint64(len(fieldsHead)+len(body))), fieldsHead...)
-		r := &request{head: head, body: body}
-		if wait && c.queued > 0 && c.queued+r.size() > maxQueued {
-			space := c.space
-			c.mu.Unlock()
+			var cancelled error
 			select {
-			case <-space:
-				continue
+			case <-w.ready:
 			case <-ctx.Done():
-				return failed(ctx.Err())
+				cancelled = ctx.Err()
+			}
+			c.mu.Lock()
+			failure := c.refusal()
+			if cancelled != nil && failure == nil {
+				failure = failed(cancelled)
+			}
+			if failure != nil {
+				c.leave(w)
+				return failure
+			}
+			if c.waiters[0] == w && c.fits(size) {
+				c.leave(w)
+				break
 			}
 		}
-		c.nextID = id
-		p := newPending()
-		c.waiting[id] = p
-		c.queue = append(c.queue, r)
-		c.queued += r.size()
-		c.wakeWriter()
-		c.mu.Unlock()
-		return p
 	}
+	c.nextID++
+	id := c.nextID
+	fieldsHead := append(appendVarint([]byte{requestID << 3}, id), fieldsTail...)
+	head := append(appendVarint(make([]byte, 0, len(fieldsHead)+10), uint64(len(fieldsHead)+len(body))), fieldsHead...)
+	r := &request{head: head, body: body}
+	p := newPending()
+	c.waiting[id] = p
+	c.queue = append(c.queue, r)
+	c.queued += r.size()
+	c.wakeWriter()
+	c.roomMade() // the next waiter may fit too
+	return p
+}
+
+// refusal is the answer of a send the connection no longer takes, or nil; mu is held.
+func (c *connection) refusal() *pending {
+	if c.ended != nil {
+		return failed(bridgeEnded(c.ended))
+	}
+	if !c.inputs {
+		return failed(newError(BridgeEnded, "The bridge's input is closed"))
+	}
+	return nil
+}
+
+// leave takes a waiter out of the line, and tells the next first one to look; mu is held.
+func (c *connection) leave(w *waiter) {
+	if i := slices.Index(c.waiters, w); i >= 0 {
+		c.waiters = slices.Delete(c.waiters, i, i+1)
+	}
+	c.roomMade()
 }
 
 // call sends a request and waits for its answer, or for the context to end.
@@ -392,7 +454,7 @@ func (c *connection) closeInput() {
 	defer c.mu.Unlock()
 	if c.inputs {
 		c.inputs = false
-		c.roomMade()
+		c.wakeAll()
 		c.wakeWriter()
 	}
 }

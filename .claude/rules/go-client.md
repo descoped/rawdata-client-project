@@ -14,7 +14,8 @@ paths:
   `//nolint` to get a run green; fix the code.
 - **staticcheck and govulncheck** are `tool` directives in their own module, `clients/go/tools`, run with
   `go tool -modfile=tools/go.mod <tool> ./...` from `clients/go`, so the client's `go.mod` carries none of
-  their dependencies. Renovate updates them.
+  their dependencies. Renovate updates them (a rule in `renovate.json` enables the indirect requires that
+  `go mod tidy` makes of them).
 - **Tests**: `connection_test.go` tests the connection against a fake bridge, the test binary itself
   (`-fake-bridge <mode>`), with no runtime: put a test of the client's own concurrency, cancellation or
   framing there, and see it fail without its fix. `conformance_test.go` runs the scenario every client runs,

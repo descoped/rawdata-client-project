@@ -35,6 +35,16 @@
       ]
     },
     {
+      "description": "The Go client's lint tools (clients/go/tools): go mod tidy marks a tool directive's module indirect, which Renovate skips by default",
+      "matchFileNames": [
+        "clients/go/tools/go.mod"
+      ],
+      "matchDepTypes": [
+        "indirect"
+      ],
+      "enabled": true
+    },
+    {
       "description": "claude-code-action changes only claude.yml, which CI does not build, so there is no check to wait for: merged without one, once a week, to the commit the action's v1 tag points to",
       "matchManagers": [
         "github-actions"

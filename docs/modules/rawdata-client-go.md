@@ -39,7 +39,7 @@ messages, err := consumer.ReceiveUpTo(ctx, 100, 5*time.Second)
 | Name | What it is |
 |---|---|
 | `Open(ctx, provider, Options{Config, Runtime, Command, MaxHeap, JavaOptions, Logger})` | starts the bridge and opens its client; `Close` closes it and waits for the bridge |
-| `Producer` | `Publish`, `Send` (returns a `Publication` to `Wait` for; publishes keep their order), `Close` |
+| `Producer` | `Publish`, `Send` (returns a `Publication` to `Wait` for, any number of times; publishes keep the order they were sent in), `Close` |
 | `Consumer` | `Receive`, `ReceiveUpTo` (one request a batch, the fastest), `Seek`, `Close` |
 | `Cursor` | `Client.CursorAtID`, `Client.CursorAtPosition`, for `Client.Consumer` |
 | `Metadata` | `Keys`, `Get`, `Put`, `Remove` |
@@ -47,9 +47,14 @@ messages, err := consumer.ReceiveUpTo(ctx, 100, 5*time.Second)
 | `ID` | a UUIDv7: `ParseID`, `String`, `Compare` (unsigned, as the Java API orders ids), `TimestampMillis`, `BeginningOf` |
 | `*Error`, `Kind` | `Kind` (one for each of the bridge's error codes: `WriterConflict`, `DuplicateID`, `Closed`, `InvalidArgument`, …, and `BridgeEnded`, `RuntimeMissing`, `Protocol`), `Message`, `Topic`, `ID`; `KindOf(err)`, and `errors.Is(err, &rawdata.Error{Kind: rawdata.WriterConflict})` |
 
-Every call takes a `context.Context`; a call whose context ends returns the context's error. Everything is safe for
-concurrent use. The bridge's log lines go to `Options.Logger` (`slog`). A producer, consumer or cursor that is
-garbage-collected is closed in the bridge; a client never closed is closed by the bridge when the process exits.
+Every call takes a `context.Context`, and a call whose context ends returns the context's error at once. No call
+blocks on the bridge's input: requests are queued in the order they are sent and written by a goroutine of the
+client's own. When 64 MiB of requests wait for the bridge, a call waits for room, in turn with the other calls
+waiting, or for its context (a larger publish goes alone, when nothing else waits). Everything is safe for concurrent use. The bridge's log lines go to `Options.Logger` (`slog`).
+
+A producer, consumer or cursor that is garbage-collected is closed in the bridge, unless it was closed. A handle
+the bridge opens for a call that gave up (its context ended) is closed when the bridge's answer comes. A client
+never closed is closed by the bridge when the process exits.
 
 ## The runtime
 
@@ -72,10 +77,13 @@ new client on the same `local-temp-folder` recovers the windows; a second writer
 | Test | What it covers |
 |---|---|
 | `codec_test.go` | the codec against Google's protobuf and `rawdata_bridge.proto` (compiled at test time with protocompile): messages and requests it reads, responses it writes, the call, result and error numbers; ids; the runtime lookup |
+| `connection_test.go` | the connection against a fake bridge (the test binary itself, needing no runtime): a call returns when its context ends while the bridge reads nothing; publishes are written in the order sent and a `Publication` is waited for any number of times; a handle opened for a call that gave up is closed; a producer is closed once, whether closed or collected; `Close` writes what is queued before ending the input; a call after the bridge exited says how it ended (status, signal), also when a write failed first |
 | `conformance_test.go` | the client guide's reference flow, cursors and seek, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, concurrent publishes, and a receive whose context ends that loses nothing; on the runtime in `RAWDATA_BRIDGE_RUNTIME` |
 
 `.github/workflows/clients-go.yml` builds the bridge and a filesystem runtime from the same commit, then runs gofmt,
-vet, `go mod tidy -diff` and the tests with the race detector on the previous and the current Go release. Locally:
+vet, `go fix -diff` (no modernization left undone), staticcheck, govulncheck, `go mod tidy -diff` and the tests with
+the race detector on the previous and the current Go release. staticcheck and govulncheck are tools of a module of
+their own, `clients/go/tools`, so the client's `go.mod` carries none of their dependencies. Locally:
 
 ```sh
 ./mvnw -pl rawdata-bridge -am package -DskipTests

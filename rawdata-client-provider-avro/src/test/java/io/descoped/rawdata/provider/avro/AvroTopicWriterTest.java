@@ -994,6 +994,45 @@ class AvroTopicWriterTest {
     }
 
     /**
+     * A window that holds messages but is damaged is not understood: recovery keeps it as {@code .invalid}, never
+     * deletes it. Publishes that returned are in it. A sealed window damaged in its header or its block; an open one
+     * damaged in its header, which was forced to disk before its first publish (its torn tail is cut back instead).
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aDamagedLeftoverWithMessagesIsKeptAsInvalid() throws Exception {
+        List<RawdataMessage> published = List.of(
+                RawdataMessage.builder().id(RawdataIds.next(RawdataIds.beginningOfTime())).position("a").put("payload", new byte[100]).build());
+        byte[] sealed = AvroSegments.encode(published, 0, RawdataIds.beginningOfTime(), 64);
+        for (String damage : List.of("header", "block", "open window's header")) {
+            Path topic = Files.createDirectories(folder.resolve("t"));
+            try (Stream<Path> old = Files.list(topic)) {
+                for (Path file : old.toList()) {
+                    Files.delete(file);
+                }
+            }
+            byte[] damaged = sealed.clone();
+            int at = damage.equals("block") ? damaged.length - 1 : 0; // the block's sync marker, or the Avro magic
+            damaged[at] ^= 0x5a;
+            String name = damage.startsWith("open") ? "0000000000000000000.window.avro" : "0000000000000000000.sealed.avro";
+            Files.write(topic.resolve(name), damaged);
+            String after = "0000000000000000001.sealed.avro"; // a whole window after it, which can no longer follow
+            Files.write(topic.resolve(after), AvroSegments.encode(List.of(RawdataMessage.builder()
+                    .id(RawdataIds.next(published.get(0).id())).position("b").build()), 1, published.get(0).id(), 64));
+            GatedStore store = new GatedStore();
+            try (AvroRawdataClient client = client(store, 1 << 20, 4)) {
+                RawdataException failure = assertThrows(RawdataException.class, () -> client.producer("t"),
+                        "the writer does not start over a damaged window");
+                assertTrue(String.valueOf(failure.getCause()).contains("cannot be read"), String.valueOf(failure.getCause()));
+            }
+            assertEquals(List.of(name + AvroTopicWriter.INVALID_SUFFIX, after + AvroTopicWriter.INVALID_SUFFIX), files(),
+                    "a window damaged in its " + damage + " is set aside, and so is the window after it");
+            assertEquals(Set.of(), store.segments.keySet(), "nothing uploaded");
+        }
+    }
+
+    /**
      * Every call that returned is in the window file, written whole, also the calls since the file was last forced to
      * disk: what a crash of the process leaves for the next writer. Calls larger and smaller than the sync interval.
      *

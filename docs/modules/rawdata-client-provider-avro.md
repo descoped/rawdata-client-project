@@ -466,7 +466,13 @@ returns), it looks at the windows the crash left, in segment order:
 - An **open** window is cut back to its complete blocks (Avro checks each block's sync marker, so a torn block is
   recognised and left out), encoded again with its summary, and kept as the sealed window (a temporary file and two
   atomic renames) before it is uploaded, so a crash after that upload is handled as for a sealed window.
-- A window with no complete block, or not even a whole header, is removed.
+- An open window with no complete block, or cut short in its header, is removed: its header is forced to disk
+  before its first publish, so it held nothing that returned.
+- A window that may hold publishes but cannot be read is **damaged**, not cut short by a crash, and is never removed:
+  a sealed window that does not read whole (it was forced to disk before it was sealed), or an open window whose
+  header does not read though the file is longer than a header. It is set aside as `*.invalid`, and so is every
+  window after it; `producer` fails with `RawdataException` naming the folder. The next writer starts from the
+  topic's end.
 - A window is uploaded only where it belongs: as the segment right after the topic's end, written after the id that
   ends the topic. The header's `rawdata.segment` and `rawdata.previous-id` record that. Consumers therefore never see
   a gap, a duplicate or messages out of order.
@@ -526,7 +532,7 @@ case-insensitive file systems.
 | "The store is unavailable: uploads of topic … are held back by the circuit breaker" | uploads failed `avro-file.upload.circuit-breaker.failures` times in a row (an outage, a missing permission) | nothing is lost; fix the store and publish again: the same client uploads the waiting windows once a trial succeeds; the log has the failures |
 | `RawdataWriterConflictException` | another process wrote the topic, or a leftover window no longer fits | find and stop the second writer; see [one writer per topic](../contract.md#one-writer-per-topic) |
 | "The buffer folder … is in use by another client" | two clients share a topic's folder in `local-temp-folder` | give each process its own folder |
-| `*.invalid` files in `local-temp-folder` | windows set aside after a conflict | look at them with any Avro tool if you need to; delete them when you no longer need them |
+| `*.invalid` files in `local-temp-folder` | windows set aside after a conflict, or damaged on disk | look at them with any Avro tool if you need to; delete them when you no longer need them |
 | `OutOfMemoryError` under load | up to `max-concurrency` × `max.bytes` of windows in heap | raise the heap, or lower `avro-file.upload.max-concurrency` or `avro-file.max.bytes` |
 | `IllegalArgumentException` "Configuration '…' must be …" | a malformed or out-of-range value | write plain whole numbers of 1 or more |
 

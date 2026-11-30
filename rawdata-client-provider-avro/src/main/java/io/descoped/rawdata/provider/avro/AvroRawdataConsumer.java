@@ -112,7 +112,7 @@ final class AvroRawdataConsumer extends PollingRawdataConsumer {
             return client.next(reader, topic(), next);
         } catch (RuntimeException e) {
             reader = null;
-            skip = read;
+            skip += read; // what this opening passed, on top of what an earlier one had not yet skipped again
             read = 0;
             throw e;
         }

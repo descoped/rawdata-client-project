@@ -15,6 +15,10 @@
     <name>Rawdata Client Provider Filesystem</name>
     <description>The filesystem RawdataClient provider: topics as Avro files in a local folder, on the Avro engine.</description>
 
+    <properties>
+        <rawdata.coverage.reports>${rawdata.coverage.aggregate}</rawdata.coverage.reports>
+    </properties>
+
     <build>
         <plugins>
             <!-- The tests are patched into the provider and run on the class path, like those of gcs and s3, so that

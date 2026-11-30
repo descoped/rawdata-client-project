@@ -15,6 +15,10 @@
     <name>Rawdata Client Provider PostgreSQL</name>
     <description>RawdataClient provider that stores topics in PostgreSQL.</description>
 
+    <properties>
+        <rawdata.coverage.reports>${rawdata.coverage.aggregate}</rawdata.coverage.reports>
+    </properties>
+
     <build>
         <plugins>
             <!-- The PostgreSQL driver is an automatic module (no module-info), which javac reports with

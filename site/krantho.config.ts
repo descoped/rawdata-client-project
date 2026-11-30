@@ -36,8 +36,9 @@ export default defineKranthoConfig({
             name: 'Descoped Rawdata Client',
             description,
             applicationCategory: 'DeveloperApplication',
-            operatingSystem: 'Any with Java 17 or later',
-            programmingLanguage: 'Java',
+            // Java needs Java 17; the other clients download a runtime built for these platforms (runtimes.yml)
+            operatingSystem: 'Java: any with Java 17 or later; Rust, Python, TypeScript and Go: Linux (x64, arm64), macOS (arm64), Windows (x64)',
+            programmingLanguage: ['Java', 'Rust', 'Python', 'TypeScript', 'Go'],
             license: 'https://www.apache.org/licenses/LICENSE-2.0',
             author: { '@type': 'Organization', name: 'Descoped', url: 'https://descoped.io' },
           },

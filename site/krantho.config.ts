@@ -1,8 +1,8 @@
 import { defineKranthoConfig } from '@krantho/config'
 
 const description =
-  'A Java library that writes and reads ordered streams of raw data messages through one API, kept in PostgreSQL, ' +
-  'a local folder, Google Cloud Storage or Amazon S3.'
+  'Ordered event streams on object storage: an append-only log of events with their data and per-topic metadata, ' +
+  'kept in Amazon S3, Google Cloud Storage, a local folder or PostgreSQL, for Java 17, Rust, Python, TypeScript and Go.'
 
 /**
  * The site of the rawdata client: a landing page and the documentation. The documentation pages are the markdown files

@@ -1002,6 +1002,29 @@ html:has(.figure-dialog[open]) {
   }
 }
 
+/* The smallest phones (320 px, and larger ones zoomed): the logo, the name and the three buttons need 357 px at the
+   usual sizes, so the gaps close up and the buttons take 36 px, still a comfortable target */
+@media (max-width: 22.5rem) {
+  .site-header-inner {
+    gap: var(--space-2);
+  }
+
+  .logo {
+    gap: var(--space-2);
+  }
+
+  .header-actions {
+    gap: 0;
+  }
+
+  .github,
+  .icon-button,
+  .menu-button {
+    height: 2.25rem;
+    width: 2.25rem;
+  }
+}
+
 /* Figures: the living SVG of the landing page (components/figures.tsx). A figure steps through four states, four
    seconds each; the states s0 to s3 are shown one at a time. */
 .fig {

@@ -24,7 +24,7 @@ tool that copies topics between providers. One Maven reactor, group `io.descoped
 | `rawdata-client-coverage` | n/a | build only: the reactor's JaCoCo report (profile `coverage`), every module's classes with every module's tests, which SonarCloud imports once for the whole project (`sonar.coverage.jacoco.aggregateXmlReportPaths`); never deployed or released |
 
 Next to the reactor, `clients/` holds the language clients on the bridge, each built with its own toolchain and
-tested against the bridge of the same commit: `clients/rust` (crate `rawdata-client`, Rust 1.89, edition 2024),
+tested against the bridge of the same commit: `clients/rust` (crate `rawdata-client`, Rust 1.96, edition 2024),
 `clients/python` (package `rawdata-client`, Python 3.11, also free-threaded, no dependencies: a protocol codec of
 its own), `clients/typescript` (npm package `rawdata-client`, Node.js 22, no dependencies; the runtime in a package
 per platform) and `clients/go` (module `…/clients/go/v3`, Go 1.26, the standard library only; the runtime downloaded and

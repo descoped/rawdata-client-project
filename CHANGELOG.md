@@ -16,7 +16,7 @@
   release has the prebuilt runtime of every provider per platform (linux-x64, linux-arm64, macos-arm64,
   windows-x64), linked from the latest Temurin 17. Distributed as `rawdata-bridge-<version>.zip` on the GitHub release, like the copy
   tool; not on Central.
-- Rust client (new, `clients/rust`, crate `rawdata-client`): the rawdata client for Rust on the bridge. Client,
+- Rust client (new, `clients/rust`, crate `rawdata-client`): the rawdata client for Rust 1.96+ (edition 2024) on the bridge. Client,
   producers (publishes awaited or pipelined), consumers, cursors, metadata, `lastMessage`, `flush`; UUIDv7 ids in
   unsigned order; the bridge's error codes. It finds the bridge's runtime in `RAWDATA_BRIDGE_RUNTIME` or the cache,
   or downloads this version's prebuilt runtime, checked against the SHA-256 pinned at publishing (feature

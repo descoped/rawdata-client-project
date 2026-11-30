@@ -5,6 +5,7 @@ own."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 import time
 from pathlib import Path
@@ -184,7 +185,11 @@ def test_memory_and_garbage_collection() -> None:
     producer.publish([Message("x")])
     message = client.consumer("m").receive(5)
     assert message is not None and message.position == "x"
-    del producer, client
+    del producer
+    gc.collect()  # the producer's handle is queued, and closed in the bridge with the next call
+    last = client.last_message("m")
+    assert last is not None and last.position == "x"
+    del client
 
 
 def test_a_cancelled_async_receive_loses_nothing(tmp_path: Path) -> None:

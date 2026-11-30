@@ -44,8 +44,11 @@ with Client.open("filesystem", {"filesystem.storage-folder": "/var/lib/app/topic
 | `RawdataError` and its subclasses | one for each of the bridge's error codes (`WriterConflictError`, `DuplicateIdError`, `ClosedError`, `InvalidArgumentError`, …), and `BridgeEndedError`, `RuntimeNotFoundError`, `ProtocolMismatchError`; each has `message`, `topic`, `id` |
 | `rawdata_client.aio` | `AsyncClient`, `AsyncProducer`, `AsyncConsumer`: the asyncio face, on `asyncio.to_thread` |
 
-The client is thread-safe. A client garbage-collected without `close` sends `Close` and ends the bridge's input
-without waiting; the bridge closes its client and exits on its own.
+The client is thread-safe. A client garbage-collected without `close` ends the bridge's input without waiting; the
+bridge closes its client and exits on its own. A producer, consumer or cursor garbage-collected is closed in the
+bridge with the client's next call. Use a consumer through one face, `Consumer` or `AsyncConsumer`, not both at once.
+`AsyncProducer.publish` writes its request on the event loop, which keeps publishes in order: a very large publish
+blocks the loop until the bridge has read it.
 
 ## The runtime
 

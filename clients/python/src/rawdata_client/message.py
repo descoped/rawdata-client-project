@@ -23,7 +23,10 @@ def timestamp_millis(id: uuid.UUID) -> int:
 class Message:
     """A message of a topic: a position, its data as named binary contents, and an id (given by the provider if
     none is), an ordering group and a sequence number. Ids are UUIDv7, and ``uuid.UUID`` orders them as unsigned
-    bytes, as the Java API's ``RawdataIds.ORDER`` does."""
+    bytes, as the Java API's ``RawdataIds.ORDER`` does. Messages compare by value; they are not hashable, since
+    their data is a mapping."""
+
+    __hash__ = None  # type: ignore[assignment]
 
     position: str
     data: Mapping[str, bytes] = field(default_factory=dict)

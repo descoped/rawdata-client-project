@@ -130,3 +130,9 @@ def test_responses_google_writes(pb) -> None:  # type: ignore[no-untyped-def]
     assert read_frame(io.BytesIO(b"")) is None
     with pytest.raises(EOFError):
         read_frame(io.BytesIO(b"\x05ab"))
+
+
+def test_messages_compare_by_value_and_are_not_hashable() -> None:
+    assert Message("p", {"a": b"1"}) == Message("p", {"a": b"1"})
+    with pytest.raises(TypeError):
+        hash(Message("p"))

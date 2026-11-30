@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import uuid
+from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import Future
 from types import TracebackType
@@ -53,6 +54,7 @@ class Client:
     def __init__(self, connection: Connection, bridge_version: str, providers: list[str]) -> None:
         self._connection = connection
         self._closed = threading.Event()
+        self._orphans: deque[int] = deque()  # handles whose owners were garbage-collected, closed with the next call
         self.bridge_version = bridge_version
         self.providers = providers
 
@@ -118,14 +120,18 @@ class Client:
     def _send(self, call: int, arguments: _codec.Writer) -> Future[Answer]:
         if self._closed.is_set():
             raise ClosedError("The client is closed")
+        while self._orphans:
+            try:
+                handle = self._orphans.popleft()
+            except IndexError:
+                break
+            self._connection.send(_codec.CLOSE_HANDLE, _codec.Writer().number(1, handle))
         return self._connection.send(call, arguments)
 
     def _forget(self, handle: int) -> None:
-        if not self._closed.is_set():
-            try:
-                self._connection.send(_codec.CLOSE_HANDLE, _codec.Writer().number(1, handle))
-            except BridgeEndedError:
-                pass
+        """Called by finalizers, which may run on a thread holding the connection's locks: the handle is only queued,
+        without a lock, and closed in the bridge before the client's next call."""
+        self._orphans.append(handle)
 
     def producer(self, topic: str) -> Producer:
         """A producer of a topic. Only one process writes a topic: a second one raises ``WriterConflictError``."""
@@ -174,12 +180,19 @@ class Client:
         self._closed.set()
         try:
             self._connection.call(_codec.CLOSE, _codec.Writer())
-        finally:
+        except BaseException:
             self._connection.close_input()
+            try:
+                self._connection.wait_for_exit(EXIT_TIMEOUT)
+            except BridgeEndedError:
+                pass  # the first error is the one to raise
+            raise
+        self._connection.close_input()
         self._connection.wait_for_exit(EXIT_TIMEOUT)
 
     @property
     def closed(self) -> bool:
+        """Whether ``close`` was called."""
         return self._closed.is_set()
 
     def _kill_bridge(self) -> None:
@@ -195,14 +208,11 @@ class Client:
         self.close()
 
     def __del__(self) -> None:
-        # Without waiting: the bridge closes its client when its input ends, also after this process exits.
+        # Without waiting and without blocking: the bridge closes its client when its input ends, also after this
+        # process exits. A finalizer may run on a thread that holds the connection's locks, so it takes none.
         if not getattr(self, "_closed", threading.Event()).is_set() and hasattr(self, "_connection"):
             self._closed.set()
-            try:
-                self._connection.send(_codec.CLOSE, _codec.Writer())
-            except Exception:  # noqa: BLE001 - the bridge may be gone; nothing to tell at garbage collection
-                pass
-            self._connection.close_input()
+            self._connection.close_input(wait=False)
 
 
 class Publication:
@@ -212,7 +222,8 @@ class Publication:
         self._future = future
 
     def wait(self, timeout: float | None = None) -> None:
-        """Waits until the provider has written the publish."""
+        """Waits until the provider has written the publish; raises ``concurrent.futures.TimeoutError`` (not a
+        ``RawdataError``) if ``timeout`` seconds pass first, and the publish goes on."""
         _expect(self._future.result(timeout), _codec.OK, "Ok")
 
 
@@ -260,7 +271,8 @@ class Producer:
 
 
 class Consumer:
-    """A consumer of a topic, pulled with ``receive`` and ``receive_up_to``; its receives run one at a time. A batch is
+    """A consumer of a topic, pulled with ``receive`` and ``receive_up_to``; its receives run one at a time. Use a
+    consumer through one face: this one, or ``AsyncConsumer``, not both at once. A batch is
     acknowledged with the next receive only once it was returned, so a receive that fails here loses nothing."""
 
     def __init__(self, client: Client, topic: str, handle: int) -> None:
@@ -291,7 +303,7 @@ class Consumer:
         arguments = (
             _codec.Writer()
             .number(1, self._handle)
-            .number(2, max(1, max_messages))
+            .number(2, min(max(1, max_messages), 0xFFFFFFFF))
             .number(3, max(0, int(timeout * 1000)))
             .number(4, ack)
         )
@@ -325,7 +337,9 @@ class Consumer:
 
 
 class Cursor:
-    """A place in a topic, for ``Client.consumer``."""
+    """A place in a topic, made by ``Client.cursor_at_id`` or ``Client.cursor_at_position``, for ``Client.consumer``:
+    the consumer starts after it, or at it if it is inclusive. A cursor can open several consumers; it is closed in
+    the bridge when it is garbage-collected."""
 
     def __init__(self, client: Client, handle: int) -> None:
         self._client = client
@@ -344,6 +358,7 @@ class Metadata:
         self.topic = topic
 
     def keys(self) -> list[str]:
+        """The metadata's keys."""
         payload = _expect(self._client._call(_codec.METADATA_KEYS, _topic(self.topic)), _codec.KEYS, "Keys")
         return [
             value.decode("utf-8")
@@ -352,6 +367,7 @@ class Metadata:
         ]
 
     def get(self, key: str) -> bytes | None:
+        """The value of a key, or None."""
         payload = _expect(
             self._client._call(_codec.METADATA_GET, _topic(self.topic).string(2, key)), _codec.VALUE, "a Value"
         )
@@ -366,4 +382,5 @@ class Metadata:
         _expect(self._client._call(_codec.METADATA_PUT, arguments), _codec.OK, "Ok")
 
     def remove(self, key: str) -> None:
+        """Removes a key."""
         _expect(self._client._call(_codec.METADATA_REMOVE, _topic(self.topic).string(2, key)), _codec.OK, "Ok")

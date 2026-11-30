@@ -112,14 +112,20 @@ class Connection:
     def call(self, call: int, arguments: _codec.Writer) -> Answer:
         return self.send(call, arguments).result()
 
-    def close_input(self) -> None:
-        with self._write:
+    def close_input(self, wait: bool = True) -> None:
+        """Ends the bridge's input: a bridge whose input ends closes its client and exits. Without ``wait`` it does
+        nothing if a write is under way (for a finalizer, which must never block on a lock its thread may hold)."""
+        if not self._write.acquire(blocking=wait):
+            return
+        try:
             if self._stdin is not None:
                 try:
                     self._stdin.close()
                 except OSError:
                     pass
                 self._stdin = None
+        finally:
+            self._write.release()
 
     def wait_for_exit(self, timeout: float) -> None:
         try:
@@ -160,8 +166,8 @@ class Connection:
                     future.set_exception(_error(result[1]))
                 else:
                     future.set_result(result)
-        except (OSError, EOFError, _codec.ProtocolError) as e:
-            reason = f"Reading the bridge's answers failed: {e}"
+        except Exception as e:  # noqa: BLE001 - whatever stops the reader ends the connection, never hangs callers
+            reason = f"Reading the bridge's answers failed: {e!r}"
         with self._lock:
             self._ended = reason
             waiting, self._waiting = self._waiting, {}

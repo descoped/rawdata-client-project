@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.27"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -26,7 +26,7 @@ Homepage = "https://rdc.descoped.io"
 Repository = "https://github.com/descoped/rawdata-client-project"
 
 [dependency-groups]
-dev = ["pytest>=8", "protobuf>=6", "grpcio-tools>=1.70", "ruff>=0.9", "ty>=0.0.114"]
+dev = ["pytest>=9.2.0", "protobuf>=7.36.2", "grpcio-tools>=1.85.4", "ruff>=0.17.6", "ty>=0.0.114"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rawdata_client"]
@@ -39,6 +39,12 @@ exclude = ["src/rawdata_client/_runtime"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Every warning fails a test, a leaked file or process included. The one exception: on a free-threaded Python,
+# grpcio-tools (the codec test's protoc) enables the GIL; the client itself never does (tests/test_threads.py).
+filterwarnings = [
+    "error",
+    "ignore:The global interpreter lock \\(GIL\\) has been enabled to load module 'grpc_tools:RuntimeWarning",
+]
 
 [tool.ruff]
 line-length = 120

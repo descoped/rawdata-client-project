@@ -262,20 +262,24 @@ class Connection:
                     settle(future, result)
         except Exception as e:  # noqa: BLE001 - whatever stops the reader ends the connection, never hangs callers
             reason = f"Reading the bridge's answers failed: {e!r}"
+            self.close_input()  # a bridge whose input ends exits
         with self._lock:
             self._ended = reason
             waiting, self._waiting = self._waiting, {}
         for future in waiting.values():
             settle(future, error=BridgeEndedError(reason))
+        self._process.wait()  # reaped here, so no bridge outlives its connection as a zombie
+        stdout.close()
 
     def _forward_log(self) -> None:
         stderr = self._process.stderr
         assert stderr is not None
-        for raw in stderr:
-            line = raw.decode("utf-8", "replace").rstrip()
-            if " ERROR " in line:
-                _LOG.error("%s", line)
-            elif " WARN " in line:
-                _LOG.warning("%s", line)
-            else:
-                _LOG.info("%s", line)
+        with stderr:
+            for raw in stderr:
+                line = raw.decode("utf-8", "replace").rstrip()
+                if " ERROR " in line:
+                    _LOG.error("%s", line)
+                elif " WARN " in line:
+                    _LOG.warning("%s", line)
+                else:
+                    _LOG.info("%s", line)

@@ -13,8 +13,9 @@ paths:
 - **Dependencies**: `cargo update` moves the lock to the newest versions that fit `rust-version`; when the
   client is worked on, run it. The floor rule is in `clients.md`.
 - **The connection's design**: no call writes to the bridge itself. Requests go through the queue, written by
-  the connection's thread, in the order of the line (`connection.rs`); a `Drop` posts without waiting; an
-  answer is a `Pending` a thread waits for or a task awaits. Keep the async API free of `spawn_blocking`
+  the connection's thread, in the order of the line (`connection.rs`). The line holds the waiting requests, and
+  whoever makes room queues them: admission never depends on a waiter being polled. A `Drop` posts without
+  waiting; an answer is a `Pending` a thread waits for or a task awaits. Keep the async API free of `spawn_blocking`
   except where the work blocks by nature (`open`, `close`).
 - **Tests**: `tests/connection.rs` (`harness = false`) is the fake bridge and its tests, with no runtime: put a
   test of the client's own concurrency, cancellation or framing there, and see it fail without its fix.

@@ -19,12 +19,15 @@ use pb::{request::Call, response};
 /// The fake bridge. It answers every request at once, and by mode: `slow` answers an `OpenProducer` after 300 ms;
 /// `stall` reads nothing more after its second `OpenProducer`, so the client's writes fill the pipe; `exit` answers
 /// one request after `Open`, closes its input, and exits with status 3 half a second later; `badlog` writes 2 MiB
-/// of log lines that are not UTF-8 before it answers `Open`.
+/// of log lines that are not UTF-8 before it answers `Open`; `slowread` waits 300 ms before it reads each request.
 fn fake_bridge(mode: &str) {
     let mut input = BufReader::new(std::io::stdin().lock());
     let mut output = std::io::stdout().lock();
     let (mut handles, mut producers) = (0u64, 0u32);
     loop {
+        if mode == "slowread" {
+            std::thread::sleep(Duration::from_millis(300));
+        }
         let mut length = 0usize;
         for shift in (0..64).step_by(7) {
             let mut byte = [0u8];
@@ -237,6 +240,27 @@ fn publishes_keep_the_order_they_were_called_in() {
     });
 }
 
+/// A publish waiting for room is queued in its turn even if its future is not polled then: a later call from the same
+/// task, awaited first, goes on.
+fn a_waiting_publish_never_polled_holds_back_no_call() {
+    runtime("current").block_on(async {
+        let client = AsyncClient::open(fake("slowread")).await.unwrap();
+        let producer = client.producer("t").await.unwrap();
+        let first = producer.publish(vec![big()]); // queued at once; written slowly
+        let second = producer.publish(vec![Message::new("second")]); // waits for room, not polled
+        let flushed = tokio::time::timeout(Duration::from_secs(20), client.flush("t")).await;
+        assert!(
+            flushed.is_ok(),
+            "a call behind a waiting publish that no one polls went on"
+        );
+        flushed.unwrap().unwrap();
+        second.await.unwrap();
+        first.await.unwrap();
+        assert_eq!(lines("fake: publish "), ["big", "second"], "in the order called");
+        client.close().await.unwrap();
+    });
+}
+
 /// A producer the bridge opens for a call whose future was dropped is closed when its answer comes.
 fn a_handle_opened_for_a_dropped_call_is_closed() {
     runtime("multi").block_on(async {
@@ -297,7 +321,7 @@ fn main() {
     }
     log::set_logger(&Lines).unwrap();
     log::set_max_level(log::LevelFilter::Info);
-    let tests: [(&str, fn()); 6] = [
+    let tests: [(&str, fn()); 7] = [
         (
             "a_bridge_that_reads_nothing_blocks_no_task_and_no_drop",
             a_bridge_that_reads_nothing_blocks_no_task_and_no_drop,
@@ -305,6 +329,10 @@ fn main() {
         (
             "publishes_keep_the_order_they_were_called_in",
             publishes_keep_the_order_they_were_called_in,
+        ),
+        (
+            "a_waiting_publish_never_polled_holds_back_no_call",
+            a_waiting_publish_never_polled_holds_back_no_call,
         ),
         (
             "a_handle_opened_for_a_dropped_call_is_closed",

@@ -58,7 +58,8 @@ it ended (its exit status or signal).
 
 No call writes to the bridge itself. Requests are queued in the order they are sent and written by a thread of the
 connection's own; a call waits only for its turn while 64 MiB of requests wait for the bridge (a larger publish
-goes alone), in the order the calls came, and a `Drop` never waits. In the async API a call takes its place when
+goes alone), in the order the calls came, and a `Drop` never waits. The connection queues the requests of the
+line itself as room is made, so a waiting call never depends on another being polled. In the async API a call takes its place when
 it is made: `AsyncProducer::publish` keeps the order it was called in, however its futures are awaited or
 spawned. Its futures are cancel-safe: a call dropped before its turn sends nothing, a producer, consumer or cursor
 the bridge opens for a dropped call is closed when its answer comes, and a dropped receive loses no message. The
@@ -93,7 +94,7 @@ build it to choose the JDK and the providers, and set `RAWDATA_BRIDGE_RUNTIME`.
 |---|---|
 | unit tests | ids (text, order, time), messages, frames, errors with the bridge's code, topic and id, a reader that ends, runtime folders |
 | `tests/generated.rs` | `src/generated` is what prost generates from `rawdata_bridge.proto` (`REGENERATE=1 cargo test --test generated` writes it) |
-| `tests/connection.rs` | the connection against a fake bridge, which the test's own binary plays (`harness = false`, no runtime needed): a bridge that reads nothing blocks no task and no `Drop`; publishes keep the order they were called in; a handle opened for a dropped call is closed; calls after the bridge exited give its exit status; log lines that are not UTF-8 never block the bridge; `close` writes what is queued |
+| `tests/connection.rs` | the connection against a fake bridge, which the test's own binary plays (`harness = false`, no runtime needed): a bridge that reads nothing blocks no task and no `Drop`; publishes keep the order they were called in; a publish waiting for room that no one polls holds back no later call; a handle opened for a dropped call is closed; calls after the bridge exited give its exit status; log lines that are not UTF-8 never block the bridge; `close` writes what is queued |
 | `tests/conformance.rs` | the client guide's reference flow, cursors and seek, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, the memory provider and drop, and with `tokio` a cancelled receive that loses nothing; on the runtime in `RAWDATA_BRIDGE_RUNTIME` |
 
 `.github/workflows/clients-rust.yml` builds the bridge and a filesystem runtime from the same commit, then runs format,

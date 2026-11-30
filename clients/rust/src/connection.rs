@@ -42,6 +42,10 @@ impl Request {
     }
 }
 
+/// The most framing a request takes besides its call: the frame's length (a varint of at most 10 bytes), the id's
+/// tag (1 byte) and the id (a varint of at most 10 bytes).
+const FRAMING: usize = 21;
+
 /// The call, encoded once, before the request waits for its place.
 pub(crate) struct Encoded {
     body: Vec<u8>,
@@ -53,49 +57,34 @@ impl Encoded {
         call.encode(&mut body);
         Encoded { body }
     }
-
-    /// The most the request takes in the queue: the body, and at most 21 bytes of framing and id.
-    fn size(&self) -> usize {
-        self.body.len() + 21
-    }
 }
 
-/// A one-time signal a thread can wait for and a task can await: the turn of a send waiting for room.
+fn fits(queued: usize, size: usize) -> bool {
+    queued == 0 || queued + size <= MAX_QUEUED
+}
+
+/// A send's place in the line. The connection fills it when the send's turn comes: whoever makes room (the writer, a
+/// send that leaves the line) queues the first requests of the line itself, so a send never waits for one before it
+/// to be polled. It has one waiter (a thread, or one future), whose waker is the only one kept.
 #[derive(Default)]
-struct Signal {
-    state: Mutex<(bool, Option<Waker>)>,
-    fired: Condvar,
+struct Ticket {
+    state: Mutex<TicketState>,
+    filled: Condvar,
 }
 
-impl Signal {
-    fn fire(&self) {
-        let mut state = lock(&self.state);
-        state.0 = true;
-        if let Some(waker) = state.1.take() {
-            waker.wake();
-        }
-        self.fired.notify_all();
-    }
+#[derive(Default)]
+struct TicketState {
+    /// The queued request's answer to come, or why it was not queued.
+    outcome: Option<Result<Arc<Slot>>>,
+    waker: Option<Waker>,
+    /// The waiter left after its request was queued: the answer is abandoned.
+    abandoned: bool,
+}
 
-    fn wait(&self) {
-        let mut state = lock(&self.state);
-        while !state.0 {
-            state = self.fired.wait(state).unwrap_or_else(PoisonError::into_inner);
-        }
-        state.0 = false;
-    }
-
-    #[cfg(feature = "tokio")]
-    fn poll(&self, cx: &Context<'_>) -> Poll<()> {
-        let mut state = lock(&self.state);
-        if state.0 {
-            state.0 = false;
-            Poll::Ready(())
-        } else {
-            state.1 = Some(cx.waker().clone());
-            Poll::Pending
-        }
-    }
+/// A request waiting in the line for room in the queue.
+struct Waiter {
+    ticket: Arc<Ticket>,
+    body: Vec<u8>,
 }
 
 /// An answer to come, kept for its [`Pending`].
@@ -118,9 +107,9 @@ struct State {
     queue: VecDeque<Request>,
     /// Bytes in the queue and in the request being written.
     queued: usize,
-    /// The sends waiting for room, in the order they came: only the first is told when room is made, and it takes it
-    /// before any later send, so a large request is never passed over for good.
-    line: VecDeque<Arc<Signal>>,
+    /// The requests waiting for room, in the order they were sent: they are queued in that order, before any later
+    /// send, so a large request is never passed over for good.
+    line: VecDeque<Waiter>,
     waiting: HashMap<u64, Arc<Slot>>,
     next_id: u64,
     /// The input takes requests: closing it writes what is queued, then ends the bridge's input.
@@ -131,6 +120,9 @@ struct State {
     gone: bool,
     exit: Option<ExitStatus>,
 }
+
+/// Tickets to fill once the state's lock is let go.
+type Filled = Vec<(Arc<Ticket>, Result<Arc<Slot>>)>;
 
 impl State {
     /// Queues a request with the next id, and returns the id.
@@ -147,6 +139,41 @@ impl State {
         self.queue.push_back(request);
         id
     }
+
+    /// Queues a request, and keeps a slot for its answer.
+    fn send(&mut self, body: Vec<u8>) -> Arc<Slot> {
+        let id = self.queue(body);
+        let slot = Arc::new(Slot::default());
+        self.waiting.insert(id, Arc::clone(&slot));
+        slot
+    }
+
+    /// Queues the first requests of the line, as many as there is room for.
+    fn admit(&mut self) -> Filled {
+        let mut filled = Vec::new();
+        while self
+            .line
+            .front()
+            .is_some_and(|first| fits(self.queued, first.body.len() + FRAMING))
+        {
+            if let Some(waiter) = self.line.pop_front() {
+                let slot = self.send(waiter.body);
+                filled.push((waiter.ticket, Ok(slot)));
+            }
+        }
+        filled
+    }
+
+    /// Refuses every request of the line: the connection takes no more.
+    fn refuse_line(&mut self, reason: &Error) -> Filled {
+        self.line
+            .drain(..)
+            .map(|waiter| {
+                let refused = Error::new(reason.kind(), reason.message());
+                (waiter.ticket, Err(refused))
+            })
+            .collect()
+    }
 }
 
 struct Shared {
@@ -158,10 +185,10 @@ struct Shared {
     child: Mutex<Child>,
 }
 
-/// What a send's look at the line found.
+/// What a send found.
 enum Turn {
     Sent(Pending),
-    Wait(Arc<Signal>),
+    Wait(Arc<Ticket>),
 }
 
 impl Shared {
@@ -169,90 +196,101 @@ impl Shared {
         lock(&self.state)
     }
 
-    /// Takes a place in the queue for an encoded request, if it is the send's turn and there is room; else a place in
-    /// the line. `me` is the send's place in the line, if it has one; `wait` is false for a small request that must
-    /// not wait (a close from a `Drop`), which takes its place at once.
-    fn take_turn(
-        self: &Arc<Self>,
-        encoded: &mut Option<Encoded>,
-        me: Option<&Arc<Signal>>,
-        wait: bool,
-    ) -> Result<Turn> {
-        let mut state = self.state();
-        if let Some(reason) = refusal(&state) {
-            drop(state);
-            if let Some(me) = me {
-                self.leave(me);
-            }
-            return Err(reason);
-        }
-        let size = encoded.as_ref().map_or(0, Encoded::size);
-        let first = match (me, state.line.front()) {
-            (Some(me), Some(front)) => Arc::ptr_eq(me, front),
-            (None, front) => front.is_none(),
-            (Some(_), None) => true,
-        };
-        let fits = state.queued == 0 || state.queued + size <= MAX_QUEUED;
-        if wait && !(first && fits) {
-            if let Some(me) = me {
-                return Ok(Turn::Wait(Arc::clone(me)));
-            }
-            let me = Arc::new(Signal::default());
-            state.line.push_back(Arc::clone(&me));
-            return Ok(Turn::Wait(me));
-        }
-        if let Some(me) = me {
-            state.line.retain(|other| !Arc::ptr_eq(other, me));
-        }
-        let Some(Encoded { body }) = encoded.take() else {
-            return Err(Error::new(ErrorKind::Internal, "A request sent twice"));
-        };
-        let id = state.queue(body);
-        let slot = Arc::new(Slot::default());
-        state.waiting.insert(id, Arc::clone(&slot));
-        if let Some(next) = state.line.front() {
-            next.fire(); // the next one may fit too
-        }
-        drop(state);
-        self.to_write.notify_one();
-        Ok(Turn::Sent(Pending {
+    fn pending(self: &Arc<Self>, slot: Arc<Slot>) -> Pending {
+        Pending {
             slot,
             connection: Arc::downgrade(self),
             taken: false,
-        }))
+        }
     }
 
-    /// Takes a send out of the line, and tells the next first one to look.
-    fn leave(&self, me: &Arc<Signal>) {
+    /// Queues an encoded request if nothing waits before it and there is room; else it joins the end of the line.
+    /// `wait` is false for a small request that must not wait (a close from a `Drop`), which is queued at once.
+    fn enter(self: &Arc<Self>, encoded: Encoded, wait: bool) -> Result<Turn> {
         let mut state = self.state();
-        state.line.retain(|other| !Arc::ptr_eq(other, me));
-        if let Some(next) = state.line.front() {
-            next.fire();
+        if let Some(reason) = refusal(&state) {
+            return Err(reason);
+        }
+        if !wait || (state.line.is_empty() && fits(state.queued, encoded.body.len() + FRAMING)) {
+            let slot = state.send(encoded.body);
+            drop(state);
+            self.to_write.notify_one();
+            return Ok(Turn::Sent(self.pending(slot)));
+        }
+        let ticket = Arc::new(Ticket::default());
+        state.line.push_back(Waiter {
+            ticket: Arc::clone(&ticket),
+            body: encoded.body,
+        });
+        Ok(Turn::Wait(ticket))
+    }
+
+    /// Fills tickets, once the state's lock is let go; a ticket whose waiter left abandons its answer.
+    fn fill(self: &Arc<Self>, filled: Filled) {
+        if filled.iter().any(|(_, outcome)| outcome.is_ok()) {
+            self.to_write.notify_one();
+        }
+        for (ticket, outcome) in filled {
+            let mut state = lock(&ticket.state);
+            if state.abandoned {
+                drop(state);
+                if let Ok(slot) = outcome {
+                    drop(self.pending(slot)); // abandoned: a handle it opens is closed
+                }
+            } else {
+                state.outcome = Some(outcome);
+                if let Some(waker) = state.waker.take() {
+                    waker.wake();
+                }
+                ticket.filled.notify_all();
+            }
+        }
+    }
+
+    /// A waiter leaves: out of the line if its request was not queued (which may make the turn of the next ones),
+    /// else its answer is abandoned.
+    #[cfg(feature = "tokio")]
+    fn leave(self: &Arc<Self>, ticket: &Arc<Ticket>) {
+        let mut state = self.state();
+        if let Some(at) = state.line.iter().position(|waiter| Arc::ptr_eq(&waiter.ticket, ticket)) {
+            state.line.remove(at);
+            let filled = state.admit();
+            drop(state);
+            self.fill(filled);
+            return;
+        }
+        drop(state);
+        let outcome = {
+            let mut state = lock(&ticket.state);
+            state.abandoned = true;
+            state.outcome.take()
+        };
+        if let Some(Ok(slot)) = outcome {
+            drop(self.pending(slot));
         }
     }
 
     /// Queues a request that does not wait for room: a close of a handle or of the client, from a `Drop` or for a
     /// handle no one holds. It fails only if the connection no longer takes requests, which then closes everything.
     fn post(self: &Arc<Self>, call: &Call) {
-        if let Ok(Turn::Sent(pending)) = self.take_turn(&mut Some(Encoded::new(call)), None, false) {
+        if let Ok(Turn::Sent(pending)) = self.enter(Encoded::new(call), false) {
             pending.forget();
         }
     }
 
     /// Ends the connection: every request not answered, and every send after it, fails with the reason.
-    fn end(&self, reason: &str) {
-        let unanswered: Vec<Arc<Slot>> = {
+    fn end(self: &Arc<Self>, reason: &str) {
+        let (unanswered, refused): (Vec<Arc<Slot>>, Filled) = {
             let mut state = self.state();
             if state.ended.is_some() {
                 return;
             }
             state.ended = Some(reason.to_string());
-            for waiting in &state.line {
-                waiting.fire();
-            }
-            state.waiting.drain().map(|(_, slot)| slot).collect()
+            let refused = state.refuse_line(&Error::new(ErrorKind::BridgeEnded, reason));
+            (state.waiting.drain().map(|(_, slot)| slot).collect(), refused)
         };
         self.to_write.notify_all();
+        self.fill(refused);
         for slot in unanswered {
             self.settle(&slot, Err(Error::new(ErrorKind::BridgeEnded, reason)));
         }
@@ -283,13 +321,30 @@ impl Shared {
             }
         }
     }
+
+    /// Closes the input: what is queued is written, then the bridge's input ends; the line is refused.
+    fn close_input(self: &Arc<Self>, reason: &str) {
+        let refused = {
+            let mut state = self.state();
+            if !state.input_open {
+                return;
+            }
+            state.input_open = false;
+            state.refuse_line(&Error::new(ErrorKind::BridgeEnded, reason))
+        };
+        self.to_write.notify_all();
+        self.fill(refused);
+    }
 }
 
 fn refusal(state: &State) -> Option<Error> {
     if let Some(reason) = &state.ended {
         Some(Error::new(ErrorKind::BridgeEnded, reason.clone()))
     } else if !state.input_open {
-        Some(Error::new(ErrorKind::BridgeEnded, "The bridge's input is closed"))
+        Some(Error::new(
+            ErrorKind::BridgeEnded,
+            "The bridge's input is closed: the client was closed, or the bridge is ending",
+        ))
     } else {
         None
     }
@@ -362,14 +417,14 @@ impl Drop for Pending {
     }
 }
 
+/// A send for a task. It took its place when it was made, so sends keep the order they were made in, whenever they
+/// are awaited; its request is queued in its turn whether or not the future is polled then. Dropped before its turn,
+/// it leaves the line and sends nothing; dropped after, its answer is abandoned.
 #[cfg(feature = "tokio")]
-/// A send that waits for its turn as a task: it took its place in the line when it was made, so sends keep the order
-/// they were made in, whenever they are awaited. Dropped before its turn, it leaves the line and sends nothing.
 pub(crate) struct SendTurn {
     connection: Arc<Shared>,
-    encoded: Option<Encoded>,
-    turn: std::result::Result<Option<Pending>, Option<Error>>,
-    me: Option<Arc<Signal>>,
+    turn: Option<std::result::Result<Pending, Error>>,
+    ticket: Option<Arc<Ticket>>,
 }
 
 #[cfg(feature = "tokio")]
@@ -378,38 +433,20 @@ impl Future for SendTurn {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<Pending>> {
         let this = &mut *self;
-        loop {
-            match &mut this.turn {
-                Ok(Some(_)) => {
-                    if let Ok(Some(pending)) = std::mem::replace(&mut this.turn, Ok(None)) {
-                        return Poll::Ready(Ok(pending));
-                    }
-                }
-                Err(error) => {
-                    let error = error
-                        .take()
-                        .unwrap_or_else(|| Error::new(ErrorKind::Internal, "Polled again"));
-                    return Poll::Ready(Err(error));
-                }
-                Ok(None) => {}
-            }
-            let Some(me) = this.me.clone() else {
-                return Poll::Ready(Err(Error::new(ErrorKind::Internal, "Polled again")));
-            };
-            if me.poll(cx).is_pending() {
-                return Poll::Pending;
-            }
-            match this.connection.take_turn(&mut this.encoded, Some(&me), true) {
-                Ok(Turn::Sent(pending)) => {
-                    this.me = None;
-                    this.turn = Ok(Some(pending));
-                }
-                Ok(Turn::Wait(_)) => {}
-                Err(error) => {
-                    this.me = None;
-                    this.turn = Err(Some(error));
-                }
-            }
+        if let Some(turn) = this.turn.take() {
+            return Poll::Ready(turn);
+        }
+        let Some(ticket) = this.ticket.clone() else {
+            return Poll::Ready(Err(Error::new(ErrorKind::Internal, "Polled again")));
+        };
+        let mut state = lock(&ticket.state);
+        if let Some(outcome) = state.outcome.take() {
+            drop(state);
+            this.ticket = None;
+            Poll::Ready(outcome.map(|slot| this.connection.pending(slot)))
+        } else {
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
         }
     }
 }
@@ -417,8 +454,8 @@ impl Future for SendTurn {
 #[cfg(feature = "tokio")]
 impl Drop for SendTurn {
     fn drop(&mut self) {
-        if let Some(me) = self.me.take() {
-            self.connection.leave(&me);
+        if let Some(ticket) = self.ticket.take() {
+            self.connection.leave(&ticket);
         }
     }
 }
@@ -493,36 +530,34 @@ impl Connection {
         Ok(Connection { shared })
     }
 
-    /// Sends a request; while the queue is full it waits for its turn. The answer is to come.
+    /// Sends a request; while the queue is full it waits in the line for its turn. The answer is to come.
     pub(crate) fn send(&self, call: &Call) -> Result<Pending> {
-        let mut encoded = Some(Encoded::new(call));
-        let mut me = None;
-        loop {
-            match self.shared.take_turn(&mut encoded, me.as_ref(), true)? {
-                Turn::Sent(pending) => return Ok(pending),
-                Turn::Wait(signal) => {
-                    signal.wait();
-                    me = Some(signal);
+        match self.shared.enter(Encoded::new(call), true)? {
+            Turn::Sent(pending) => Ok(pending),
+            Turn::Wait(ticket) => {
+                let mut state = lock(&ticket.state);
+                loop {
+                    if let Some(outcome) = state.outcome.take() {
+                        return outcome.map(|slot| self.shared.pending(slot));
+                    }
+                    state = ticket.filled.wait(state).unwrap_or_else(PoisonError::into_inner);
                 }
             }
         }
     }
 
+    /// A send for a task: it takes its place now, and its future gives the answer to come once it was queued.
     #[cfg(feature = "tokio")]
-    /// A send for a task: it takes its place in the line now, and its future gives the answer to come once it was
-    /// queued.
     pub(crate) fn send_async(&self, call: &Call) -> SendTurn {
-        let mut encoded = Some(Encoded::new(call));
-        let (turn, me) = match self.shared.take_turn(&mut encoded, None, true) {
-            Ok(Turn::Sent(pending)) => (Ok(Some(pending)), None),
-            Ok(Turn::Wait(me)) => (Ok(None), Some(me)),
-            Err(error) => (Err(Some(error)), None),
+        let (turn, ticket) = match self.shared.enter(Encoded::new(call), true) {
+            Ok(Turn::Sent(pending)) => (Some(Ok(pending)), None),
+            Ok(Turn::Wait(ticket)) => (None, Some(ticket)),
+            Err(error) => (Some(Err(error)), None),
         };
         SendTurn {
             connection: Arc::clone(&self.shared),
-            encoded,
             turn,
-            me,
+            ticket,
         }
     }
 
@@ -539,15 +574,7 @@ impl Connection {
     /// Ends the bridge's input once what is queued is written: a bridge whose input ends closes its client and
     /// exits. It never blocks.
     pub(crate) fn close_input(&self) {
-        let mut state = self.shared.state();
-        if state.input_open {
-            state.input_open = false;
-            for waiting in &state.line {
-                waiting.fire();
-            }
-            drop(state);
-            self.shared.to_write.notify_all();
-        }
+        self.shared.close_input("The client is closed");
     }
 
     /// Waits at most this long for the bridge to exit, then kills it.
@@ -595,9 +622,10 @@ impl Connection {
 }
 
 /// Writes the queued requests to the bridge's input, in order, until the input is closed or the connection ends;
-/// then ends the input. A failed write closes the input and leaves the end to the reader, which reads the answers
-/// the bridge gave and knows how it exited.
-fn write_requests(mut stdin: ChildStdin, shared: &Shared) {
+/// then ends the input. After each write it queues the first requests of the line that now have room. A failed
+/// write closes the input and leaves the end to the reader, which reads the answers the bridge gave and knows how it
+/// exited.
+fn write_requests(mut stdin: ChildStdin, shared: &Arc<Shared>) {
     loop {
         let request = {
             let mut state = shared.state();
@@ -613,19 +641,24 @@ fn write_requests(mut stdin: ChildStdin, shared: &Shared) {
             .write_all(&request.head)
             .and_then(|()| stdin.write_all(&request.body))
             .and_then(|()| stdin.flush());
-        let mut state = shared.state();
-        state.queued -= request.size();
-        if written.is_err() {
-            state.input_open = false;
-            state.queue.clear();
-            state.queued = 0;
-            for waiting in &state.line {
-                waiting.fire();
+        let filled = {
+            let mut state = shared.state();
+            state.queued -= request.size();
+            if written.is_ok() {
+                state.admit()
+            } else {
+                state.input_open = false;
+                state.queue.clear();
+                state.queued = 0;
+                state.refuse_line(&Error::new(
+                    ErrorKind::BridgeEnded,
+                    "The bridge took no more requests: it is ending",
+                ))
             }
+        };
+        shared.fill(filled);
+        if written.is_err() {
             return;
-        }
-        if let Some(next) = state.line.front() {
-            next.fire();
         }
     }
 }
@@ -676,8 +709,9 @@ fn read_answer(input: &mut impl Read) -> std::result::Result<Option<(u64, Answer
 }
 
 /// Reads the answers until the bridge's output ends, then waits for the bridge to exit (so no process is left behind)
-/// and ends the connection with how it ended.
-fn read_answers(stdout: impl Read, shared: &Shared) {
+/// and ends the connection with how it ended. A bridge that closed its output and runs on more than 5 seconds ends
+/// the connection at once; it is still waited for.
+fn read_answers(stdout: impl Read, shared: &Arc<Shared>) {
     let mut input = BufReader::with_capacity(64 * 1024, stdout);
     let broken = loop {
         match read_answer(&mut input) {
@@ -694,12 +728,17 @@ fn read_answers(stdout: impl Read, shared: &Shared) {
             }
         }
     };
+    let patience = Instant::now() + Duration::from_secs(5);
     let status = loop {
         let mut child = lock(&shared.child);
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 drop(child);
+                if Instant::now() >= patience {
+                    let reason = broken.clone();
+                    shared.end(&reason.unwrap_or_else(|| "The bridge closed its output and runs on".to_string()));
+                }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => break None,
@@ -778,7 +817,7 @@ mod tests {
         }
         .encode_length_delimited_to_vec();
         assert_eq!(frame, expected);
-        assert!(frame.len() <= encoded.size());
+        assert!(frame.len() <= encoded.body.len() + FRAMING);
     }
 
     #[test]

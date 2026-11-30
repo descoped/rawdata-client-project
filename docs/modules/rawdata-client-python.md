@@ -30,7 +30,7 @@ pip install rawdata-client
 
 On linux-x64, linux-arm64, macos-arm64 and windows-x64, pip installs the wheel with the runtime, so no Java
 installation is needed. On any other platform it installs the wheel without a runtime: build one with
-[`build-runtime`](rawdata-bridge.md#a-runtime-of-its-own-build-runtime) and set `RAWDATA_BRIDGE_RUNTIME` to it
+[`build-runtime`](rawdata-bridge.md#build-one-step-by-step) and set `RAWDATA_BRIDGE_RUNTIME` to it
 ([the runtime](#the-runtime)).
 
 ## Quick start
@@ -151,7 +151,7 @@ or if there is none, `Client.open` raises `RuntimeNotFoundError`. The client dow
 platform wheels carry the runtime of the GitHub release, checked against its SHA-256 when the wheel is built
 ([publishing](#publishing)). `command=` starts the bridge with any command instead, and then no runtime is looked
 for. To choose the JDK (vendor, version, security patches) and the providers, build a runtime with
-[`build-runtime`](rawdata-bridge.md#a-runtime-of-its-own-build-runtime) and set `RAWDATA_BRIDGE_RUNTIME`.
+[`build-runtime`](rawdata-bridge.md#build-one-step-by-step) and set `RAWDATA_BRIDGE_RUNTIME`.
 
 ### Threads and asyncio
 

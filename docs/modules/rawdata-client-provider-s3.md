@@ -225,8 +225,17 @@ windows, and reads during uploads may wait longer.
 
 ### Credentials and region
 
-With the default `s3.credentials=default`, the provider looks for credentials where the AWS CLI and SDKs look, in
-their order:
+On a developer's machine, set up an IAM Identity Center (SSO) profile once with the AWS CLI, sign in, and name the
+profile; the provider finds it as the CLI does:
+
+```sh
+aws configure sso
+aws sso login --profile <name>
+export AWS_PROFILE=<name>
+```
+
+On AWS (ECS, EKS, EC2, Lambda) no sign-in is needed: the role of the container or instance answers. With the
+default `s3.credentials=default`, the provider looks for credentials where the AWS CLI and SDKs look, in their order:
 
 1. Java system properties (`aws.accessKeyId`, `aws.secretAccessKey` or `aws.secretKey`, `aws.sessionToken`);
 2. environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`);

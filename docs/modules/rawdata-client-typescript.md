@@ -166,7 +166,7 @@ A folder is a runtime if it has `bin/java` (`bin/java.exe` on Windows) and `brid
 The runtime packages hold the runtimes of the GitHub release, which have every provider; each package declares its
 `os` and `cpu`, and the Linux ones `libc: glibc`, so npm installs only the one that matches. On any other platform,
 or to choose the JDK and the providers, build a runtime with
-[`build-runtime`](rawdata-bridge.md#a-runtime-of-its-own-build-runtime), set `RAWDATA_BRIDGE_RUNTIME` to it, and
+[`build-runtime`](rawdata-bridge.md#build-one-step-by-step), set `RAWDATA_BRIDGE_RUNTIME` to it, and
 install with `npm install --omit=optional` to leave the prebuilt one out.
 
 ### Concurrency
@@ -292,7 +292,7 @@ try {
 `RuntimeNotFoundError: No bridge runtime: the package rawdata-client-runtime-<platform>-<arch> is not installed`: the
 platform has no runtime package (one exists for linux-x64 and linux-arm64 with glibc, darwin-arm64 and win32-x64), or
 it was installed with `--omit=optional`. Build a runtime with
-[`build-runtime`](rawdata-bridge.md#a-runtime-of-its-own-build-runtime) and set `RAWDATA_BRIDGE_RUNTIME`.
+[`build-runtime`](rawdata-bridge.md#build-one-step-by-step) and set `RAWDATA_BRIDGE_RUNTIME`.
 `… is no bridge runtime`: the folder given has no `bin/java` and `bridge/rawdata-bridge.jar`.
 
 ### The bridge ended

@@ -35,6 +35,9 @@ group) and `section` (the sidebar's subgroup it is indented under). The `# Title
   site is served under. krantho does this.
 - A link to a file outside `docs/` (source code, `CHANGELOG.md`, a POM) leads to the file on GitHub, as it does when
   the page is read there (`lib/html.ts`).
+- The code in a table's first column, which names things (a key, a kind, a type, an option), keeps each of its words
+  whole and wraps only between them (`lib/html.ts`, `wholeNames`), so a name is never broken across lines; on a
+  phone the other columns keep a readable width, and a table that needs more scrolls sideways.
 - Every heading gets the id GitHub gives it (`lib/html.ts`, with `github-slugger`), so a link to a section leads to
   the same place on the site as on GitHub. The `##` and `###` headings are the page's contents, beside it.
 - A ` ```mermaid ` block is drawn in the browser by Mermaid, which only a page with a diagram loads

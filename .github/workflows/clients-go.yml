@@ -1,0 +1,70 @@
+name: Go client
+
+# The Go client (clients/go) against the bridge built from the same commit: gofmt, vet, the tests with the race
+# detector (the codec against Google's protobuf, and the conformance scenario through a runtime made with
+# build-runtime) on the previous and the current Go release.
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'clients/go/**'
+      - 'rawdata-bridge/**'
+      - 'rawdata-client-api/**'
+      - 'rawdata-client-provider-avro/**'
+      - 'rawdata-client-provider-filesystem/**'
+      - 'pom.xml'
+      - '.github/workflows/clients-go.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'clients/go/**'
+      - 'rawdata-bridge/**'
+      - 'rawdata-client-api/**'
+      - 'rawdata-client-provider-avro/**'
+      - 'rawdata-client-provider-filesystem/**'
+      - 'pom.xml'
+      - '.github/workflows/clients-go.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-go-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go ${{ matrix.go }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        go: [oldstable, stable]
+    defaults:
+      run:
+        working-directory: clients/go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          java-version: '17'
+          distribution: temurin
+          cache: maven
+      - name: The bridge and its runtime, from this commit
+        working-directory: .
+        run: |
+          ./mvnw --batch-mode --no-transfer-progress -pl rawdata-bridge -am package -DskipTests
+          java -jar "$(ls rawdata-bridge/target/rawdata-bridge-*.jar | head -1)" build-runtime --providers filesystem --output "$RUNNER_TEMP/runtime"
+          echo "RAWDATA_BRIDGE_RUNTIME=$RUNNER_TEMP/runtime" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: clients/go/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go mod tidy -diff
+      - run: go test -race -count=1 ./...

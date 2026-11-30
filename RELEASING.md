@@ -30,8 +30,8 @@ A release is these things, in this order:
 
 3. **The language clients**, from the same tag, once the GitHub release has the runtimes: the Rust crate
    `rawdata-client` on crates.io (`clients-rust-publish.yml`), the Python package `rawdata-client` on PyPI
-   (`clients-python-publish.yml`) and the npm package `rawdata-client` with its runtime packages
-   (`clients-typescript-publish.yml`). Each is run by the owner, by hand, for that release.
+   (`clients-python-publish.yml`), the npm package `rawdata-client` with its runtime packages
+   (`clients-typescript-publish.yml`) and the Go module, by its tag `clients/go/v<version>` (`clients-go-publish.yml`). Each is run by the owner, by hand, for that release.
 
 All modules share one version, and so do the clients. The tag is the version with a `v`: `v3.0.0`.
 
@@ -106,6 +106,7 @@ After the GitHub release has the runtimes:
 gh workflow run clients-rust-publish.yml -f version=3.2.0
 gh workflow run clients-python-publish.yml -f version=3.2.0
 gh workflow run clients-typescript-publish.yml -f version=3.2.0
+gh workflow run clients-go-publish.yml -f version=3.2.0
 ```
 
 The workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the version
@@ -126,6 +127,10 @@ The TypeScript workflow publishes `rawdata-client-runtime-linux-x64`, `-linux-ar
 provenance. Once, before the first publish: on npm, add this repository and `clients-typescript-publish.yml`
 (environment `npm`) as a trusted publisher of each of the five packages (a package must exist to get one: publish
 each once by hand, or ask npm), and create the environment `npm`.
+
+The Go workflow, from the tag `v<version>`, sets the module's `Version`, pins the release's runtime checksums in
+`checksums.go`, runs the tests, commits that on top of the tag, pushes only the tag `clients/go/v<version>` and asks
+the Go module proxy for it; master is not changed. Once, before the first publish: create the environment `go`.
 
 ## If something goes wrong
 

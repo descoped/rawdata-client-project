@@ -29,7 +29,10 @@
         "clients/**"
       ],
       "automerge": true,
-      "rangeStrategy": "update-lockfile"
+      "rangeStrategy": "update-lockfile",
+      "postUpdateOptions": [
+        "gomodTidy"
+      ]
     },
     {
       "description": "claude-code-action changes only claude.yml, which CI does not build, so there is no check to wait for: merged without one, once a week, to the commit the action's v1 tag points to",

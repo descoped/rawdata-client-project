@@ -262,12 +262,89 @@ reachable on the class path only.
 
 ## A runtime of its own: `build-runtime`
 
-The bridge links its own Java runtime, cut to the JDK modules of the providers a host uses, with the bridge's jars for
-them, in one folder. It is one command, the same on macOS, Linux and Windows, run with any JDK 17 or later:
+**In short.** The bridge is a Java program, and a Java program runs on a Java runtime, as a JavaScript program runs
+on Node.js. Every language client brings one: the Python wheels and the npm runtime packages contain it, and the Rust
+and Go clients download it from the GitHub release on first use and check its SHA-256. You install no Java, and most
+applications never build a runtime.
 
-```sh
-java -jar rawdata-bridge-<version>/rawdata-bridge-<version>.jar build-runtime --providers s3
-```
+Build one yourself when you want to:
+
+- choose the Java it runs on, its vendor, version and security patches (the prebuilt runtimes are the latest Temurin
+  17);
+- leave out the providers you do not use, and their libraries (an `s3` runtime has no PostgreSQL driver);
+- run on a platform with no prebuilt runtime: there is one for `linux-x64`, `linux-arm64`, `macos-arm64` and
+  `windows-x64`, and none for Alpine (musl), an Intel Mac or another platform.
+
+A runtime is a folder with a `java` program and only the parts of Java the bridge needs. `jlink`, a tool of the Java
+Development Kit (JDK), makes it; the bridge's `build-runtime` command runs `jlink` for you, adds the bridge and the
+chosen providers, and checks the result.
+
+### Build one, step by step
+
+1. Install a JDK, version 17 or later. For example:
+
+   <!-- label: macOS, with Homebrew -->
+   ```sh
+   brew install openjdk@17
+   export PATH="$(brew --prefix openjdk@17)/bin:$PATH"
+   ```
+
+   <!-- label: Debian 12, Ubuntu 22.04 and 24.04 -->
+   ```sh
+   sudo apt install openjdk-17-jdk-headless
+   ```
+
+   <!-- label: Debian 13, which has no JDK 17 -->
+   ```sh
+   sudo apt install openjdk-21-jdk-headless
+   ```
+
+   <!-- label: Windows -->
+   ```powershell
+   winget install EclipseAdoptium.Temurin.17.JDK
+   ```
+
+   Then `java -version` prints 17 or later; on Windows, in a new PowerShell window, which has the installer's `PATH`.
+
+2. Download the bridge of your client's version from the
+   [GitHub releases](https://github.com/descoped/rawdata-client-project/releases) and unpack it:
+
+   ```sh
+   curl -fsSLO https://github.com/descoped/rawdata-client-project/releases/download/v<version>/rawdata-bridge-<version>.zip
+   unzip rawdata-bridge-<version>.zip
+   ```
+
+   <!-- label: Windows -->
+   ```powershell
+   Invoke-WebRequest https://github.com/descoped/rawdata-client-project/releases/download/v<version>/rawdata-bridge-<version>.zip -OutFile rawdata-bridge.zip
+   Expand-Archive rawdata-bridge.zip .
+   ```
+
+3. Build the runtime, here with the `s3` provider only (leave out `--providers` for all of them):
+
+   ```sh
+   java -jar rawdata-bridge-<version>/rawdata-bridge-<version>.jar build-runtime --providers s3 --output rawdata-runtime
+   ```
+
+   It prints `Checked: the bridge <version> starts on it, …` and `Built <folder>: <providers>, <size>`.
+
+4. Point the client at it, in the environment of the application:
+
+   ```sh
+   export RAWDATA_BRIDGE_RUNTIME="$PWD/rawdata-runtime"
+   ```
+
+   <!-- label: Windows -->
+   ```powershell
+   $env:RAWDATA_BRIDGE_RUNTIME = "$PWD\rawdata-runtime"
+   ```
+
+   Or give the folder in code; each client's page says how.
+
+### Options and what it builds
+
+The command links a Java runtime cut to the JDK modules of the chosen providers, with the bridge's jars for them, in
+one folder, the same on macOS, Linux and Windows, with any JDK 17 or later.
 
 | Option | Default | Meaning |
 |---|---|---|

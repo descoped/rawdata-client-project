@@ -26,14 +26,22 @@ const escape = (text: string): string =>
 /** The languages of the code blocks in the documentation, and the name each is labelled with */
 const languages: Record<string, string> = {
   sh: 'Shell',
+  powershell: 'PowerShell',
   http: 'HTTP',
   java: 'Java',
+  kotlin: 'Kotlin',
   xml: 'XML',
+  properties: 'Properties',
+  sql: 'SQL',
   dockerfile: 'Dockerfile',
+  rust: 'Rust',
+  python: 'Python',
+  ts: 'TypeScript',
+  go: 'Go',
 }
 
 // Shiki's name of a language, where it differs
-const grammarOf: Record<string, string> = {}
+const grammarOf: Record<string, string> = { ts: 'typescript' }
 
 // One highlighter for the whole build: loading the grammars and the themes is the slow part
 let highlighter: Promise<Highlighter> | undefined

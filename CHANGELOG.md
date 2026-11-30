@@ -9,6 +9,9 @@
   event streams on object storage, an append-only log, for Java and the four languages.
   Each fact now has one home page (concepts for the ideas, contract for the guarantees, a module page for what is
   its own); other pages give a sentence and a link instead of repeating it.
+  Code in Rust, Python, TypeScript, Go, SQL, Kotlin and properties is coloured on the site, as Java is. The bridge's
+  page explains in plain words what the Java runtime is and when to build one, and builds it step by step with
+  commands to copy; the gcs and s3 pages give the sign-in commands to copy.
 - bridge (new module `rawdata-bridge`): the rawdata client for Rust, Go, Python and TypeScript. A host starts the
   bridge as a child process and talks to it on its standard input and output, with length-delimited protobuf
   messages (`rawdata_bridge.proto`): client, producer, consumer, cursor and metadata calls, one request per API call,

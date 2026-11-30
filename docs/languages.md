@@ -59,7 +59,7 @@ publish two messages, flush the topic so consumers see them, and read them back.
 window and must be a folder that outlives the process
 ([visibility and durability](concepts.md#visibility-and-durability)).
 
-Rust:
+#### Rust
 
 ```rust
 use rawdata_client::{Client, Message};
@@ -89,7 +89,7 @@ fn main() -> rawdata_client::Result<()> {
 }
 ```
 
-Python:
+#### Python
 
 ```python
 from rawdata_client import Client, Message
@@ -112,7 +112,9 @@ with Client.open("filesystem", config) as client:
             print(message.id, message.position, message.get("payload"))
 ```
 
-TypeScript, in an ES module:
+#### TypeScript
+
+In an ES module:
 
 ```ts
 import { Client } from "rawdata-client";
@@ -140,7 +142,7 @@ for (const message of await consumer.receiveUpTo(100, 5_000)) {
 }
 ```
 
-Go:
+#### Go
 
 ```go
 package main

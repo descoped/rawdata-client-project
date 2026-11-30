@@ -147,7 +147,7 @@ process put the runtime there first, that one is used. A development build (not 
 no checksums and downloads nothing.
 
 `Options.Command` starts the bridge with any command instead, and skips the lookup. To choose the JDK and the
-providers, build a runtime with [`build-runtime`](rawdata-bridge.md#a-runtime-of-its-own-build-runtime) and set
+providers, build a runtime with [`build-runtime`](rawdata-bridge.md#build-one-step-by-step) and set
 `RAWDATA_BRIDGE_RUNTIME` or `Options.Runtime`.
 
 ### Contexts and goroutines

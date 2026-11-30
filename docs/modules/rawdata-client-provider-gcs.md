@@ -432,6 +432,14 @@ The default is `service-account`, as in 2.x, so a configuration without `gcs.cre
 
 ### Application Default Credentials
 
+On a developer's machine, sign in once with the Google Cloud CLI, then set
+`gcs.credential-provider=application-default`:
+
+```sh
+gcloud auth application-default login
+```
+
+On Google Cloud (Cloud Run, GKE, Compute Engine) no sign-in is needed: the runtime's service account answers.
 `application-default` takes the first of these that is there:
 
 1. the file named by `GOOGLE_APPLICATION_CREDENTIALS`: a service account key, or one of the files gcloud writes

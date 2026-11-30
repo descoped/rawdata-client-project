@@ -258,7 +258,7 @@ func TestARuntimeIsAFolderWithJavaAndTheLauncher(t *testing.T) {
 	if _, err := locate(context.Background(), folder); err == nil {
 		t.Fatal("the runtime given comes first")
 	}
-	if _, err := inside(folder, "../escape"); err == nil {
+	if _, err := relative("../escape"); err == nil {
 		t.Fatal("an entry outside the folder")
 	}
 	t.Setenv(RuntimeEnv, "")

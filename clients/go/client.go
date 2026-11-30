@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -77,21 +78,23 @@ func Open(ctx context.Context, provider string, options Options) (*Client, error
 	args := (&writer{}).uint(2, ProtocolVersion)
 	keys := make([]string, 0, len(options.Config)+1)
 	config := map[string]string{}
-	for key, value := range options.Config {
-		config[key] = value
-	}
+	maps.Copy(config, options.Config)
 	config["rawdata.client.provider"] = provider
 	for key := range config {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, key := range keys {
 		args.message(1, (&writer{}).string(1, key).string(2, config[key]))
 	}
 	opened, err := conn.call(ctx, callOpen, args)
 	if err != nil {
-		conn.closeInput()
-		_ = conn.waitForExit(5 * time.Second)
+		if ctx.Err() != nil { // the caller gave up: the bridge has opened nothing the caller holds
+			conn.kill()
+		} else { // the bridge refused: it closes and exits
+			conn.closeInput()
+			_ = conn.waitForExit(5 * time.Second)
+		}
 		return nil, err
 	}
 	if opened.field != resultOpened {
@@ -128,10 +131,31 @@ func expect(a answer, field int, what string) ([]byte, error) {
 	return a.data, nil
 }
 
+// handle opens a producer, consumer or cursor in the bridge. If the context ends first, the handle the bridge
+// opens anyway is closed when its answer comes.
 func (c *Client) handle(ctx context.Context, call int, args *writer) (uint64, error) {
-	a, err := c.call(ctx, call, args)
+	if c.closed.Load() {
+		return 0, newError(Closed, "The client is closed")
+	}
+	sent := c.connection.send(ctx, call, args)
+	a, err := sent.wait(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			go func() {
+				<-sent.done
+				if handle, err := handleOf(sent.a); err == nil && handle != 0 {
+					c.forget(handle)
+				}
+			}()
+		}
 		return 0, err
+	}
+	return handleOf(a)
+}
+
+func handleOf(a answer) (uint64, error) {
+	if a.err != nil {
+		return 0, a.err
 	}
 	data, err := expect(a, resultHandle, "a Handle")
 	if err != nil {
@@ -158,11 +182,11 @@ func (c *Client) ok(ctx context.Context, call int, args *writer) error {
 	return err
 }
 
-// forget closes a handle in the bridge without waiting: its owner was garbage-collected. Cleanups run it on a
-// goroutine of its own, since the write may wait behind a large publish.
+// forget closes a handle in the bridge without waiting: its owner was garbage-collected, or the call that opened it
+// gave up. It never blocks, so a cleanup may run it.
 func (c *Client) forget(handle uint64) {
 	if !c.closed.Load() {
-		c.connection.send(callCloseHandle, (&writer{}).uint(1, handle))
+		c.connection.post(callCloseHandle, (&writer{}).uint(1, handle))
 	}
 }
 
@@ -177,7 +201,7 @@ func (c *Client) Producer(ctx context.Context, topic string) (*Producer, error) 
 		return nil, err
 	}
 	p := &Producer{client: c, Topic: topic, handle: handle}
-	runtime.AddCleanup(p, func(h uint64) { go c.forget(h) }, handle)
+	p.cleanup = runtime.AddCleanup(p, c.forget, handle)
 	return p, nil
 }
 
@@ -193,7 +217,7 @@ func (c *Client) Consumer(ctx context.Context, topic string, cursor *Cursor) (*C
 		return nil, err
 	}
 	consumer := &Consumer{client: c, Topic: topic, handle: handle}
-	runtime.AddCleanup(consumer, func(h uint64) { go c.forget(h) }, handle)
+	consumer.cleanup = runtime.AddCleanup(consumer, c.forget, handle)
 	return consumer, nil
 }
 
@@ -203,7 +227,7 @@ func (c *Client) cursor(ctx context.Context, args *writer) (*Cursor, error) {
 		return nil, err
 	}
 	cursor := &Cursor{handle: handle}
-	runtime.AddCleanup(cursor, func(h uint64) { go c.forget(h) }, handle)
+	runtime.AddCleanup(cursor, c.forget, handle)
 	return cursor, nil
 }
 
@@ -269,7 +293,8 @@ func (c *Client) Metadata(topic string) *Metadata {
 }
 
 // Close closes the client (the Avro providers upload their windows) and waits for the bridge to exit: at most 30
-// seconds for the bridge to close its client, and at most 30 more for it to exit, after which it is killed. A client never closed is closed by the bridge when this process exits and the bridge's input ends.
+// seconds for the bridge to close its client, and at most 30 more for it to exit, after which it is killed. A client
+// never closed is closed by the bridge when this process exits and the bridge's input ends.
 func (c *Client) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
@@ -294,53 +319,50 @@ func (c *Client) killBridge() {
 type Producer struct {
 	client *Client
 	// Topic is the producer's topic.
-	Topic  string
-	handle uint64
-	closed atomic.Bool
+	Topic   string
+	handle  uint64
+	closed  atomic.Bool
+	cleanup runtime.Cleanup
 }
 
-// Publication is a publish sent and not yet answered.
+// Publication is a publish sent and not yet answered. Wait for it as often as you like, from any goroutine.
 type Publication struct {
-	answer <-chan answer
+	sent *pending
 }
 
-// Wait waits until the provider has written the publish, or the context ends.
+// Wait waits until the provider has written the publish, or the context ends; the publish goes on if it does.
 func (p *Publication) Wait(ctx context.Context) error {
-	select {
-	case a := <-p.answer:
-		if a.err != nil {
-			return a.err
-		}
-		_, err := expect(a, resultOk, "Ok")
+	a, err := p.sent.wait(ctx)
+	if err != nil {
 		return err
-	case <-ctx.Done():
-		return ctx.Err()
 	}
+	_, err = expect(a, resultOk, "Ok")
+	return err
 }
 
 // Publish publishes messages and waits until the provider has written them, as it writes every publish: the Avro
 // providers write them to the upload window's file, which survives a crash.
 func (p *Producer) Publish(ctx context.Context, messages ...Message) error {
-	return p.Send(messages...).Wait(ctx)
+	return p.Send(ctx, messages...).Wait(ctx)
 }
 
-// Send sends a publish without waiting for it.
-func (p *Producer) Send(messages ...Message) *Publication {
-	result := make(chan answer, 1)
+// Send sends a publish without waiting for it to be written: publishes are written in the order they are sent. It
+// waits only while 64 MiB of requests wait for the bridge, until there is room or the context ends; the
+// Publication's Wait then returns the context's error, and the publish was not sent.
+func (p *Producer) Send(ctx context.Context, messages ...Message) *Publication {
 	switch {
 	case p.closed.Load():
-		result <- answer{err: newError(Closed, fmt.Sprintf("The producer of '%s' is closed", p.Topic))}
+		return &Publication{sent: failed(newError(Closed, fmt.Sprintf("The producer of '%s' is closed", p.Topic)))}
 	case p.client.closed.Load():
-		result <- answer{err: newError(Closed, "The client is closed")}
-	default:
-		args := (&writer{}).uint(1, p.handle)
-		for i := range messages {
-			args.message(2, messages[i].encode())
-		}
-		runtime.KeepAlive(p)
-		return &Publication{answer: p.client.connection.send(callPublish, args)}
+		return &Publication{sent: failed(newError(Closed, "The client is closed"))}
 	}
-	return &Publication{answer: result}
+	args := (&writer{}).uint(1, p.handle)
+	for i := range messages {
+		args.message(2, messages[i].encode())
+	}
+	sent := p.client.connection.send(ctx, callPublish, args)
+	runtime.KeepAlive(p)
+	return &Publication{sent: sent}
 }
 
 // Close closes the producer, after its publishes.
@@ -348,7 +370,11 @@ func (p *Producer) Close(ctx context.Context) error {
 	if !p.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	return p.client.ok(ctx, callCloseHandle, (&writer{}).uint(1, p.handle))
+	err := p.client.ok(ctx, callCloseHandle, (&writer{}).uint(1, p.handle))
+	if err == nil {
+		p.cleanup.Stop()
+	}
+	return err
 }
 
 // Consumer is a consumer of a topic, pulled with Receive and ReceiveUpTo; its receives run one at a time. A batch is
@@ -360,6 +386,7 @@ type Consumer struct {
 	Topic     string
 	handle    uint64
 	closed    atomic.Bool
+	cleanup   runtime.Cleanup
 	turn      sync.Mutex
 	delivered uint64
 }
@@ -373,16 +400,16 @@ func (c *Consumer) Receive(ctx context.Context, timeout time.Duration) (*Message
 	return &messages[0], nil
 }
 
-// ReceiveUpTo is up to max messages: it waits at most timeout for the first, then takes those already there, at most
-// 16 MiB together or one larger message. It waits in the bridge in slices of at most a second, so a receive whose
-// context ends holds the consumer a second at most.
-func (c *Consumer) ReceiveUpTo(ctx context.Context, max int, timeout time.Duration) ([]Message, error) {
+// ReceiveUpTo is up to limit messages: it waits at most timeout for the first, then takes those already there, at
+// most 16 MiB together or one larger message. It waits in the bridge in slices of at most a second, so a receive
+// whose context ends holds the consumer a second at most.
+func (c *Consumer) ReceiveUpTo(ctx context.Context, limit int, timeout time.Duration) ([]Message, error) {
 	c.turn.Lock()
 	defer c.turn.Unlock()
 	deadline := time.Now().Add(timeout)
 	for {
 		slice := min(receiveSlice, time.Until(deadline))
-		messages, err := c.receiveSlice(ctx, max, slice)
+		messages, err := c.receiveSlice(ctx, limit, slice)
 		if err != nil || len(messages) > 0 || !time.Now().Before(deadline) {
 			return messages, err
 		}
@@ -390,15 +417,15 @@ func (c *Consumer) ReceiveUpTo(ctx context.Context, max int, timeout time.Durati
 }
 
 // receiveSlice is one Receive; it commits the batch only when it returns its messages.
-func (c *Consumer) receiveSlice(ctx context.Context, max int, wait time.Duration) ([]Message, error) {
+func (c *Consumer) receiveSlice(ctx context.Context, limit int, wait time.Duration) ([]Message, error) {
 	if c.closed.Load() {
 		return nil, newError(Closed, fmt.Sprintf("The consumer of '%s' is closed", c.Topic))
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	millis := max64(0, wait.Milliseconds())
-	args := (&writer{}).uint(1, c.handle).uint(2, uint64(min(math.MaxInt32, maxOf(1, max)))).
+	millis := max(0, wait.Milliseconds())
+	args := (&writer{}).uint(1, c.handle).uint(2, uint64(min(math.MaxInt32, max(1, limit)))).
 		uint(3, uint64(millis)).uint(4, c.delivered)
 	a, err := c.client.call(ctx, callReceive, args)
 	runtime.KeepAlive(c)
@@ -415,20 +442,6 @@ func (c *Consumer) receiveSlice(ctx context.Context, max int, wait time.Duration
 	return messages, nil
 }
 
-func max64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func maxOf(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 // Seek moves to the first message at or after a time (Unix milliseconds); what was read and not received is dropped.
 // A receive waiting meanwhile returns empty.
 func (c *Consumer) Seek(ctx context.Context, timestampMillis int64) error {
@@ -443,7 +456,11 @@ func (c *Consumer) Close(ctx context.Context) error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	return c.client.ok(ctx, callCloseHandle, (&writer{}).uint(1, c.handle))
+	err := c.client.ok(ctx, callCloseHandle, (&writer{}).uint(1, c.handle))
+	if err == nil {
+		c.cleanup.Stop()
+	}
+	return err
 }
 
 // Cursor is a place in a topic, for Client.Consumer; closed in the bridge when it is garbage-collected.

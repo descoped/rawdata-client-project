@@ -151,17 +151,8 @@ func download(ctx context.Context, name, into string) (string, error) {
 	return checkRuntime(into)
 }
 
-// inside is the path of an archive's entry in a folder, refusing one that would land outside it. Unpacking goes
+// relative is an entry's name as a path relative to the archive's folder, or an error if it leaves it. Unpacking goes
 // through an os.Root besides, which refuses any path that leaves the folder, through symlinks too.
-func inside(folder, name string) (string, error) {
-	path := filepath.Join(folder, filepath.FromSlash(name))
-	if path != folder && !strings.HasPrefix(path, folder+string(filepath.Separator)) {
-		return "", fmt.Errorf("the entry %q is outside the archive's folder", name)
-	}
-	return path, nil
-}
-
-// relative is an entry's name as a path relative to the archive's folder, or an error if it leaves it.
 func relative(name string) (string, error) {
 	clean := filepath.Clean(filepath.FromSlash(name))
 	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.VolumeName(clean) != "" {

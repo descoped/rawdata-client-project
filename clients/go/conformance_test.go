@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,9 +33,7 @@ func fsConfig(folder, buffer string, more map[string]string) map[string]string {
 		"avro-file.max.seconds":        "1",
 		"listing.min-interval-seconds": "0",
 	}
-	for key, value := range more {
-		config[key] = value
-	}
+	maps.Copy(config, more)
 	return config
 }
 
@@ -56,8 +55,8 @@ func must(t *testing.T, err error) {
 
 func mustKind(t *testing.T, err error, kind Kind) *Error {
 	t.Helper()
-	var e *Error
-	if !errors.As(err, &e) || e.Kind != kind {
+	e, ok := errors.AsType[*Error](err)
+	if !ok || e.Kind != kind {
 		t.Fatalf("expected %s, got %v", kind, err)
 	}
 	return e
@@ -103,7 +102,7 @@ func TestTheReferenceFlow(t *testing.T) {
 	must(t, err)
 	var sent []*Publication
 	for _, p := range []string{"a", "b", "c"} {
-		sent = append(sent, producer.Send(Message{Position: p, Data: map[string][]byte{"payload": []byte(p)}}))
+		sent = append(sent, producer.Send(ctx, Message{Position: p, Data: map[string][]byte{"payload": []byte(p)}}))
 	}
 	for _, publication := range sent {
 		must(t, publication.Wait(ctx))
@@ -365,7 +364,7 @@ func TestAReceiveWhoseContextEndsLosesNothing(t *testing.T) {
 	if waited := time.Since(started); waited > 3*time.Second {
 		t.Fatalf("a receive whose context ended held the consumer: the next one waited %s", waited)
 	}
-	first, second := producer.Send(at("a")), producer.Send(at("b"))
+	first, second := producer.Send(ctx, at("a")), producer.Send(ctx, at("b"))
 	must(t, first.Wait(ctx))
 	must(t, second.Wait(ctx))
 	must(t, client.Flush(ctx, "cancel"))

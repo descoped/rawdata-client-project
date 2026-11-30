@@ -59,14 +59,13 @@ func (e *Error) Unwrap() error {
 
 // Is makes errors.Is(err, &rawdata.Error{Kind: rawdata.WriterConflict}) match any error of that kind.
 func (e *Error) Is(target error) bool {
-	var other *Error
-	return errors.As(target, &other) && other.Message == "" && other.Kind == e.Kind
+	other, ok := errors.AsType[*Error](target)
+	return ok && other.Message == "" && other.Kind == e.Kind
 }
 
 // KindOf is the kind of an error of this package, and false for any other error.
 func KindOf(err error) (Kind, bool) {
-	var e *Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*Error](err); ok {
 		return e.Kind, true
 	}
 	return 0, false

@@ -4,6 +4,8 @@ import io.descoped.rawdata.api.RawdataClosedException;
 import io.descoped.rawdata.api.RawdataConsumer;
 import io.descoped.rawdata.api.RawdataMessage;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.CompletableFuture;
@@ -92,7 +94,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
     }
 
     @Override
-    public final RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException {
+    public final @Nullable RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException {
         checkOpen();
         long deadline = System.nanoTime() + unit.toNanos(timeout);
         turn.lockInterruptibly();

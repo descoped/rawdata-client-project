@@ -2,6 +2,8 @@ package io.descoped.rawdata.provider.avro;
 
 import io.descoped.rawdata.api.RawdataMetadataClient;
 
+import org.jspecify.annotations.Nullable;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
@@ -60,7 +62,7 @@ public final class AvroConfiguration {
      * @param defaultValue  the value when the key is missing or blank
      * @return the value
      */
-    public static String optional(Map<String, String> configuration, String key, String defaultValue) {
+    public static @Nullable String optional(Map<String, String> configuration, String key, @Nullable String defaultValue) {
         String value = configuration.get(key);
         return value == null || value.isBlank() ? defaultValue : value.trim();
     }

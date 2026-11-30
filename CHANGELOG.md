@@ -2,6 +2,11 @@
 
 ## 3.2.0
 
+- api: which values may be null is marked with JSpecify annotations, so Kotlin sees nullable types where the API
+  returns or takes null (`lastMessage`, `receive`, `get`, a message's id and ordering group, a consumer's starting
+  point) and non-null types everywhere else. Every exported package (`api`, `api.spi`, the Avro engine and the TCK) is
+  `@NullMarked`. `rawdata-client-api` depends on `org.jspecify:jspecify` 1.0.1 (annotations only, no dependencies)
+  and `requires transitive org.jspecify`; the bridge's runtimes include it. Nothing changes for Java callers.
 - Documentation: every module page checked against the code and brought up to date. The four language clients have
   full pages (install, quick start, concepts, how the client works, configuration, errors, failure modes, testing,
   reference), the bridge page shows how a language client uses the bridge, and a new page, "Other languages"

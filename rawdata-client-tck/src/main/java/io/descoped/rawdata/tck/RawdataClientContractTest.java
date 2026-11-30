@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import org.jspecify.annotations.Nullable;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -105,7 +107,7 @@ public abstract class RawdataClientContractTest {
      *
      * @return the configuration, or null
      */
-    protected abstract Map<String, String> missingStoreConfiguration();
+    protected abstract @Nullable Map<String, String> missingStoreConfiguration();
 
     /**
      * Holds the topic's publishes in place, so that a test can close a producer or the client while a publish waits:
@@ -118,7 +120,7 @@ public abstract class RawdataClientContractTest {
      * @return the hold, or null
      * @throws Exception if the hold cannot be taken
      */
-    protected abstract PublishHold holdPublishes(RawdataClient client, String topic) throws Exception;
+    protected abstract @Nullable PublishHold holdPublishes(RawdataClient client, String topic) throws Exception;
 
     /**
      * A hold on a topic's publishes, from {@link #holdPublishes}.

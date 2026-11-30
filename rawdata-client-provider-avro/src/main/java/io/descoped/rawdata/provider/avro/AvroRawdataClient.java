@@ -15,6 +15,8 @@ import io.descoped.rawdata.api.RawdataWriterConflictException;
 import io.descoped.rawdata.api.spi.IdRange;
 import io.descoped.rawdata.api.spi.RawdataLimits;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Map;
@@ -122,7 +124,7 @@ public final class AvroRawdataClient implements RawdataClient {
     }
 
     @Override
-    public RawdataConsumer consumer(String topic, RawdataCursor cursor) {
+    public RawdataConsumer consumer(String topic, @Nullable RawdataCursor cursor) {
         String name = checked(topic);
         if (cursor != null && !(cursor instanceof AvroCursor)) {
             throw new IllegalArgumentException("Not a cursor of an Avro provider: " + cursor.getClass().getName());
@@ -161,7 +163,7 @@ public final class AvroRawdataClient implements RawdataClient {
     }
 
     @Override
-    public RawdataMessage lastMessage(String topic) {
+    public @Nullable RawdataMessage lastMessage(String topic) {
         String name = checked(topic);
         Tail tail = tail(name);
         if (tail.segment() < 0) {

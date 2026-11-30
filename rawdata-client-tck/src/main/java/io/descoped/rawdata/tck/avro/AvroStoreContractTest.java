@@ -6,6 +6,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -68,7 +70,7 @@ public abstract class AvroStoreContractTest {
      * @return a new store, or null
      * @throws Exception if the store cannot be created
      */
-    protected abstract AvroStore createMissingStore() throws Exception;
+    protected abstract @Nullable AvroStore createMissingStore() throws Exception;
 
     /**
      * Whether the backend the tests run against applies a create's precondition atomically. The real backends do

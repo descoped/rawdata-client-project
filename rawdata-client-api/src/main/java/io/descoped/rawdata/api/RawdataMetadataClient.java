@@ -1,5 +1,7 @@
 package io.descoped.rawdata.api;
 
+import org.jspecify.annotations.Nullable;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Set;
@@ -60,7 +62,7 @@ public interface RawdataMetadataClient {
      * @throws IllegalArgumentException if the key has a NUL character or an unpaired surrogate, or is too long for the store
      * @throws RawdataClosedException   if the client is closed
      */
-    byte[] get(String key);
+    byte @Nullable [] get(String key);
 
     /**
      * Writes an entry, replacing any value the key had. The store keeps a copy of the array.

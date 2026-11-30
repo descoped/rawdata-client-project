@@ -1,5 +1,7 @@
 package io.descoped.rawdata.api;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Base of the exceptions a rawdata client, producer, consumer or metadata client throws for a failure of the store
  * or of the operation. Invalid arguments are reported with {@link IllegalArgumentException} or
@@ -24,7 +26,7 @@ public class RawdataException extends RuntimeException {
      * @param message the detail message
      * @param cause   the cause
      */
-    public RawdataException(String message, Throwable cause) {
+    public RawdataException(String message, @Nullable Throwable cause) {
         super(message, cause);
     }
 }

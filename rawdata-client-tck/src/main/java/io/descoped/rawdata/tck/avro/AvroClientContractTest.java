@@ -12,6 +12,8 @@ import io.descoped.rawdata.provider.avro.AvroUploadWindow;
 import io.descoped.rawdata.tck.RawdataClientContractTest;
 import org.junit.jupiter.api.Test;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -55,7 +57,7 @@ public abstract class AvroClientContractTest extends RawdataClientContractTest {
      * @return null
      */
     @Override
-    protected PublishHold holdPublishes(RawdataClient client, String topic) {
+    protected @Nullable PublishHold holdPublishes(RawdataClient client, String topic) {
         return null;
     }
 

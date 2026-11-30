@@ -1,5 +1,7 @@
 package io.descoped.rawdata.api;
 
+import org.jspecify.annotations.Nullable;
+
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +37,7 @@ public interface RawdataConsumer extends AutoCloseable {
      * @throws InterruptedException   if the thread is interrupted while waiting
      * @throws RawdataClosedException if the consumer or its client is closed, also while waiting
      */
-    RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException;
+    @Nullable RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException;
 
     /**
      * Receives up to a number of messages: waits up to the timeout for the first, then takes the messages that are
@@ -61,7 +63,7 @@ public interface RawdataConsumer extends AutoCloseable {
         }
         List<RawdataMessage> messages = new ArrayList<>(Math.min(maxMessages, 1024));
         long millis = timeout.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0 ? Integer.MAX_VALUE : timeout.toMillis();
-        RawdataMessage message = receive((int) millis, TimeUnit.MILLISECONDS);
+        @Nullable RawdataMessage message = receive((int) millis, TimeUnit.MILLISECONDS);
         while (message != null) {
             messages.add(message);
             if (messages.size() == maxMessages) {

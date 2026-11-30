@@ -1,5 +1,7 @@
 package io.descoped.rawdata.provider.avro;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.time.Clock;
@@ -39,7 +41,7 @@ public final class AvroSingleFetch<T> {
      * @param expiresAt when it expires, or null if never
      * @param <T>       the value's type
      */
-    public record Fetched<T>(T value, Instant expiresAt) {
+    public record Fetched<T>(T value, @Nullable Instant expiresAt) {
 
         /**
          * Checks the value.

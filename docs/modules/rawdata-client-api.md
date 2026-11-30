@@ -24,7 +24,7 @@ You always need this module. Your code depends on it alone; the provider that do
 | Version | managed by `rawdata-client-bom` |
 | JPMS module | `io.descoped.rawdata.api` |
 | Exported packages | `io.descoped.rawdata.api`, `io.descoped.rawdata.api.spi` |
-| Dependencies | `io.descoped.spi:service-provider-api` (module `io.descoped.service.provider.api`, `requires transitive`) |
+| Dependencies | `io.descoped.spi:service-provider-api` (module `io.descoped.service.provider.api`) and `org.jspecify:jspecify` (module `org.jspecify`, annotations only), both `requires transitive` |
 | Java | 17 or newer |
 
 With the BOM imported (see [rawdata-client-bom: quick start](rawdata-client-bom.md#quick-start)), the dependency is:
@@ -90,6 +90,50 @@ It prints one line per message, in the order they were published (your ids diffe
 
 To store the messages for real, add a provider artifact and change the configuration; the code stays the same. The
 [tutorial](../tutorial.md) goes on from here.
+
+## From Kotlin
+
+Kotlin calls the API as it is. The API marks which values may be null with [JSpecify](https://jspecify.dev)
+annotations: every exported package is `@NullMarked`, and the few values that may be null are `@Nullable`. Kotlin
+reads them, so a value that may be null has a nullable type and the compiler makes you check it; everything else is
+not null.
+
+| Nullable | When it is null |
+|---|---|
+| `RawdataClient.lastMessage(topic)` | the topic is empty |
+| `RawdataConsumer.receive(timeout, unit)` | nothing arrived before the timeout |
+| `RawdataMessage.get(key)`, `RawdataMetadataClient.get(key)` | there is no such key |
+| `RawdataMessage.id()` | a message you built without an id, before it is published; a message read from a topic always has one |
+| `RawdataMessage.orderingGroup()` | none was set |
+| the cursor, id or position of `consumer(topic, …)` | read from the beginning; `consumer(topic)` says the same |
+
+```kotlin
+import io.descoped.rawdata.api.RawdataClient
+import io.descoped.rawdata.api.RawdataMessage
+import java.util.concurrent.TimeUnit
+
+RawdataClient.create(mapOf(RawdataClient.PROVIDER_KEY to "memory")).use { client ->
+    client.producer("invoices").use { producer ->
+        producer.publish(
+            RawdataMessage.builder()
+                .position("invoice-1001")
+                .put("xml", "<invoice id=\"1001\"/>".toByteArray())
+                .build()
+        )
+    }
+    println(client.lastMessage("invoices")?.position()) // null for an empty topic
+
+    client.consumer("invoices").use { consumer ->
+        val message = consumer.receive(1, TimeUnit.SECONDS) ?: return@use // nothing arrived
+        val xml: ByteArray? = message["xml"]
+        println(xml?.decodeToString())
+    }
+}
+```
+
+Clients, producers and consumers are `AutoCloseable`, so `use` closes them. In a coroutine,
+`receiveAsync().await()` and `publishAsync(…).await()` suspend instead of blocking, with `kotlinx-coroutines-core`'s
+`kotlinx.coroutines.future.await`.
 
 ## Concepts
 

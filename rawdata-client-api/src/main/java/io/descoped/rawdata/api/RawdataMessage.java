@@ -1,5 +1,7 @@
 package io.descoped.rawdata.api;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -44,7 +46,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
      *
      * @return the id, or null for a message that was built without one and not yet published
      */
-    UUID id();
+    @Nullable UUID id();
 
     /**
      * The timestamp of the message, in milliseconds since 1970-01-01T00:00Z, taken from the id.
@@ -63,7 +65,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
      *
      * @return the ordering group, or null if none was set
      */
-    String orderingGroup();
+    @Nullable String orderingGroup();
 
     /**
      * The number of the message in its ordering group: starts at 1 and increases by 1 without gaps, or 0 when the
@@ -93,7 +95,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
      * @param key the content key
      * @return a copy of the content, or null if the message has no such key
      */
-    byte[] get(String key);
+    byte @Nullable [] get(String key);
 
     /**
      * The length of the content for a key, without copying it.
@@ -128,14 +130,14 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * @param orderingGroup the group, or null for none
          * @return this builder
          */
-        Builder orderingGroup(String orderingGroup);
+        Builder orderingGroup(@Nullable String orderingGroup);
 
         /**
          * Returns the ordering group set so far.
          *
          * @return the group, or null if none has been set
          */
-        String orderingGroup();
+        @Nullable String orderingGroup();
 
         /**
          * Sets the sequence number, see {@link RawdataMessage#sequenceNumber()}. 0, the default, means not used.
@@ -162,14 +164,14 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * @return this builder
          * @throws IllegalArgumentException if the id is not a UUIDv7
          */
-        Builder id(UUID id);
+        Builder id(@Nullable UUID id);
 
         /**
          * Returns the id set so far.
          *
          * @return the id, or null if none has been set
          */
-        UUID id();
+        @Nullable UUID id();
 
         /**
          * Sets the identifier of the message in its source system. Required.
@@ -184,7 +186,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          *
          * @return the position, or null if none has been set
          */
-        String position();
+        @Nullable String position();
 
         /**
          * Adds content under a key, replacing any content the key had. The builder keeps a copy of the array.
@@ -228,7 +230,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * @param key the content key
          * @return a copy of the content, or null if no such key was added
          */
-        byte[] get(String key);
+        byte @Nullable [] get(String key);
 
         /**
          * Builds the message.

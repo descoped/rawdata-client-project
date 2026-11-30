@@ -53,6 +53,11 @@ class AvroRangedReadTest {
         final Map<Long, byte[]> segments = new ConcurrentHashMap<>();
         final AtomicLong bytesRead = new AtomicLong();
         volatile boolean failNextRead;
+        /**
+         * The first read at or past this offset fails once; with {@link #failAgain}, so does the read after it.
+         */
+        volatile long failAtOrPast = Long.MAX_VALUE;
+        volatile boolean failAgain;
 
         @Override
         public boolean create(String topic, long segment, byte[] content) {
@@ -77,6 +82,11 @@ class AvroRangedReadTest {
                     if (failNextRead) {
                         failNextRead = false;
                         throw new IOException("the store failed once");
+                    }
+                    if (offset >= failAtOrPast) {
+                        failAtOrPast = Long.MAX_VALUE;
+                        failNextRead = failAgain;
+                        throw new IOException("the store failed at " + offset);
                     }
                     byte[] range = Arrays.copyOfRange(content, (int) offset, (int) Math.min(content.length, offset + length));
                     bytesRead.addAndGet(range.length);
@@ -358,6 +368,93 @@ class AvroRangedReadTest {
             assertTrue(failures > 0, "the store failed");
         }
         assertEquals(ids, read);
+    }
+
+    /**
+     * Writes one segment larger than a stream range, so that reading it takes several ranges.
+     *
+     * @return the ids, in order
+     */
+    private List<UUID> writeOneLargeSegment(CountingStore store) {
+        List<UUID> ids = new ArrayList<>();
+        try (AvroRawdataClient client = new AvroRawdataClient(store, new AvroUploadWindow(folder, 3600, AvroUploadWindow.MAX_BYTES_LIMIT, 16 * 1024, 4, 30, 16, 3, 30), RawdataLimits.DEFAULT, 10)) {
+            RawdataProducer producer = client.producer(TOPIC);
+            for (int i = 0; i < 60; i++) { // 60 messages of 100 KiB: about 6 MiB
+                producer.publish(RawdataMessage.builder().position("m" + i).put("payload", new byte[100 * 1024]).build());
+            }
+            client.flush(TOPIC);
+        }
+        assertEquals(1, store.segments.size(), "one segment");
+        assertTrue(store.segments.get(0L).length > AvroSegmentReader.STREAM_RANGE, "larger than a stream range");
+        try (AvroRawdataClient reader = client(store); RawdataConsumer consumer = reader.consumer(TOPIC)) {
+            RawdataMessage message;
+            while ((message = receive(consumer)) != null) {
+                ids.add(message.id());
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * A consumer whose read fails in the middle of a segment, and whose reopening of the segment then fails too,
+     * goes on after the last message it gave: no message twice.
+     */
+    @Test
+    void aConsumerThatFailsTwiceInASegmentDeliversNoMessageTwice() {
+        CountingStore store = new CountingStore();
+        List<UUID> ids = writeOneLargeSegment(store);
+        List<UUID> read = new ArrayList<>();
+        int failures = 0;
+        store.failAtOrPast = AvroSegmentReader.STREAM_RANGE; // a range past the first fails,
+        store.failAgain = true; // and so does the reopening's first read
+        try (AvroRawdataClient reader = client(store); RawdataConsumer consumer = reader.consumer(TOPIC)) {
+            for (int receives = 0; receives < 1000; receives++) {
+                RawdataMessage message;
+                try {
+                    message = receive(consumer);
+                } catch (RuntimeException e) {
+                    failures++;
+                    continue;
+                }
+                if (message == null) {
+                    break;
+                }
+                read.add(message.id());
+            }
+        }
+        assertEquals(2, failures, "the store failed twice");
+        assertEquals(ids, read, "every message once, in order");
+    }
+
+    /**
+     * A store failure in the middle of a segment reaches the application as a {@link io.descoped.rawdata.api.RawdataException},
+     * the API's type, with the store's {@link IOException} as its cause.
+     */
+    @Test
+    void aStoreFailureInTheMiddleOfASegmentIsARawdataException() {
+        CountingStore store = new CountingStore();
+        writeOneLargeSegment(store);
+        store.failAtOrPast = AvroSegmentReader.STREAM_RANGE;
+        try (AvroRawdataClient reader = client(store); RawdataConsumer consumer = reader.consumer(TOPIC)) {
+            RuntimeException failure = null;
+            for (int receives = 0; receives < 1000 && failure == null; receives++) {
+                try {
+                    if (receive(consumer) == null) {
+                        break;
+                    }
+                } catch (RuntimeException e) {
+                    failure = e;
+                }
+            }
+            assertTrue(failure != null, "the store failed");
+            assertTrue(failure instanceof io.descoped.rawdata.api.RawdataException,
+                    "a RawdataException, not " + failure);
+            Throwable cause = failure.getCause();
+            while (cause != null && !(cause instanceof IOException)) {
+                cause = cause.getCause();
+            }
+            assertTrue(cause != null && cause.getMessage().contains("the store failed at"), "the store's IOException is the cause: " + failure);
+        }
     }
 
     /**

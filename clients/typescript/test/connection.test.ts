@@ -49,6 +49,15 @@ test("open gives up when its signal aborts, and the bridge is killed", async () 
   assert.ok(Date.now() - started < 1_500, `it waited ${Date.now() - started} ms`);
 });
 
+test("open gives up when its signal aborts while the bridge starts", async () => {
+  const started = Date.now();
+  const controller = new AbortController();
+  const opening = fake("slowopen", controller.signal);
+  controller.abort(); // open checked the signal, and awaits the bridge's start
+  await assert.rejects(opening, { name: "AbortError" });
+  assert.ok(Date.now() - started < 1_500, `it waited ${Date.now() - started} ms`);
+});
+
 test("publishes not awaited are written in the order they were called", async () => {
   const { client, lines } = await fake("ok");
   const producer = await client.producer("t");
@@ -86,5 +95,6 @@ test("times are whole milliseconds: a fraction is cut off, what is not a number 
   await assert.rejects(consumer.receiveUpTo(1, Number.POSITIVE_INFINITY), InvalidArgumentError);
   assert.equal(beginningOf(-5), beginningOf(0), "no time before 1970");
   assert.equal(beginningOf(1.9), beginningOf(1));
+  assert.throws(() => beginningOf(Number.NaN), InvalidArgumentError);
   await client.close();
 });

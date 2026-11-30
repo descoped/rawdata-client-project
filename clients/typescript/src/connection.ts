@@ -189,8 +189,9 @@ export class Connection {
       // a bridge that ended: the waiting requests fail with the reason the exit gives
     });
     process.on("error", (e) => {
-      // after the start, only a failed kill: the bridge runs on, and its exit ends the connection
+      // after the start, only a failed kill: the connection ends now, and the bridge, whose input ends, exits
       this.end(`The bridge failed: ${e.message}`);
+      this.closeInput();
     });
     this.exited = new Promise((resolve) => {
       process.on("close", (status, signal) => {

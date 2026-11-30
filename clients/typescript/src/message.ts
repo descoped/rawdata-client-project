@@ -1,6 +1,7 @@
 /** Messages and their ids. */
 
 import { fields, isBytes, ProtocolError, signed64, text, Writer } from "./codec.js";
+import { InvalidArgumentError } from "./errors.js";
 
 /**
  * A message of a topic: a position, its data as named binary contents, and an id (given by the provider if none is),
@@ -42,7 +43,7 @@ export function idText(bytes: Uint8Array): string {
 /** The lowest UUIDv7 id of a millisecond: every id given at or after it orders at or after it. */
 export function beginningOf(timestampMillis: number): string {
   if (!Number.isFinite(timestampMillis)) {
-    throw new TypeError(`Not a time: ${timestampMillis}`);
+    throw new InvalidArgumentError(`The time is not a finite number: ${timestampMillis}`);
   }
   const bytes = new Uint8Array(16);
   let time = BigInt(Math.max(0, Math.trunc(timestampMillis))); // a UUIDv7 holds no time before 1970

@@ -87,6 +87,10 @@ function unlessAborted<T>(answer: Promise<T>, signal: AbortSignal | undefined): 
   if (signal === undefined) {
     return answer;
   }
+  if (signal.aborted) {
+    answer.catch(() => undefined); // let go: its failure fails no one
+    return Promise.reject(abortError(signal)); // an abort event already fired is not fired again
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(abortError(signal));
     signal.addEventListener("abort", onAbort, { once: true });

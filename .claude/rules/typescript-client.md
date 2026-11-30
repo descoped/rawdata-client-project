@@ -13,7 +13,9 @@ paths:
   `npm run format` fixes. No `!` assertions in `src/` (tests may use them); `useLiteralKeys` is off because
   `noPropertyAccessFromIndexSignature` asks for `data["key"]`.
 - **Node.js types**: `@types/node` is the major of the floor (`engines.node`), so an API newer than the oldest
-  supported Node.js fails to compile; Renovate keeps it there (`.github/renovate.json`).
+  supported Node.js fails to compile; Renovate keeps it there (`.github/renovate.json`). It follows the floor
+  (Ove, 2026-11-30, `clients.md`), so it is no exception to "always the latest stable version": the latest of
+  the floor's major.
 - **The connection's design**: Node never blocks, so a call writes its request to the bridge's input at once, and
   publishes keep the order they were called in. Every call takes an `AbortSignal` (`CallOptions`); one that gives up
   lets its answer go, and a handle the answer opens is closed (`forget`).

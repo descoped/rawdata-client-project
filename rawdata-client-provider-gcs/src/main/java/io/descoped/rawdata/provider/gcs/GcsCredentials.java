@@ -356,12 +356,12 @@ abstract class GcsCredentials {
 
         private final HttpClient http;
         private final Clock clock;
-        private final AvroSingleFetch<String> token;
+        private final AvroSingleFetch<String> fetch;
 
         Token(HttpClient http, Clock clock) {
             this.http = http;
             this.clock = clock;
-            this.token = new AvroSingleFetch<>("an access token", () -> {
+            this.fetch = new AvroSingleFetch<>("an access token", () -> {
                 Instant asked = clock.instant();
                 Issued issued = issue();
                 return new AvroSingleFetch.Fetched<>(issued.token(), asked.plus(issued.expiresIn()));
@@ -408,7 +408,7 @@ abstract class GcsCredentials {
 
         @Override
         final Optional<String> authorization() throws IOException {
-            return Optional.of(BEARER + token.get());
+            return Optional.of(BEARER + fetch.get());
         }
 
         /**
@@ -424,7 +424,7 @@ abstract class GcsCredentials {
         @Override
         final void invalidate(String rejected) {
             if (rejected != null && rejected.startsWith(BEARER)) {
-                token.invalidate(rejected.substring(BEARER.length()));
+                fetch.invalidate(rejected.substring(BEARER.length()));
             }
         }
 

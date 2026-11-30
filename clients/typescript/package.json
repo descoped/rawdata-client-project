@@ -1,0 +1,46 @@
+{
+  "name": "rawdata-client",
+  "version": "3.2.0",
+  "description": "Rawdata client for TypeScript and Node.js: ordered streams of raw data on S3, GCS, a file system or PostgreSQL, through the rawdata bridge",
+  "license": "Apache-2.0",
+  "homepage": "https://rdc.descoped.io",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/descoped/rawdata-client-project.git",
+    "directory": "clients/typescript"
+  },
+  "keywords": [
+    "rawdata",
+    "s3",
+    "gcs",
+    "avro",
+    "streaming"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "npm run build:test && node --test --test-concurrency=4 build-test/test/",
+    "lint": "tsc -p tsconfig.test.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26",
+    "protobufjs": "^8",
+    "typescript": "^7"
+  }
+}

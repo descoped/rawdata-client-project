@@ -1,0 +1,69 @@
+name: TypeScript client
+
+# The TypeScript client (clients/typescript) against the bridge built from the same commit: the type check, the tests
+# (the codec against protobufjs, and the conformance scenario through a runtime made with build-runtime) on the oldest
+# Node.js it supports and the newest, and the package.
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'clients/typescript/**'
+      - 'rawdata-bridge/**'
+      - 'rawdata-client-api/**'
+      - 'rawdata-client-provider-avro/**'
+      - 'rawdata-client-provider-filesystem/**'
+      - 'pom.xml'
+      - '.github/workflows/clients-typescript.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'clients/typescript/**'
+      - 'rawdata-bridge/**'
+      - 'rawdata-client-api/**'
+      - 'rawdata-client-provider-avro/**'
+      - 'rawdata-client-provider-filesystem/**'
+      - 'pom.xml'
+      - '.github/workflows/clients-typescript.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-typescript-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typescript:
+    name: Node.js ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', 'latest']
+    defaults:
+      run:
+        working-directory: clients/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          java-version: '17'
+          distribution: temurin
+          cache: maven
+      - name: The bridge and its runtime, from this commit
+        working-directory: .
+        run: |
+          ./mvnw --batch-mode --no-transfer-progress -pl rawdata-bridge -am package -DskipTests
+          java -jar "$(ls rawdata-bridge/target/rawdata-bridge-*.jar | head -1)" build-runtime --providers filesystem --output "$RUNNER_TEMP/runtime"
+          echo "RAWDATA_BRIDGE_RUNTIME=$RUNNER_TEMP/runtime" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm pack --dry-run

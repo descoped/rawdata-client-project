@@ -22,6 +22,11 @@
   or downloads this version's prebuilt runtime, checked against the SHA-256 pinned at publishing (feature
   `download`); an async API on tokio (feature `tokio`), whose cancelled receives lose nothing. Its tests run the
   conformance scenario against the bridge built from the same commit.
+- TypeScript client (new, `clients/typescript`, npm package `rawdata-client`): the rawdata client for Node.js 22+
+  on the bridge, with no dependencies (a protocol codec of its own, checked against protobufjs). The same API as the
+  other clients, promise based, with `await using`, `for await`, and receives that take an `AbortSignal` and lose
+  nothing when aborted. The runtime comes in a package per platform, an optional dependency. Its tests run the
+  conformance scenario against the bridge built from the same commit.
 - Python client (new, `clients/python`, package `rawdata-client`): the rawdata client for Python 3.10+ on the
   bridge, with no dependencies (a protocol codec of its own, checked against Google's protobuf). The same API as the
   Rust client, `uuid.UUID` ids, an error class for each code, and an asyncio face whose cancelled receives lose

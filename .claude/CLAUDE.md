@@ -23,8 +23,9 @@ tool that copies topics between providers. One Maven reactor, group `io.descoped
 | `rawdata-bridge` | `io.descoped.rawdata.bridge` | `RawdataBridge`: a process that runs a rawdata client for a host in another language (Rust, Go, Python, TypeScript), with a protobuf protocol (`src/main/proto/rawdata_bridge.proto`, a codec of its own, no protobuf library at run time) on its stdin and stdout; and the `bridge` provider, its Java client, through which the TCK runs unchanged; distributed as `rawdata-bridge-<version>.zip` on GitHub releases, not on Central and not in the BOM; its `build-runtime` command (`RuntimeBuilder`) links a jlink runtime of the chosen providers, and the releases carry one per platform (`runtimes.yml`) |
 
 Next to the reactor, `clients/` holds the language clients on the bridge, each built with its own toolchain and
-tested against the bridge of the same commit: `clients/rust` (crate `rawdata-client`, Rust 1.88, edition 2024) and `clients/python` (package `rawdata-client`,
-Python 3.10, no dependencies: a protocol codec of its own).
+tested against the bridge of the same commit: `clients/rust` (crate `rawdata-client`, Rust 1.88, edition 2024) `clients/python` (package `rawdata-client`,
+Python 3.10, no dependencies: a protocol codec of its own) and `clients/typescript` (npm package `rawdata-client`,
+Node.js 22, no dependencies; the runtime in a package per platform).
 
 Until 2026-11 every module was a repository of its own; their histories were imported here with `git filter-repo`
 (old tags prefixed with the module name, e.g. `rawdata-client-api/2.0.0`). 3.0.0 is the first version built from

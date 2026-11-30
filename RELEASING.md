@@ -29,8 +29,9 @@ A release is these things, in this order:
    Central.
 
 3. **The language clients**, from the same tag, once the GitHub release has the runtimes: the Rust crate
-   `rawdata-client` on crates.io (`clients-rust-publish.yml`) and the Python package `rawdata-client` on PyPI
-   (`clients-python-publish.yml`). Each is run by the owner, by hand, for that release.
+   `rawdata-client` on crates.io (`clients-rust-publish.yml`), the Python package `rawdata-client` on PyPI
+   (`clients-python-publish.yml`) and the npm package `rawdata-client` with its runtime packages
+   (`clients-typescript-publish.yml`). Each is run by the owner, by hand, for that release.
 
 All modules share one version, and so do the clients. The tag is the version with a `v`: `v3.0.0`.
 
@@ -104,6 +105,7 @@ After the GitHub release has the runtimes:
 ```sh
 gh workflow run clients-rust-publish.yml -f version=3.2.0
 gh workflow run clients-python-publish.yml -f version=3.2.0
+gh workflow run clients-typescript-publish.yml -f version=3.2.0
 ```
 
 The workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the version
@@ -117,6 +119,13 @@ from the release inside (checked against its `.sha256`), a wheel without a runti
 with PyPI's trusted publishing. Once, before the first publish: on PyPI, add this repository and
 `clients-python-publish.yml` (environment `pypi`) as a trusted publisher of `rawdata-client`, and create the
 environment `pypi`.
+
+The TypeScript workflow publishes `rawdata-client-runtime-linux-x64`, `-linux-arm64`, `-darwin-arm64` and
+`-win32-x64`, each with its platform's runtime from the release (checked against its `.sha256`), then
+`rawdata-client` at the tag's version, naming them as optional dependencies, all with npm's trusted publishing and
+provenance. Once, before the first publish: on npm, add this repository and `clients-typescript-publish.yml`
+(environment `npm`) as a trusted publisher of each of the five packages (a package must exist to get one: publish
+each once by hand, or ask npm), and create the environment `npm`.
 
 ## If something goes wrong
 

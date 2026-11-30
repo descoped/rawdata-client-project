@@ -101,6 +101,10 @@
   closes, the publish queues its window at once, and a flush takes the publish lock within its own time. The upload
   thread removes an uploaded window only if the writer has not failed, checked under the same lock as the failure,
   and a writer's folder lock is released once.
+- Avro engine (code review): reading a segment larger than 4 MiB is right on failures. A store failure past the
+  segment's first range reaches the application as `RawdataException`, not as Avro's own `AvroRuntimeException`, so
+  the bridge's clients see a store error too. A consumer whose read fails twice in one segment (the reopening fails
+  as well) no longer delivers the segment's start again: it goes on after the last message it gave.
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
   longer fences the client: a failed commit, stored or rolled back, leaves the client as the topic's writer, so
   repeating the publish and going on works. `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the

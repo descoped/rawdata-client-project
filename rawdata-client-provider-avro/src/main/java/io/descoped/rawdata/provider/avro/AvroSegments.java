@@ -191,6 +191,19 @@ final class AvroSegments {
     }
 
     /**
+     * How long the header of an open window of a segment is: what a window file holds before its first block. Every
+     * value in it has a fixed length but the segment number, so it depends on that only.
+     */
+    static long windowHeaderBytes(long segment) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (DataFileWriter<GenericRecord> writer = writer(segment, RawdataIds.beginningOfTime())) {
+            create(writer, out, MIN_AVRO_SYNC_INTERVAL);
+            writer.flush();
+            return out.size();
+        }
+    }
+
+    /**
      * Fills in the summary of a closed window file, in place, and forces the file to disk. Only the header is searched,
      * never the messages, whose bytes may hold anything.
      *

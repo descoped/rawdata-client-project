@@ -105,6 +105,10 @@
   segment's first range reaches the application as `RawdataException`, not as Avro's own `AvroRuntimeException`, so
   the bridge's clients see a store error too. A consumer whose read fails twice in one segment (the reopening fails
   as well) no longer delivers the segment's start again: it goes on after the last message it gave.
+- Avro engine (code review): recovery never deletes a window that may hold publishes that returned. A sealed window
+  that does not read whole, or an open window whose header does not read though the file is longer than a header,
+  is damaged: it is kept as `*.invalid` with every window after it, and `producer` fails with `RawdataException`.
+  Before, both were deleted as if nothing had been written.
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
   longer fences the client: a failed commit, stored or rolled back, leaves the client as the topic's writer, so
   repeating the publish and going on works. `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the

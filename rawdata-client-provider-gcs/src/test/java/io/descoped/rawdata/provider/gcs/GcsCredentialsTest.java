@@ -145,7 +145,7 @@ class GcsCredentialsTest {
                 assertEquals(1, google.requests.size(), "one fetch for every waiting request");
                 assertThrows(IOException.class, credentials::authorization, "the failure is kept for a moment");
                 assertEquals(1, google.requests.size());
-                clock.now = clock.now.plus(GcsCredentials.Token.FAILURE_KEPT);
+                clock.now = clock.now.plus(io.descoped.rawdata.provider.avro.AvroSingleFetch.FAILURE_KEPT);
                 assertThrows(IOException.class, credentials::authorization);
                 assertEquals(2, google.requests.size(), "then one request fetches again");
             } finally {
@@ -228,9 +228,9 @@ class GcsCredentialsTest {
      */
     @Test
     void aShortLivedTokenIsKeptForHalfItsLifetime() throws Exception {
-        assertEquals(java.time.Duration.ofMinutes(55), GcsCredentials.Token.lifetime(java.time.Duration.ofHours(1)));
-        assertEquals(java.time.Duration.ofSeconds(120), GcsCredentials.Token.lifetime(java.time.Duration.ofSeconds(240)));
-        assertEquals(java.time.Duration.ZERO, GcsCredentials.Token.lifetime(java.time.Duration.ZERO));
+        assertEquals(java.time.Duration.ofMinutes(55), io.descoped.rawdata.provider.avro.AvroSingleFetch.lifetime(java.time.Duration.ofHours(1), java.time.Duration.ofMinutes(5)));
+        assertEquals(java.time.Duration.ofSeconds(120), io.descoped.rawdata.provider.avro.AvroSingleFetch.lifetime(java.time.Duration.ofSeconds(240), java.time.Duration.ofMinutes(5)));
+        assertEquals(java.time.Duration.ZERO, io.descoped.rawdata.provider.avro.AvroSingleFetch.lifetime(java.time.Duration.ZERO, java.time.Duration.ofMinutes(5)));
         AtomicInteger issued = new AtomicInteger(); // Google issues a new token each time
         try (LocalHttp google = new LocalHttp(request -> LocalHttp.Response.json(200,
                 "{\"access_token\":\"t" + issued.incrementAndGet() + "\",\"expires_in\":240}"))) {

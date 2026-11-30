@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.descoped.rawdata.provider.avro.AvroSingleFetch;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -30,8 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 /**
@@ -345,30 +344,30 @@ abstract class GcsCredentials {
     }
 
     /**
-     * Credentials that fetch an access token and keep it until shortly before it expires. One fetch runs at a time,
-     * and every request that needs a token meanwhile takes its outcome: the token, or the failure, which is kept for
-     * {@link #FAILURE_KEPT} so that requests failing at once do not each ask the token endpoint again, one after
-     * another, while it is down or hangs.
+     * Credentials that fetch an access token and keep it until shortly before it expires, through the engine's
+     * {@link AvroSingleFetch}: one fetch runs at a time, and every request that needs a token meanwhile takes its
+     * outcome, the token or the failure, which is kept for {@link AvroSingleFetch#FAILURE_KEPT} so that requests
+     * failing at once do not each ask the token endpoint again while it is down or hangs.
      */
     abstract static class Token extends GcsCredentials {
 
-        /** How long a failed fetch is the answer for every request, before one fetches again. */
-        static final Duration FAILURE_KEPT = Duration.ofSeconds(1);
         /** A held token is not used when it expires within this, as Google's libraries' expiration margin. */
         static final Duration EXPIRY_MARGIN = Duration.ofMinutes(3);
 
         private final HttpClient http;
         private final Clock clock;
-        private String accessToken; // guarded by this
-        private Instant refreshAt = Instant.MIN; // guarded by this
-        private Instant expiresAt = Instant.MIN; // guarded by this: when the held token expires
-        private CompletableFuture<String> fetching; // guarded by this: the fetch in flight
-        private IOException failed; // guarded by this: the last fetch's failure
-        private Instant failedUntil = Instant.MIN; // guarded by this
+        private final AvroSingleFetch<String> token;
 
         Token(HttpClient http, Clock clock) {
             this.http = http;
             this.clock = clock;
+            this.token = new AvroSingleFetch<>("an access token", () -> {
+                Instant asked = clock.instant();
+                Issued issued = issue();
+                return new AvroSingleFetch.Fetched<>(issued.token(), asked.plus(issued.expiresIn()));
+            }, clock, REFRESH_MARGIN, EXPIRY_MARGIN,
+                    e -> e instanceof TokenException failure ? failure : new TokenException(TOKEN_FAILED + this + " failed: " + e, e),
+                    Token::copy);
         }
 
         /**
@@ -409,116 +408,7 @@ abstract class GcsCredentials {
 
         @Override
         final Optional<String> authorization() throws IOException {
-            while (true) {
-                CompletableFuture<String> outcome;
-                boolean fetcher = false;
-                synchronized (this) {
-                    Instant now = clock.instant();
-                    if (accessToken != null && now.isBefore(refreshAt)) {
-                        return Optional.of(BEARER + accessToken);
-                    }
-                    if (failed != null && now.isBefore(failedUntil)) {
-                        throw copy(failed);
-                    }
-                    if (fetching == null) {
-                        fetching = new CompletableFuture<>();
-                        fetcher = true;
-                    }
-                    outcome = fetching;
-                }
-                String token = fetcher ? fetch(outcome) : await(outcome);
-                if (token != null) {
-                    return Optional.of(BEARER + token);
-                }
-                // the fetcher was interrupted: its interrupt is its own, so this request fetches again
-            }
-        }
-
-        /**
-         * The outcome a fetcher that was interrupted hands its waiters: no token and no failure of theirs.
-         */
-        private static final class FetcherInterrupted extends IOException {
-            private static final long serialVersionUID = 1L;
-
-            FetcherInterrupted() {
-                super("the fetching thread was interrupted");
-            }
-        }
-
-        /**
-         * Fetches a token, outside the lock, and hands its outcome to every request waiting for it.
-         */
-        private String fetch(CompletableFuture<String> outcome) throws IOException {
-            try {
-                Instant asked = clock.instant();
-                Issued issued = issue();
-                String fetched = issued.token();
-                Instant refresh = asked.plus(lifetime(issued.expiresIn()));
-                synchronized (this) {
-                    accessToken = fetched;
-                    refreshAt = refresh;
-                    expiresAt = asked.plus(issued.expiresIn());
-                    failed = null;
-                    fetching = null;
-                }
-                outcome.complete(fetched);
-                return fetched;
-            } catch (IOException | RuntimeException e) {
-                if (Thread.currentThread().isInterrupted()) { // this thread's interrupt, not the endpoint's failure
-                    end(outcome, new FetcherInterrupted(), false);
-                    throw e instanceof InterruptedIOException interrupted ? interrupted : interrupted(e);
-                }
-                TokenException failure = e instanceof TokenException token ? token
-                        : new TokenException(TOKEN_FAILED + this + " failed: " + e, e);
-                String held = held();
-                if (held != null) { // the held token is still good: used, and the fetch tried again shortly
-                    outcome.complete(held);
-                    return held;
-                }
-                end(outcome, failure, true);
-                throw failure; // the same failure the waiting requests get
-            } finally {
-                if (!outcome.isDone()) { // an Error: the waiting requests must not wait for ever
-                    end(outcome, new TokenException(TOKEN_FAILED + this + " failed"), false);
-                }
-            }
-        }
-
-        /**
-         * Ends a fetch that failed: no fetch is in flight any more, the waiting requests get the failure, and it is
-         * kept for {@link #FAILURE_KEPT} if it is the endpoint's.
-         */
-        private void end(CompletableFuture<String> outcome, IOException failure, boolean keep) {
-            synchronized (this) {
-                fetching = null;
-                if (keep) {
-                    failed = failure;
-                    failedUntil = clock.instant().plus(FAILURE_KEPT);
-                }
-            }
-            outcome.completeExceptionally(failure);
-        }
-
-        private static InterruptedIOException interrupted(Exception cause) {
-            InterruptedIOException interrupted = new InterruptedIOException("Interrupted while getting an access token");
-            interrupted.initCause(cause);
-            return interrupted;
-        }
-
-        private String await(CompletableFuture<String> outcome) throws IOException {
-            try {
-                return outcome.get();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                InterruptedIOException interrupted = new InterruptedIOException("Interrupted while waiting for an access token");
-                interrupted.initCause(e);
-                throw interrupted;
-            } catch (ExecutionException e) {
-                if (e.getCause() instanceof FetcherInterrupted) {
-                    return null;
-                }
-                throw copy((IOException) e.getCause());
-            }
+            return Optional.of(BEARER + token.get());
         }
 
         /**
@@ -531,34 +421,10 @@ abstract class GcsCredentials {
             return copy;
         }
 
-        /**
-         * After a fetch failed: the held token if it is still good for longer than {@link #EXPIRY_MARGIN}, as Google's
-         * libraries use a stale token while it can be, with the next fetch {@link #FAILURE_KEPT} away; otherwise null.
-         */
-        private synchronized String held() {
-            Instant now = clock.instant();
-            fetching = null;
-            if (accessToken == null || !now.isBefore(expiresAt.minus(EXPIRY_MARGIN))) {
-                return null;
-            }
-            refreshAt = now.plus(FAILURE_KEPT);
-            return accessToken;
-        }
-
-        /**
-         * How long a token with this lifetime is used: until five minutes before it expires, or until half its
-         * lifetime is over if that comes first, so a token with little time left is not fetched on every call.
-         */
-        static Duration lifetime(Duration expiresIn) {
-            Duration half = expiresIn.dividedBy(2);
-            Duration beforeExpiry = expiresIn.minus(REFRESH_MARGIN);
-            return beforeExpiry.compareTo(half) > 0 ? beforeExpiry : half;
-        }
-
         @Override
-        final synchronized void invalidate(String rejected) {
-            if (accessToken != null && (BEARER + accessToken).equals(rejected)) {
-                accessToken = null;
+        final void invalidate(String rejected) {
+            if (rejected != null && rejected.startsWith(BEARER)) {
+                token.invalidate(rejected.substring(BEARER.length()));
             }
         }
 

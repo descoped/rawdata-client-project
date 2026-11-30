@@ -397,7 +397,7 @@ class S3CredentialsTest {
 
         assertThrows(IOException.class, refreshing::get, "the failure is kept for a moment, not fetched again");
         failure.set(null);
-        clock.add(S3Credentials.Refreshing.FAILURE_KEPT);
+        clock.add(io.descoped.rawdata.provider.avro.AvroSingleFetch.FAILURE_KEPT);
         S3Signer.Credentials current = refreshing.get().orElseThrow();
         refreshing.expire(new S3Signer.Credentials("OTHER", "s", "t"));
         assertEquals(current, refreshing.get().orElseThrow(), "other credentials' expiry changes nothing");

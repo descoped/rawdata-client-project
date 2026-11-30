@@ -2,6 +2,7 @@ package io.descoped.rawdata.provider.s3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.descoped.rawdata.provider.avro.AvroSingleFetch;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -25,8 +26,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
@@ -239,182 +238,34 @@ abstract class S3Credentials implements AutoCloseable {
     }
 
     /**
-     * Credentials fetched from a source and kept until shortly before they expire. One fetch runs at a time, outside
-     * the lock, and every request that needs credentials meanwhile takes its outcome: the credentials, or the failure,
-     * which is kept for {@link #FAILURE_KEPT} so that requests failing at once do not each ask the source again, one
-     * after another, while it is down or hangs. As gcs's tokens.
+     * Credentials fetched from a source and kept until shortly before they expire, through the engine's
+     * {@link AvroSingleFetch}, as gcs's tokens: one fetch at a time, outside any lock, its failure kept for
+     * {@link AvroSingleFetch#FAILURE_KEPT}, and the kept credentials used while a fetch fails, outside their last
+     * minute ({@link #STALE}, as the AWS SDKs).
      */
     static final class Refreshing extends S3Credentials {
-
-        /** How long a failed fetch is the answer for every request, before one fetches again. */
-        static final Duration FAILURE_KEPT = Duration.ofSeconds(1);
-
         private final String name;
-        private final Source source;
-        private final Clock clock;
-        private Fetched kept; // guarded by this
-        private Instant refreshAt; // guarded by this: when the kept ones are fetched again (null: never)
-        private boolean expired; // guarded by this
-        private CompletableFuture<S3Signer.Credentials> fetching; // guarded by this: the fetch in flight
-        private IOException failed; // guarded by this: the last fetch's failure
-        private Instant failedUntil = Instant.MIN; // guarded by this
+        private final AvroSingleFetch<S3Signer.Credentials> fetch;
 
         Refreshing(String name, Source source, Clock clock) {
             this.name = name;
-            this.source = source;
-            this.clock = clock;
+            this.fetch = new AvroSingleFetch<>("credentials from " + name, () -> {
+                Fetched fetched = source.fetch();
+                return new AvroSingleFetch.Fetched<>(fetched.credentials(), fetched.expiration());
+            }, clock, REFRESH_MARGIN, STALE,
+                    e -> e instanceof IOException io ? io : new IOException("Fetching credentials from " + name + " failed: " + e, e),
+                    failure -> failure instanceof RefusedException ? new RefusedException(failure.getMessage(), failure)
+                            : new IOException(failure.getMessage(), failure));
         }
 
         @Override
         Optional<S3Signer.Credentials> get() throws IOException {
-            while (true) {
-                CompletableFuture<S3Signer.Credentials> outcome;
-                boolean fetcher = false;
-                synchronized (this) {
-                    Instant now = clock.instant();
-                    if (kept != null && !expired && (refreshAt == null || now.isBefore(refreshAt))) {
-                        return Optional.of(kept.credentials());
-                    }
-                    if (failed != null && now.isBefore(failedUntil)) {
-                        throw copy(failed);
-                    }
-                    if (fetching == null) {
-                        fetching = new CompletableFuture<>();
-                        fetcher = true;
-                    }
-                    outcome = fetching;
-                }
-                S3Signer.Credentials credentials = fetcher ? fetch(outcome) : await(outcome);
-                if (credentials != null) {
-                    return Optional.of(credentials);
-                }
-                // the fetcher was interrupted: its interrupt is its own, so this request fetches again
-            }
-        }
-
-        /**
-         * The outcome a fetcher that was interrupted hands its waiters: no credentials and no failure of theirs.
-         */
-        private static final class FetcherInterrupted extends IOException {
-            private static final long serialVersionUID = 1L;
-
-            FetcherInterrupted() {
-                super("the fetching thread was interrupted");
-            }
-        }
-
-        /**
-         * Fetches, outside the lock, and hands the outcome to every request waiting for it.
-         */
-        private S3Signer.Credentials fetch(CompletableFuture<S3Signer.Credentials> outcome) throws IOException {
-            try {
-                Instant asked = clock.instant();
-                Fetched fetched = source.fetch();
-                synchronized (this) {
-                    kept = fetched;
-                    expired = false;
-                    refreshAt = fetched.expiration() == null ? null
-                            : asked.plus(lifetime(Duration.between(asked, fetched.expiration())));
-                    failed = null;
-                    fetching = null;
-                }
-                outcome.complete(fetched.credentials());
-                return fetched.credentials();
-            } catch (IOException | RuntimeException e) {
-                if (Thread.currentThread().isInterrupted()) { // this thread's interrupt, not the source's failure
-                    end(outcome, new FetcherInterrupted(), false);
-                    throw e instanceof InterruptedIOException interrupted ? interrupted : interrupted(e);
-                }
-                IOException failure = e instanceof IOException io ? io
-                        : new IOException("Fetching credentials from " + name + " failed: " + e, e);
-                S3Signer.Credentials held = held();
-                if (held != null) { // the kept ones are still valid: used, and the fetch tried again shortly
-                    outcome.complete(held);
-                    return held;
-                }
-                end(outcome, failure, true);
-                throw failure; // the same failure the waiting requests get
-            } finally {
-                if (!outcome.isDone()) { // an Error: the waiting requests must not wait for ever
-                    end(outcome, new IOException("Fetching credentials from " + name + " failed"), false);
-                }
-            }
-        }
-
-        /**
-         * Ends a fetch that failed: no fetch is in flight any more, the waiting requests get the failure, and it is
-         * kept for {@link #FAILURE_KEPT} if it is the source's.
-         */
-        private void end(CompletableFuture<S3Signer.Credentials> outcome, IOException failure, boolean keep) {
-            synchronized (this) {
-                fetching = null;
-                if (keep) {
-                    failed = failure;
-                    failedUntil = clock.instant().plus(FAILURE_KEPT);
-                }
-            }
-            outcome.completeExceptionally(failure);
-        }
-
-        /**
-         * After a fetch failed: the kept credentials if they are valid beyond their last minute ({@link #STALE}, as
-         * the AWS SDKs), with the next fetch {@link #FAILURE_KEPT} away; otherwise null.
-         */
-        private synchronized S3Signer.Credentials held() {
-            Instant now = clock.instant();
-            fetching = null;
-            if (kept == null || expired || kept.expiration() != null && !now.isBefore(kept.expiration().minus(STALE))) {
-                return null;
-            }
-            refreshAt = now.plus(FAILURE_KEPT);
-            return kept.credentials();
-        }
-
-        private static InterruptedIOException interrupted(Exception cause) {
-            InterruptedIOException interrupted = new InterruptedIOException("Interrupted while fetching credentials");
-            interrupted.initCause(cause);
-            return interrupted;
-        }
-
-        private static S3Signer.Credentials await(CompletableFuture<S3Signer.Credentials> outcome) throws IOException {
-            try {
-                return outcome.get();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                InterruptedIOException interrupted = new InterruptedIOException("Interrupted while waiting for credentials");
-                interrupted.initCause(e);
-                throw interrupted;
-            } catch (ExecutionException e) {
-                if (e.getCause() instanceof FetcherInterrupted) {
-                    return null;
-                }
-                throw copy((IOException) e.getCause());
-            }
-        }
-
-        /**
-         * A shared failure for this request's thread, of the same kind (a refusal stays a refusal, not retried).
-         */
-        private static IOException copy(IOException failure) {
-            return failure instanceof RefusedException ? new RefusedException(failure.getMessage(), failure)
-                    : new IOException(failure.getMessage(), failure);
-        }
-
-        /**
-         * How long credentials with this lifetime are used: until {@link #REFRESH_MARGIN} before they expire, or until
-         * half their lifetime is over if that comes first, so short-lived ones are not fetched on every request.
-         */
-        static Duration lifetime(Duration expiresIn) {
-            Duration half = expiresIn.dividedBy(2);
-            Duration beforeExpiry = expiresIn.minus(REFRESH_MARGIN);
-            return beforeExpiry.compareTo(half) > 0 ? beforeExpiry : half;
+            return Optional.of(fetch.get());
         }
 
         @Override
-        synchronized void expire(S3Signer.Credentials refused) {
-            if (kept != null && kept.credentials().equals(refused)) {
-                expired = true;
-            }
+        void expire(S3Signer.Credentials refused) {
+            fetch.invalidate(refused);
         }
 
         @Override

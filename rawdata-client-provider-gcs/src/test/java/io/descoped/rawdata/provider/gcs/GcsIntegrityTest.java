@@ -1,6 +1,7 @@
 package io.descoped.rawdata.provider.gcs;
 
 import io.descoped.rawdata.provider.avro.AvroChecksums;
+import io.descoped.rawdata.provider.avro.AvroSingleFetch;
 import org.junit.jupiter.api.Test;
 
 import javax.net.ssl.SSLContext;
@@ -99,7 +100,7 @@ class GcsIntegrityTest {
         // the real token fetch, whose request to the metadata server times out
         GcsCredentials slowEndpoint = new GcsCredentials.MetadataServer("http://metadata.invalid", new TimingOut(), clock);
         GcsClient client = new GcsClient(new TimingOut(), "https://localhost", slowEndpoint, millis -> {
-            clock.now = clock.now.plus(io.descoped.rawdata.provider.avro.AvroSingleFetch.FAILURE_KEPT); // each attempt asks again
+            clock.now = clock.now.plus(AvroSingleFetch.FAILURE_KEPT); // each attempt asks again
         }, 60_000);
         client.onThrottled(throttled::incrementAndGet);
         GcsCredentials.TokenException failed = assertThrows(GcsCredentials.TokenException.class,

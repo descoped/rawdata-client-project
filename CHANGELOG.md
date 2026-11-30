@@ -115,7 +115,8 @@
   longer asked once per request, each waiting behind the last one's timeout. Credentials that live less than the
   five-minute refresh margin are kept for half their life, instead of fetched for every request.
   The mechanism is the engine's `AvroSingleFetch`, which gcs's access tokens use too, instead of a copy in each
-  store.
+  store. A `RuntimeException` from a credential source is now a failed fetch, an `IOException` that the client
+  retries and that kept credentials can cover, as in gcs; before, it went straight to the caller.
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
   longer fences the client: a failed commit, stored or rolled back, leaves the client as the topic's writer, so
   repeating the publish and going on works. `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the

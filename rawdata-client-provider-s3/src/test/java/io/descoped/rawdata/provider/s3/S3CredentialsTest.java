@@ -1,5 +1,7 @@
 package io.descoped.rawdata.provider.s3;
 
+import io.descoped.rawdata.provider.avro.AvroSingleFetch;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -397,7 +399,7 @@ class S3CredentialsTest {
 
         assertThrows(IOException.class, refreshing::get, "the failure is kept for a moment, not fetched again");
         failure.set(null);
-        clock.add(io.descoped.rawdata.provider.avro.AvroSingleFetch.FAILURE_KEPT);
+        clock.add(AvroSingleFetch.FAILURE_KEPT);
         S3Signer.Credentials current = refreshing.get().orElseThrow();
         refreshing.expire(new S3Signer.Credentials("OTHER", "s", "t"));
         assertEquals(current, refreshing.get().orElseThrow(), "other credentials' expiry changes nothing");

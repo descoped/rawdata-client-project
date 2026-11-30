@@ -223,9 +223,12 @@ export class Client implements AsyncDisposable {
     this.closing = true;
     try {
       await this.connection.send(codec.CLOSE, new codec.Writer());
-    } finally {
+    } catch (e) {
       this.connection.closeInput();
+      await this.connection.waitForExit(EXIT_TIMEOUT_MILLIS).catch(() => undefined); // the first error is the one to throw
+      throw e;
     }
+    this.connection.closeInput();
     await this.connection.waitForExit(EXIT_TIMEOUT_MILLIS);
   }
 
@@ -327,7 +330,7 @@ export class Consumer implements AsyncDisposable {
     signal?.throwIfAborted();
     const args = new codec.Writer()
       .number(1, this.handle)
-      .number(2, Math.max(1, Math.trunc(maxMessages)))
+      .number(2, Math.min(Math.max(1, Math.trunc(maxMessages)), 0xffffffff))
       .number(3, Math.max(0, Math.trunc(timeoutMillis)))
       .number(4, this.delivered);
     const answer = this.client.send(codec.RECEIVE, args);

@@ -109,6 +109,10 @@
   that does not read whole, or an open window whose header does not read though the file is longer than a header,
   is damaged: it is kept as `*.invalid` with every window after it, and `producer` fails with `RawdataException`.
   Before, both were deleted as if nothing had been written.
+- s3 (code review): an answer whose body is cut short is a failure that is retried, never a complete answer. The
+  HTTP/1.1 transport (`HttpURLConnection`) ended such a body quietly; it now checks it against `Content-Length`, as
+  the JDK's client does. Comparing a taken segment with a window also checks each range's length, so a short range
+  fails the create instead of reporting another writer.
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
   longer fences the client: a failed commit, stored or rolled back, leaves the client as the topic's writer, so
   repeating the publish and going on works. `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the

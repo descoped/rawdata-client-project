@@ -303,6 +303,26 @@ class S3AvroStoreTest {
     }
 
     /**
+     * A range of a taken segment answered short is a failed read, never different bytes: the create fails, it does not
+     * report another writer.
+     */
+    @Test
+    void aShortRangeOfATakenSegmentFailsTheCreate() {
+        byte[] mine = new byte[100];
+        new Random(7).nextBytes(mine);
+        Answering taken = new Answering(r -> switch (r.method()) {
+            case "PUT" -> answer(412);
+            case "HEAD" -> answer(200, Map.of("Content-Length", String.valueOf(mine.length), "ETag", "\"e\"",
+                    "x-amz-checksum-crc32c", AvroChecksums.crc32c(mine)), new byte[0]);
+            default -> answer(206, Map.of(), Arrays.copyOf(mine, 60)); // our bytes, cut short
+        });
+        try (S3AvroStore store = store(taken)) {
+            IOException failure = assertThrows(IOException.class, () -> store.create("t", 0, mine));
+            assertTrue(failure.getMessage().contains("returned 60 of 100 bytes"), failure.getMessage());
+        }
+    }
+
+    /**
      * The store passes the engine's listener to the client, which reports a segment put's throttled attempts and not
      * a metadata put's.
      */

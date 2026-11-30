@@ -15,10 +15,6 @@
     <name>Rawdata Client Provider S3</name>
     <description>The s3 RawdataClient provider: topics as Avro files in an Amazon S3 bucket, through the S3 REST API with no SDK.</description>
 
-    <properties>
-        <rawdata.coverage.reports>${rawdata.coverage.aggregate}</rawdata.coverage.reports>
-    </properties>
-
     <build>
         <plugins>
             <plugin>

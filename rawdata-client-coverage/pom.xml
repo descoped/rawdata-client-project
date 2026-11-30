@@ -13,7 +13,7 @@
     <packaging>pom</packaging>
 
     <name>Rawdata Client coverage</name>
-    <description>The reactor's coverage: one JaCoCo report of every module's classes and every module's tests.</description>
+    <description>The reactor's coverage: one JaCoCo report of every module's classes and every module's tests, which SonarCloud imports for the whole project (sonar.coverage.jacoco.aggregateXmlReportPaths).</description>
 
     <!-- Build only: never deployed (SNAPSHOTs) nor released (excludeArtifacts in the root POM's central profile). -->
     <properties>

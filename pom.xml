@@ -40,10 +40,6 @@
         <!-- Surefire's JVM arguments; empty unless the coverage profile's JaCoCo agent sets it. A module that adds its
              own refers to it as @{argLine}. -->
         <argLine />
-        <!-- The reactor's JaCoCo report (profile coverage), and the reports SonarCloud imports for a module (profile
-             sonar): none here; a module with sources sets rawdata.coverage.reports to ${rawdata.coverage.aggregate}. -->
-        <rawdata.coverage.aggregate>${maven.multiModuleProjectDirectory}/rawdata-client-coverage/target/site/jacoco-aggregate/jacoco.xml</rawdata.coverage.aggregate>
-        <rawdata.coverage.reports>none</rawdata.coverage.reports>
         <java.version>17</java.version>
         <maven.compiler.release>${java.version}</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -254,17 +250,17 @@
 
         <!-- One SonarCloud project for the whole reactor. Its coverage is one report, rawdata-client-coverage's
              aggregate of every module's classes and every module's tests (the API's classes are covered by the TCK's
-             contract tests too, the Avro engine by the filesystem, gcs and s3 tests). Each module with sources reads
-             it (rawdata.coverage.reports set to rawdata.coverage.aggregate in its POM); the others (this POM, the BOM,
-             the TCK, the coverage module) name none, and SonarCloud's fallback, target/site/jacoco/jacoco.xml, finds none
-             there (the TCK writes no report of its own), so no report is matched to no source. -->
+             contract tests too, the Avro engine by the filesystem, gcs and s3 tests), imported once for the project
+             by SonarCloud's aggregate importer, which matches it against every module's sources. A module's own
+             importer is left at its default, target/site/jacoco/jacoco.xml: a module with sources has its own report
+             there, the others (this POM, the BOM, the TCK, the coverage module) none. -->
         <profile>
             <id>sonar</id>
             <properties>
                 <sonar.host.url>https://sonarcloud.io</sonar.host.url>
                 <sonar.organization>descoped</sonar.organization>
                 <sonar.projectKey>descoped_rawdata-client-project</sonar.projectKey>
-                <sonar.coverage.jacoco.xmlReportPaths>${rawdata.coverage.reports}</sonar.coverage.jacoco.xmlReportPaths>
+                <sonar.coverage.jacoco.aggregateXmlReportPaths>${maven.multiModuleProjectDirectory}/rawdata-client-coverage/target/site/jacoco-aggregate/jacoco.xml</sonar.coverage.jacoco.aggregateXmlReportPaths>
             </properties>
             <build>
                 <plugins>

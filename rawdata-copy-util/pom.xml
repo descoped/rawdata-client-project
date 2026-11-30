@@ -17,10 +17,6 @@
         provider on its class path. Distributed as a zip on GitHub releases, not published to Maven Central.
     </description>
 
-    <properties>
-        <rawdata.coverage.reports>${rawdata.coverage.aggregate}</rawdata.coverage.reports>
-    </properties>
-
     <build>
         <plugins>
             <!-- A runnable jar: java -jar target/rawdata-copy-util-<version>.jar, with the providers and their

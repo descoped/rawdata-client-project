@@ -994,6 +994,42 @@ class AvroTopicWriterTest {
     }
 
     /**
+     * A sealed window that holds messages but is damaged, in its header or in its block, is not understood: recovery
+     * keeps it as {@code .invalid}, never deletes it. Publishes that returned are in it.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aDamagedLeftoverWithMessagesIsKeptAsInvalid() throws Exception {
+        List<RawdataMessage> published = List.of(
+                RawdataMessage.builder().id(RawdataIds.next(RawdataIds.beginningOfTime())).position("a").put("payload", new byte[100]).build());
+        byte[] sealed = AvroSegments.encode(published, 0, RawdataIds.beginningOfTime(), 64);
+        for (String damage : List.of("header", "block")) {
+            Path topic = Files.createDirectories(folder.resolve("t"));
+            try (Stream<Path> old = Files.list(topic)) {
+                for (Path file : old.toList()) {
+                    Files.delete(file);
+                }
+            }
+            byte[] damaged = sealed.clone();
+            int at = damage.equals("header") ? 0 : damaged.length - 1; // the Avro magic, or the block's sync marker
+            damaged[at] ^= 0x5a;
+            String name = "0000000000000000000.sealed.avro";
+            Files.write(topic.resolve(name), damaged);
+            GatedStore store = new GatedStore();
+            try (AvroRawdataClient client = client(store, 1 << 20, 4)) {
+                try {
+                    client.producer("t");
+                } catch (RawdataException e) {
+                    // the damaged window may stop the writer; what matters is the file
+                }
+            }
+            assertTrue(files().contains(name + AvroTopicWriter.INVALID_SUFFIX),
+                    "a window damaged in its " + damage + " is kept as invalid: " + files());
+        }
+    }
+
+    /**
      * Every call that returned is in the window file, written whole, also the calls since the file was last forced to
      * disk: what a crash of the process leaves for the next writer. Calls larger and smaller than the sync interval.
      *

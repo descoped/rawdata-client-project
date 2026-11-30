@@ -93,8 +93,8 @@ client share that topic's window.
 
 Why: an object per publish is expensive in requests, slow for consumers, and produces millions of small objects. A
 window turns a stream of small publishes into a few large files, which are cheap to store and fast to read. The cost
-is latency: a message becomes visible when its window is uploaded, not when `publish` returns. The keys are 2.x's,
-so you tune it as before: [configuration](#configuration).
+is latency: a message becomes visible when its window is uploaded, not when `publish` returns. How to tune it:
+[configuration](#configuration).
 
 A window file goes through three states, visible in its name:
 
@@ -123,7 +123,7 @@ it to the file before it returns. A block therefore holds one whole call, and a 
 the process. `avro-file.sync.interval` is how many bytes are written between forcing the file to disk. It also sizes
 Avro's block buffer, and the blocks of a window that recovery encodes again; those are measured by the engine's
 estimate of a message's encoded size (16 bytes of id, the position, the ordering group and each content entry's key
-and bytes), as 2.x estimated it.
+and bytes).
 
 ### Header summary
 
@@ -281,9 +281,9 @@ Starting somewhere else:
 | Start | How the engine finds it | Cost |
 |---|---|---|
 | `consumer(topic)` | segment 0 | none |
-| `consumer(topic, id)`, a cursor from `cursorOf(topic, id, inclusive)` | as 2.x: binary search over the segments' `last-id`s, from their headers, to the first segment whose `first-id` is at or below the id; there it finds the message with the id and reads everything after it in segment order, also a lower id published later; if no uploaded segment holds the id (its message is still in an open window, for example), it starts as a seek, at the first id at or past it | one header (an 8 KiB range) per step |
+| `consumer(topic, id)`, a cursor from `cursorOf(topic, id, inclusive)` | a binary search over the segments' `last-id`s, from their headers, to the first segment whose `first-id` is at or below the id; there it finds the message with the id and reads everything after it in segment order, also a lower id published later; if no uploaded segment holds the id (its message is still in an open window, for example), it starts as a seek, at the first id at or past it | one header (an 8 KiB range) per step |
 | `seek(timestamp)` | as an id: the beginning of that millisecond, inclusive | as above |
-| `cursorOf(topic, position, inclusive, approxTimestamp, tolerance)` | from the segment reaching `approxTimestamp - tolerance`, reads messages until one has the position or an id past `approxTimestamp + tolerance`, as 2.x did; so a message whose id is in the range but that was published after a higher id is not found | streams the segments in the time range; throws `RawdataNoSuchPositionException` if not found |
+| `cursorOf(topic, position, inclusive, approxTimestamp, tolerance)` | from the segment reaching `approxTimestamp - tolerance`, reads messages until one has the position or an id past `approxTimestamp + tolerance`; so a message whose id is in the range but that was published after a higher id is not found | streams the segments in the time range; throws `RawdataNoSuchPositionException` if not found |
 | `lastMessage(topic)` | the tail's segment: header, then its last block only, which must fill the rest of the segment exactly and end with an id no greater than the header's `last-id` | two small reads; `null` for an empty topic |
 
 A header read is the store's `open` and one range of 8 KiB: on `gcs` that is one ranged request, whose answer also
@@ -317,11 +317,11 @@ Set the limit below the grace period of the platform that stops your process, fo
 Kubernetes' default grace period: lower the limit or raise the grace period, leaving room for your application's
 other shutdown work.
 
-This is 2.x's `AutoCloseable` design: an application shuts down gracefully, for example on SIGTERM, by closing the
-client. The client registers no shutdown hook of its own. Its threads (`rawdata-avro-<n>` for uploads and
-asynchronous calls, `rawdata-avro-window-<n>` for the window timers) are daemon threads, so they do not keep the JVM
-alive. A JVM that exits without `close()` is a crash of the process: the open and sealed windows stay in
-`local-temp-folder`, and the next writer of the topic uploads them ([recovery](#recovery-after-a-crash)).
+An application shuts down gracefully, for example on SIGTERM, by closing the client (`AutoCloseable`). The client
+registers no shutdown hook of its own. Its threads (`rawdata-avro-<n>` for uploads and asynchronous calls,
+`rawdata-avro-window-<n>` for the window timers) are daemon threads, so they do not keep the JVM alive. A JVM that exits
+without `close()` is a crash of the process: the open and sealed windows stay in `local-temp-folder`, and the next
+writer of the topic uploads them ([recovery](#recovery-after-a-crash)).
 
 `AvroRawdataClient.flush(topic)` closes a topic's open window and waits for the uploads of the windows sealed until
 then, with no time limit, without closing anything. It does nothing for a topic this client has created no producer
@@ -329,7 +329,7 @@ of.
 
 ## Configuration
 
-These keys are read by `AvroUploadWindow.of`, the same in `filesystem`, `gcs` and `s3`. They are 2.x's keys.
+These keys are read by `AvroUploadWindow.of`, the same in `filesystem`, `gcs` and `s3`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -462,8 +462,7 @@ before `producer` returns), it looks at the windows the crash left, in segment o
   a gap, a duplicate or messages out of order.
 - A window that no longer belongs, because another writer went on in the meantime, is set aside as `*.invalid` and
   never uploaded, and so is every window after it. `producer` fails with `RawdataWriterConflictException`; the
-  topic's next `producer` starts a writer again, from the topic's end. 2.x left its temporary files on disk the same
-  way.
+  topic's next `producer` starts a writer again, from the topic's end.
 - Recovery's uploads are uploads like any other: they go through the client's circuit breaker and take a place among
   its uploads at once (`avro-file.upload.max-concurrency`). While the breaker is open, or another upload is its
   half-open trial, `producer` fails fast with "the store is unavailable: the circuit breaker is open" and uploads
@@ -476,12 +475,11 @@ Recovery logs each window it uploads at INFO, and each it sets aside at ERROR, t
 
 ## The segment's Avro file
 
-A segment is a plain, uncompressed Avro object container file: any Avro tool can read it. Record `RawdataMessage`,
-the 2.x schema:
+A segment is a plain, uncompressed Avro object container file: any Avro tool can read it. Record `RawdataMessage`:
 
 | Field | Type |
 |---|---|
-| `id` | `fixed(16)` named `uuid`, the UUIDv7 most significant byte first (2.x named it `ulid`) |
+| `id` | `fixed(16)` named `uuid`, the UUIDv7 most significant byte first |
 | `orderingGroup` | nullable string |
 | `sequenceNumber` | long, default 0 |
 | `position` | string |
@@ -492,7 +490,7 @@ The file's header also holds:
   Recovery uses them.
 - The summary: `rawdata.first-id`, the lowest id in the segment; `rawdata.last-id`, the greatest id in the topic up to
   and with the segment (it grows from segment to segment, also when ids are given out of order); `rawdata.count`; and
-  `rawdata.last-block` (the offset of the last block), as 2.x kept them in the file name.
+  `rawdata.last-block` (the offset of the last block).
 
 A window's header is written when it opens, before its messages are known, so the summary starts as fixed-width
 placeholders (a zero UUID, 19-digit zeros) and is filled in place when the window is sealed. A file whose count is

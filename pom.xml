@@ -33,12 +33,17 @@
         <module>rawdata-client-provider-s3</module>
         <module>rawdata-copy-util</module>
         <module>rawdata-bridge</module>
+        <module>rawdata-client-coverage</module>
     </modules>
 
     <properties>
         <!-- Surefire's JVM arguments; empty unless the coverage profile's JaCoCo agent sets it. A module that adds its
              own refers to it as @{argLine}. -->
         <argLine />
+        <!-- The reactor's JaCoCo report (profile coverage), and the reports SonarCloud imports for a module (profile
+             sonar): none here; a module with sources sets rawdata.coverage.reports to ${rawdata.coverage.aggregate}. -->
+        <rawdata.coverage.aggregate>${maven.multiModuleProjectDirectory}/rawdata-client-coverage/target/site/jacoco-aggregate/jacoco.xml</rawdata.coverage.aggregate>
+        <rawdata.coverage.reports>none</rawdata.coverage.reports>
         <java.version>17</java.version>
         <maven.compiler.release>${java.version}</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -188,6 +193,7 @@
                             <excludeArtifacts>
                                 <excludeArtifact>rawdata-copy-util</excludeArtifact>
                                 <excludeArtifact>rawdata-bridge</excludeArtifact>
+                                <excludeArtifact>rawdata-client-coverage</excludeArtifact>
                             </excludeArtifacts>
                         </configuration>
                     </plugin>
@@ -246,16 +252,19 @@
             </build>
         </profile>
 
-        <!-- One SonarCloud project for the whole reactor; each module reports its own JaCoCo XML, the API module's
-             classes also get the coverage of the contract tests (rawdata-client-tck's aggregate report), and the Avro
-             engine that of the filesystem, gcs and s3 tests (rawdata-copy-util's aggregate report). -->
+        <!-- One SonarCloud project for the whole reactor. Its coverage is one report, rawdata-client-coverage's
+             aggregate of every module's classes and every module's tests (the API's classes are covered by the TCK's
+             contract tests too, the Avro engine by the filesystem, gcs and s3 tests). Each module with sources reads
+             it (rawdata.coverage.reports set to rawdata.coverage.aggregate in its POM); the others (this POM, the BOM,
+             the TCK, the coverage module) name none, and SonarCloud's fallback, target/site/jacoco/jacoco.xml, finds none
+             there (the TCK writes no report of its own), so no report is matched to no source. -->
         <profile>
             <id>sonar</id>
             <properties>
                 <sonar.host.url>https://sonarcloud.io</sonar.host.url>
                 <sonar.organization>descoped</sonar.organization>
                 <sonar.projectKey>descoped_rawdata-client-project</sonar.projectKey>
-                <sonar.coverage.jacoco.xmlReportPaths>target/site/jacoco/jacoco.xml,${maven.multiModuleProjectDirectory}/rawdata-client-tck/target/site/jacoco-aggregate/jacoco.xml,${maven.multiModuleProjectDirectory}/rawdata-copy-util/target/site/jacoco-aggregate/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
+                <sonar.coverage.jacoco.xmlReportPaths>${rawdata.coverage.reports}</sonar.coverage.jacoco.xmlReportPaths>
             </properties>
             <build>
                 <plugins>

@@ -26,7 +26,7 @@ section: "Developing"
 |---|---|
 | `./mvnw verify` | compile with `-Xlint:all -Werror`, run every test |
 | `./mvnw verify javadoc:javadoc` | plus Javadoc with doclint; warnings fail |
-| `./mvnw verify -P coverage` | plus JaCoCo: `<module>/target/site/jacoco/index.html` |
+| `./mvnw verify -P coverage` | plus JaCoCo: per module in `<module>/target/site/jacoco/index.html`, and the reactor's, every module's classes with every module's tests, in `rawdata-client-coverage/target/site/jacoco-aggregate/index.html` (the one SonarCloud imports) |
 | `./mvnw verify -pl <module> -am` | one module and what it needs |
 | `src/it/jpms/run.sh` | the JPMS smoke test (Docker) |
 

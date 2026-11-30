@@ -444,8 +444,8 @@ and `MemoryStoreContractTest`, in the open test module `io.descoped.rawdata.tck.
 `io.descoped.rawdata.tck`. They run on the module path; the `memory` provider is found through the API module's
 `uses` declaration.
 
-With `-P coverage`, JaCoCo's `report-aggregate` gives the API module's classes the coverage of these tests, because
-the `memory` provider lives in `rawdata-client-api`.
+With `-P coverage`, the reactor's JaCoCo report (`rawdata-client-coverage`) gives the API module's classes the
+coverage of these tests, because the `memory` provider lives in `rawdata-client-api`.
 
 ### How the providers run it
 

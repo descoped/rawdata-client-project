@@ -15,6 +15,10 @@
     <name>Rawdata Client Provider GCS</name>
     <description>The gcs RawdataClient provider: topics as Avro files in a Google Cloud Storage bucket, through the GCS JSON API on the JDK's HTTP client.</description>
 
+    <properties>
+        <rawdata.coverage.reports>${rawdata.coverage.aggregate}</rawdata.coverage.reports>
+    </properties>
+
     <build>
         <plugins>
             <!-- The credential and client tests play Google's endpoints with the JDK's HTTP server; the tests are

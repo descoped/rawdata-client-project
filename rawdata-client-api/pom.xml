@@ -15,6 +15,10 @@
     <name>Rawdata Client API</name>
     <description>The RawdataClient API, its provider service, and the memory and discard providers.</description>
 
+    <properties>
+        <rawdata.coverage.reports>${rawdata.coverage.aggregate}</rawdata.coverage.reports>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>io.descoped.spi</groupId>

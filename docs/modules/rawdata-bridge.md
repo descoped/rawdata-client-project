@@ -289,9 +289,14 @@ chosen providers, and checks the result.
    export PATH="$(brew --prefix openjdk@17)/bin:$PATH"
    ```
 
-   <!-- label: Debian and Ubuntu: jlink needs the jmods package -->
+   <!-- label: Debian 12, Ubuntu 22.04 and 24.04 -->
    ```sh
-   sudo apt install openjdk-17-jdk-headless openjdk-17-jmods
+   sudo apt install openjdk-17-jdk-headless
+   ```
+
+   <!-- label: Debian 13, which has no JDK 17 -->
+   ```sh
+   sudo apt install openjdk-21-jdk-headless
    ```
 
    <!-- label: Windows -->
@@ -299,7 +304,7 @@ chosen providers, and checks the result.
    winget install EclipseAdoptium.Temurin.17.JDK
    ```
 
-   Then `java -version` prints 17 or later.
+   Then `java -version` prints 17 or later; on Windows, in a new PowerShell window, which has the installer's `PATH`.
 
 2. Download the bridge of your client's version from the
    [GitHub releases](https://github.com/descoped/rawdata-client-project/releases) and unpack it:

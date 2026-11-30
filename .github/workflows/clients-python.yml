@@ -1,6 +1,6 @@
 name: Python client
 
-# The Python client (clients/python) against the bridge built from the same commit: ruff, mypy (strict), the tests
+# The Python client (clients/python) against the bridge built from the same commit: ruff, ty, the tests
 # (the codec against Google's protobuf, and the conformance, asyncio and thread scenarios through a runtime made with
 # build-runtime) on the oldest and the newest Python it supports and on free-threaded 3.14, and the package.
 on:
@@ -71,7 +71,7 @@ jobs:
       # The tools of the environment uv sync made from uv.lock, run directly: nothing resolved or built again
       - run: .venv/bin/ruff check .
       - run: .venv/bin/ruff format --check .
-      - run: .venv/bin/mypy
+      - run: .venv/bin/ty check --output-format github
       - run: .venv/bin/pytest -q
         if: ${{ !endsWith(matrix.python, 't') }}
       # Free-threaded: the codec test on its own, since grpcio-tools enables the GIL, then the client's tests, which

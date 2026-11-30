@@ -14,7 +14,7 @@ of its own: the package has **no dependencies**, so it never conflicts with an a
 | | |
 |---|---|
 | Package | `rawdata-client` on PyPI, the version of the reactor |
-| Python | 3.11 or later, also free-threaded (3.14t, without the GIL); typed (`py.typed`, mypy strict) |
+| Python | 3.11 or later, also free-threaded (3.14t, without the GIL); typed (`py.typed`, checked with ty) |
 | Wheels | linux-x64, linux-arm64 (`manylinux_2_17`), macos-arm64, windows-x64, each with the bridge's runtime inside; a wheel without one for other platforms |
 
 ## Use
@@ -111,7 +111,7 @@ call, and a new client on the same `local-temp-folder` recovers the windows; a s
 | `tests/test_threads.py` | 16 threads sharing a client, and closes racing; on a free-threaded Python, that the GIL stayed disabled |
 
 `.github/workflows/clients-python.yml` builds the bridge and a filesystem runtime from the same commit, then runs
-ruff, mypy, the tests and the package on Python 3.11, the newest, and free-threaded 3.14 (`3.14t`). Locally:
+ruff, ty, the tests and the package on Python 3.11, the newest, and free-threaded 3.14 (`3.14t`). Locally:
 
 ```sh
 ./mvnw -pl rawdata-bridge -am package -DskipTests

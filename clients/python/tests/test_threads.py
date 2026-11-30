@@ -24,7 +24,8 @@ def test_the_gil_stays_disabled() -> None:
     if not os.environ.get("RAWDATA_EXPECT_NO_GIL"):
         pytest.skip("set RAWDATA_EXPECT_NO_GIL on a free-threaded Python")
     assert sysconfig.get_config_var("Py_GIL_DISABLED"), "a free-threaded build"
-    assert not sys._is_gil_enabled(), "nothing the client loads enables the GIL"
+    gil_enabled = getattr(sys, "_is_gil_enabled", None)  # Python 3.13 and later
+    assert gil_enabled is not None and not gil_enabled(), "nothing the client loads enables the GIL"
 
 
 def test_threads_share_a_client(tmp_path: Path) -> None:

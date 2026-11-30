@@ -120,7 +120,7 @@ def test_responses_google_writes(pb) -> None:  # type: ignore[no-untyped-def]
     response = pb.Response(id=9, messages=pb.Messages(messages=[pb.Message(position="p", id=bytes(16))], batch=4))
     frame = response.SerializeToString()
     read = read_frame(io.BytesIO(_codec.varint(len(frame)) + frame))
-    assert read == frame
+    assert read is not None and read == frame
     parsed = dict(_codec.fields(read))
     assert parsed[_codec.RESPONSE_ID] == 9
     error = pb.Error(code=pb.Error.DUPLICATE_ID, message="taken", topic="t", id=bytes(range(16)))

@@ -33,7 +33,7 @@ def _handle(answer: Answer) -> int:
 
 
 def _messages(answer: Answer) -> tuple[int, list[Message]]:
-    batch, messages = 0, []
+    batch, messages = 0, list[Message]()
     for number, value in _codec.fields(_expect(answer, _codec.MESSAGES, "Messages")):
         if number == 1 and isinstance(value, bytes):
             messages.append(Message._decode(value))

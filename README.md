@@ -25,6 +25,7 @@ are pulled: the application takes one message, or a batch of the size it chooses
 | [`rawdata-copy-util`](docs/modules/rawdata-copy-util.md) | `rawdata-copy`, a command-line tool that copies topics between stores and clouds |
 | [`rawdata-bridge`](docs/modules/rawdata-bridge.md) | `rawdata-bridge`, the client for Rust, Go, Python and TypeScript: a process on standard input and output |
 | [`clients/rust`](docs/modules/rawdata-client-rust.md) | `rawdata-client`, the Rust crate on the bridge (not a Maven module) |
+| [`clients/python`](docs/modules/rawdata-client-python.md) | `rawdata-client`, the Python package on the bridge (not a Maven module) |
 
 Maven group `io.descoped.rawdata`, Java 17 or newer, every module a JPMS module.
 

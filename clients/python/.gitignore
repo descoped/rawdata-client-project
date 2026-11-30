@@ -1,0 +1,8 @@
+# The bridge's runtime, put here by the publish workflow for a platform wheel
+src/rawdata_client/_runtime/
+.venv/
+dist/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

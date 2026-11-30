@@ -39,6 +39,7 @@ failure modes, testing and a reference.
 | [`rawdata-bridge`](modules/rawdata-bridge.md) | you use rawdata from Rust, Go, Python or TypeScript |
 | [`rawdata-client` for Rust](modules/rawdata-client-rust.md) | you use rawdata from Rust |
 | [`rawdata-client` for Python](modules/rawdata-client-python.md) | you use rawdata from Python |
+| [`rawdata-client` for TypeScript](modules/rawdata-client-typescript.md) | you use rawdata from TypeScript or Node.js |
 
 How `filesystem`, `gcs` and `s3` buffer and upload, the upload window, is on the
 [Avro engine](modules/rawdata-client-provider-avro.md#upload-window) page.

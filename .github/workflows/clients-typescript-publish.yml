@@ -1,0 +1,116 @@
+name: Publish the TypeScript client
+
+# Publishes rawdata-client <version> to npm, from the tag v<version>, after its GitHub release (release.yml) carries
+# the bridge's runtimes. Run by the owner, by hand, only with his go for that release (see RELEASING.md):
+#
+#   gh workflow run clients-typescript-publish.yml -f version=3.2.0
+#
+# It publishes a package per platform, rawdata-client-runtime-<os>-<cpu> with that platform's runtime (checked against
+# the release's SHA-256), then rawdata-client, which names them as optional dependencies of the same version, so npm
+# installs the one of the platform it runs on. npm's trusted publishing (OIDC), with provenance: no token. npm must
+# list this repository and workflow as a trusted publisher of each of the five packages.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The released version, for example 3.2.0 (the tag is v3.2.0)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-typescript-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ inputs.version }}
+    defaults:
+      run:
+        working-directory: clients/typescript
+    steps:
+      - name: Check the version
+        working-directory: .
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be like 3.2.0, was '$VERSION'"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: latest
+          registry-url: https://registry.npmjs.org
+      - name: A package per platform, with its runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          declare -A packages=(
+            [linux-x64]='linux x64 glibc'
+            [linux-arm64]='linux arm64 glibc'
+            [macos-arm64]='darwin arm64'
+            [windows-x64]='win32 x64'
+          )
+          for platform in "${!packages[@]}"; do
+            read -r os cpu libc <<< "${packages[$platform]}"
+            archive=tar.gz
+            [ "$platform" = windows-x64 ] && archive=zip
+            name="rawdata-bridge-runtime-$VERSION-$platform"
+            work="$RUNNER_TEMP/$platform"
+            package="$RUNNER_TEMP/packages/rawdata-client-runtime-$os-$cpu"
+            mkdir -p "$work" "$package"
+            gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$name.$archive*" --dir "$work"
+            (cd "$work" && sha256sum --check "$name.$archive.sha256")
+            if [ "$archive" = zip ]; then unzip -q "$work/$name.zip" -d "$work"; else tar -xzf "$work/$name.tar.gz" -C "$work"; fi
+            mv "$work/$name" "$package/runtime"
+            OS="$os" CPU="$cpu" LIBC="$libc" PACKAGE="$package" node -e '
+              const { OS, CPU, LIBC, PACKAGE, VERSION } = process.env;
+              const manifest = {
+                name: `rawdata-client-runtime-${OS}-${CPU}`,
+                version: VERSION,
+                description: `The rawdata bridge and its Java runtime for ${OS}-${CPU}, for the package rawdata-client`,
+                license: "Apache-2.0",
+                repository: { type: "git", url: "git+https://github.com/descoped/rawdata-client-project.git", directory: "clients/typescript" },
+                os: [OS],
+                cpu: [CPU],
+                ...(LIBC ? { libc: [LIBC] } : {}),
+                files: ["runtime"],
+              };
+              require("node:fs").writeFileSync(`${PACKAGE}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
+            '
+            if npm view "rawdata-client-runtime-$os-$cpu@$VERSION" version > /dev/null 2>&1; then
+              echo "rawdata-client-runtime-$os-$cpu@$VERSION is published already"  # a re-run after a partial failure
+            else
+              (cd "$package" && npm publish --provenance --access public)
+            fi
+          done
+      - name: rawdata-client
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node -e '
+            const fs = require("node:fs");
+            const { VERSION } = process.env;
+            const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            manifest.version = VERSION;
+            manifest.optionalDependencies = Object.fromEntries(
+              ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"].map((p) => [`rawdata-client-runtime-${p}`, VERSION]));
+            fs.writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+          npm run build
+          if npm view "rawdata-client@$VERSION" version > /dev/null 2>&1; then
+            echo "rawdata-client@$VERSION is published already"
+          else
+            npm publish --provenance --access public
+          fi

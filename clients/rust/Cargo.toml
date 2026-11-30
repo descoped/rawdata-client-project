@@ -1,0 +1,38 @@
+[package]
+name = "rawdata-client"
+version = "3.2.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Rawdata client for Rust: ordered streams of raw data on S3, GCS, a file system or PostgreSQL, through the rawdata bridge"
+license = "Apache-2.0"
+repository = "https://github.com/descoped/rawdata-client-project"
+homepage = "https://rdc.descoped.io"
+documentation = "https://docs.rs/rawdata-client"
+readme = "README.md"
+keywords = ["rawdata", "s3", "gcs", "avro", "streaming"]
+categories = ["database", "api-bindings"]
+include = ["src/**/*.rs", "README.md"]
+
+[features]
+default = ["download"]
+# Downloads the prebuilt bridge runtime of this version from the GitHub release on first use, checked against the
+# SHA-256 pinned in this crate, when RAWDATA_BRIDGE_RUNTIME is not set.
+download = ["dep:ureq", "dep:flate2", "dep:tar", "dep:zip", "dep:sha2"]
+# An async API on tokio.
+tokio = ["dep:tokio"]
+
+[dependencies]
+prost = "0.14"
+log = "0.4"
+ureq = { version = "3", optional = true }
+flate2 = { version = "1", optional = true }
+tar = { version = "0.4", optional = true }
+zip = { version = "8", optional = true, default-features = false, features = ["deflate"] }
+sha2 = { version = "0.10", optional = true }
+tokio = { version = "1", optional = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+prost-build = "0.14"
+protox = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

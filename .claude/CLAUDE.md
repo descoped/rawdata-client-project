@@ -22,6 +22,9 @@ tool that copies topics between providers. One Maven reactor, group `io.descoped
 | `rawdata-copy-util` | `io.descoped.rawdata.copy` | `rawdata-copy` (`RawdataCopyTool`): a command-line tool that copies topics between providers and clouds, resuming after the target's last id; distributed as `rawdata-copy-<version>.zip` (jar and `lib/`) on GitHub releases, not on Central and not in the BOM |
 | `rawdata-bridge` | `io.descoped.rawdata.bridge` | `RawdataBridge`: a process that runs a rawdata client for a host in another language (Rust, Go, Python, TypeScript), with a protobuf protocol (`src/main/proto/rawdata_bridge.proto`, a codec of its own, no protobuf library at run time) on its stdin and stdout; and the `bridge` provider, its Java client, through which the TCK runs unchanged; distributed as `rawdata-bridge-<version>.zip` on GitHub releases, not on Central and not in the BOM; its `build-runtime` command (`RuntimeBuilder`) links a jlink runtime of the chosen providers, and the releases carry one per platform (`runtimes.yml`) |
 
+Next to the reactor, `clients/` holds the language clients on the bridge, each built with its own toolchain and
+tested against the bridge of the same commit: `clients/rust` (crate `rawdata-client`, Rust 1.88, edition 2024).
+
 Until 2026-11 every module was a repository of its own; their histories were imported here with `git filter-repo`
 (old tags prefixed with the module name, e.g. `rawdata-client-api/2.0.0`). 3.0.0 is the first version built from
 this repository.

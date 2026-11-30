@@ -24,6 +24,14 @@
       "automerge": true
     },
     {
+      "description": "The Rust client's crates (clients/rust): its CI (clients-rust.yml) is the gate",
+      "matchManagers": [
+        "cargo"
+      ],
+      "automerge": true,
+      "rangeStrategy": "update-lockfile"
+    },
+    {
       "description": "claude-code-action changes only claude.yml, which CI does not build, so there is no check to wait for: merged without one, once a week, to the commit the action's v1 tag points to",
       "matchManagers": [
         "github-actions"

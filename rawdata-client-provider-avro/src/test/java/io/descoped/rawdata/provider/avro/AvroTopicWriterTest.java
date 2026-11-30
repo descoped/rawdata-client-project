@@ -994,8 +994,9 @@ class AvroTopicWriterTest {
     }
 
     /**
-     * A sealed window that holds messages but is damaged, in its header or in its block, is not understood: recovery
-     * keeps it as {@code .invalid}, never deletes it. Publishes that returned are in it.
+     * A window that holds messages but is damaged is not understood: recovery keeps it as {@code .invalid}, never
+     * deletes it. Publishes that returned are in it. A sealed window damaged in its header or its block; an open one
+     * damaged in its header, which was forced to disk before its first publish (its torn tail is cut back instead).
      *
      * @throws Exception if the test fails unexpectedly
      */
@@ -1004,7 +1005,7 @@ class AvroTopicWriterTest {
         List<RawdataMessage> published = List.of(
                 RawdataMessage.builder().id(RawdataIds.next(RawdataIds.beginningOfTime())).position("a").put("payload", new byte[100]).build());
         byte[] sealed = AvroSegments.encode(published, 0, RawdataIds.beginningOfTime(), 64);
-        for (String damage : List.of("header", "block")) {
+        for (String damage : List.of("header", "block", "open window's header")) {
             Path topic = Files.createDirectories(folder.resolve("t"));
             try (Stream<Path> old = Files.list(topic)) {
                 for (Path file : old.toList()) {
@@ -1012,9 +1013,9 @@ class AvroTopicWriterTest {
                 }
             }
             byte[] damaged = sealed.clone();
-            int at = damage.equals("header") ? 0 : damaged.length - 1; // the Avro magic, or the block's sync marker
+            int at = damage.equals("block") ? damaged.length - 1 : 0; // the block's sync marker, or the Avro magic
             damaged[at] ^= 0x5a;
-            String name = "0000000000000000000.sealed.avro";
+            String name = damage.startsWith("open") ? "0000000000000000000.window.avro" : "0000000000000000000.sealed.avro";
             Files.write(topic.resolve(name), damaged);
             GatedStore store = new GatedStore();
             try (AvroRawdataClient client = client(store, 1 << 20, 4)) {

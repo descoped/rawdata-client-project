@@ -18,7 +18,9 @@ import java.util.stream.Stream;
 /**
  * Recovers a topic's buffer folder when its writer starts, under the folder's lock and the topic's publish lock: the
  * windows a crash left are uploaded right after the topic's end (a sealed one unchanged, an open one cut back to its
- * complete blocks), removed if the store already has them, or set aside as {@code .invalid}. Runs once, before the
+ * complete blocks), removed if the store already has them, or set aside as {@code .invalid}. A window that holds
+ * messages is never deleted unread: a sealed one that cannot be read whole, or an open one whose header cannot be read
+ * though it is longer than a header, is damaged, and is set aside with every window after it. Runs once, before the
  * writer takes publishes, and uses nothing of the open window. Its uploads go through the client's circuit breaker
  * and upload limiter, as the writer's do.
  */
@@ -62,31 +64,50 @@ final class AvroRecovery {
                 return name.endsWith(AvroTopicWriter.OPEN_SUFFIX) || name.endsWith(AvroTopicWriter.SEALED_SUFFIX);
             }).sorted().toList(); // the name starts with the segment number in 19 digits
         }
-        boolean conflict = false;
+        Outcome stopped = Outcome.RECOVERED;
         for (Path file : leftovers) {
-            if (conflict) {
-                AvroTopicWriter.invalidate(file);
+            if (stopped != Outcome.RECOVERED) {
+                AvroTopicWriter.invalidate(file); // it cannot follow a window set aside
             } else {
-                conflict = !recover(file);
+                stopped = recover(file);
             }
         }
-        if (conflict) {
+        if (stopped == Outcome.CONFLICT) {
             throw new RawdataWriterConflictException(topic);
+        }
+        if (stopped == Outcome.DAMAGED) {
+            throw new IOException("A window that a crash left cannot be read: it and the windows after it are kept as *"
+                    + AvroTopicWriter.INVALID_SUFFIX + " in " + folder);
         }
         return tail;
     }
 
+    private enum Outcome {
+        /** Uploaded, found in the store already, or removed as empty. */
+        RECOVERED,
+        /** It does not follow the topic's end: another process wrote the topic. Set aside. */
+        CONFLICT,
+        /** It cannot be read, though it may hold messages. Set aside. */
+        DAMAGED
+    }
+
     /**
-     * Uploads or removes one leftover window.
-     *
-     * @return false if it does not belong after the topic's end, and was set aside
+     * Uploads, removes or sets aside one leftover window.
      */
-    private boolean recover(Path file) throws IOException {
+    private Outcome recover(Path file) throws IOException {
         boolean sealed = file.getFileName().toString().endsWith(AvroTopicWriter.SEALED_SUFFIX);
         AvroSegments.Leftover leftover = AvroSegments.readLeftover(file);
+        // A sealed window was forced to disk whole before it was sealed, and an open one's header before its first
+        // publish: either cut short there is damage, not a crash, and may hold publishes that returned.
+        if (leftover == null ? sealed || longerThanAHeader(file) : sealed && !leftover.complete()) {
+            LOG.log(System.Logger.Level.ERROR, "The window " + file + AvroTopicWriter.OF_TOPIC + topic + " that a crash left cannot be "
+                    + "read; it is kept as " + file.getFileName() + AvroTopicWriter.INVALID_SUFFIX);
+            AvroTopicWriter.invalidate(file);
+            return Outcome.DAMAGED;
+        }
         if (leftover == null || leftover.messages().isEmpty()) {
             Files.delete(file); // nothing was appended, or nothing of it reached the disk
-            return true;
+            return Outcome.RECOVERED;
         }
         boolean unchanged = sealed && leftover.complete();
         byte[] content = unchanged
@@ -103,16 +124,31 @@ final class AvroRecovery {
         if (leftover.segment() <= tail.segment()) {
             if (sealed && storedAlready(leftover.segment(), content)) {
                 Files.delete(file); // uploaded before the crash; only its removal was lost
-                return true;
+                return Outcome.RECOVERED;
             }
         } else if (follows && upload(leftover.segment(), content)) {
             recovered(file, leftover);
-            return true;
+            return Outcome.RECOVERED;
         }
         LOG.log(System.Logger.Level.ERROR, "The window " + file + AvroTopicWriter.OF_TOPIC + topic + " that a crash left does not "
                 + "follow the topic's end (another process wrote the topic); it is kept as " + file.getFileName() + AvroTopicWriter.INVALID_SUFFIX);
         AvroTopicWriter.invalidate(file);
-        return false;
+        return Outcome.CONFLICT;
+    }
+
+    /**
+     * Whether an open window whose header cannot be read is longer than its header: then it was written past a header
+     * forced to disk, and its header is damaged. A window cut short in its header held nothing.
+     */
+    private static boolean longerThanAHeader(Path file) throws IOException {
+        String name = file.getFileName().toString();
+        long segment;
+        try {
+            segment = Long.parseLong(name.substring(0, name.indexOf('.')));
+        } catch (NumberFormatException | IndexOutOfBoundsException e) {
+            return true; // not a name this writer gives: kept, never deleted
+        }
+        return Files.size(file) > AvroSegments.windowHeaderBytes(segment);
     }
 
     /**

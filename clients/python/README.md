@@ -19,8 +19,9 @@ with Client.open(
         print(message.id, message.position)
 ```
 
-`rawdata_client.aio.AsyncClient` is the asyncio face of the client; a receive whose task is cancelled loses no
-message.
+`rawdata_client.aio.AsyncClient` is the asyncio face of the client: no call blocks the event loop or holds a thread
+while it waits, every call is cancel-safe (a receive whose task is cancelled loses no message), and deadlines can come
+from `asyncio.timeout` and `TaskGroup`. The client runs on Python 3.11 or later, also free-threaded (3.14t).
 
 ## The bridge's runtime
 

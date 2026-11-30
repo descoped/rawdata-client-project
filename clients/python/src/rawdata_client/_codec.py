@@ -75,6 +75,10 @@ class Writer:
         self._out += message._out
         return self
 
+    def payload(self) -> bytearray:
+        """The message's bytes, without a copy; the writer must not be used after."""
+        return self._out
+
     def to_bytes(self) -> builtins.bytes:
         return bytes(self._out)
 

@@ -1,8 +1,8 @@
 name: Python client
 
 # The Python client (clients/python) against the bridge built from the same commit: ruff, mypy (strict), the tests
-# (the codec against Google's protobuf, and the conformance scenario through a runtime made with build-runtime) on the
-# oldest and the newest Python it supports, and the package.
+# (the codec against Google's protobuf, and the conformance, asyncio and thread scenarios through a runtime made with
+# build-runtime) on the oldest and the newest Python it supports and on free-threaded 3.14, and the package.
 on:
   pull_request:
     branches: [master]
@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.x']
+        python: ['3.11', '3.x', '3.14t']
     defaults:
       run:
         working-directory: clients/python
@@ -73,4 +73,11 @@ jobs:
       - run: .venv/bin/ruff format --check .
       - run: .venv/bin/mypy
       - run: .venv/bin/pytest -q
+        if: ${{ !endsWith(matrix.python, 't') }}
+      # Free-threaded: the codec test on its own, since grpcio-tools enables the GIL, then the client's tests, which
+      # check that the GIL stayed disabled
+      - if: ${{ endsWith(matrix.python, 't') }}
+        run: |
+          .venv/bin/pytest -q tests/test_codec.py
+          RAWDATA_EXPECT_NO_GIL=1 .venv/bin/pytest -q tests/test_conformance.py tests/test_async.py tests/test_threads.py
       - run: uv build

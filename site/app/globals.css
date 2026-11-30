@@ -805,6 +805,26 @@ html:has(.figure-dialog[open]) {
   white-space: normal;
 }
 
+/* A table's first column names things (a key, a kind, a type, an option): a name is read whole, and a signature or a
+   message made of names wraps between them only (`.word`, marked by lib/html.ts), so the other columns take the
+   width left */
+.prose td:first-child code,
+.prose th:first-child code {
+  overflow-wrap: normal;
+}
+
+.prose code .word {
+  white-space: nowrap;
+}
+
+/* On a phone a column of text keeps a width it can be read at, and a table that needs more scrolls sideways (with
+   the shadows above), rather than squeezing its text to a few words a line */
+@media (max-width: 40rem) {
+  .prose td:not(:first-child) {
+    min-width: 10rem;
+  }
+}
+
 .prose td {
   min-width: 6rem;
 }

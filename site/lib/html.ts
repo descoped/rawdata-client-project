@@ -101,6 +101,7 @@ async function replaceAsync(
  * - a ```mermaid block becomes a `<pre class="mermaid">` with its source, which the page draws in the browser;
  * - every other code block is coloured by its language when the site is built (`highlight`);
  * - the `##` and `###` headings are listed as the page's contents;
+ * - the code in a table's first column wraps between its words only (`wholeNames`);
  * - a relative link to a file outside the documentation (source code, `CHANGELOG.md`, a POM) leads to that file on
  *   GitHub, as it does when the page is read there (`folder` is the page's folder in the repository).
  */
@@ -124,8 +125,27 @@ export async function prepareHtml(
   html = html.replace(/href="([^"]*)"/g, (whole, href: string) =>
     /^([a-z][a-z0-9+.-]*:|\/|#)/i.test(href) ? whole : `href="${REPOSITORY}${posix.normalize(posix.join(folder, href))}"`,
   )
+  html = wholeNames(html)
   html = await highlightCode(html)
   return { html, toc, hasFigures }
+}
+
+/**
+ * The code in a table's first column is a name (a key, a kind, a type, an option) or a signature or message made of
+ * names: each of its words is kept whole (`.word`, which does not wrap), and it wraps only between them. The text is
+ * unchanged, so it copies as written.
+ */
+function wholeNames(html: string): string {
+  return html.replace(/(<tr>\s*<t[dh][^>]*>)([\s\S]*?)(<\/t[dh]>)/g, (_, open: string, cell: string, close: string) => {
+    const words = cell.replace(/<code>([^<]*)<\/code>/g, (_whole, text: string) => {
+      const kept = text
+        .split(' ')
+        .map((word) => (word ? `<span class="word">${word}</span>` : word))
+        .join(' ')
+      return `<code>${kept}</code>`
+    })
+    return open + words + close
+  })
 }
 
 /** The code blocks of a piece of HTML, coloured by `highlight`; for the documentation pages and the landing page */

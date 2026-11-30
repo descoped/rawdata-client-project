@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -446,7 +447,7 @@ class AvroRangedReadTest {
                     failure = e;
                 }
             }
-            assertTrue(failure != null, "the store failed");
+            assertNotNull(failure, "the store failed");
             assertTrue(failure instanceof io.descoped.rawdata.api.RawdataException,
                     "a RawdataException, not " + failure);
             Throwable cause = failure.getCause();
@@ -454,6 +455,33 @@ class AvroRangedReadTest {
                 cause = cause.getCause();
             }
             assertTrue(cause != null && cause.getMessage().contains("the store failed at"), "the store's IOException is the cause: " + failure);
+        }
+    }
+
+    /**
+     * A block whose sync marker is right but whose records do not decode is a {@link io.descoped.rawdata.api.RawdataException}
+     * too: Avro's own failure, without an {@link IOException} under it, is not let through.
+     */
+    @Test
+    void aBlockThatDoesNotDecodeIsARawdataException() throws IOException {
+        CountingStore store = new CountingStore();
+        try (AvroRawdataClient client = new AvroRawdataClient(store, new AvroUploadWindow(folder, 3600, AvroUploadWindow.MAX_BYTES_LIMIT, 1 << 20, 4, 30, 16, 3, 30), RawdataLimits.DEFAULT, 10)) {
+            client.producer(TOPIC).publish(message("a"));
+            client.flush(TOPIC);
+        }
+        byte[] content = store.segments.get(0L);
+        int at = (int) new AvroSegmentReader(store.open(TOPIC, 0).orElseThrow()).summary().lastBlock();
+        for (int varint = 0; varint < 2; varint++) { // the block's count and size
+            while ((content[at++] & 0x80) != 0) {
+                // the next byte of the varint
+            }
+        }
+        Arrays.fill(content, at, content.length - 16, (byte) 0x01); // the records, before the sync marker: lengths of -1
+        try (AvroRawdataClient reader = client(store); RawdataConsumer consumer = reader.consumer(TOPIC)) {
+            RuntimeException failure = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> receive(consumer));
+            assertTrue(failure instanceof io.descoped.rawdata.api.RawdataException, "a RawdataException, not " + failure);
+            assertTrue(failure.getCause() instanceof IOException && failure.getCause().getMessage().contains("cannot be decoded"),
+                    "the decode failure under it: " + failure.getCause());
         }
     }
 

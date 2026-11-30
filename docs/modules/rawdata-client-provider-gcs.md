@@ -427,7 +427,7 @@ the trailing `/`. A longer prefix fails when the client is created; a longer key
 | `application-default` | Application Default Credentials, in Google's order (below) | when the client is created |
 | `none` | no `Authorization` header | never; for an emulator |
 
-The default is `service-account`, as in 2.x, so a configuration without `gcs.credential-provider` needs
+The default is `service-account`, so a configuration without `gcs.credential-provider` needs
 `gcs.service-account.key-file`.
 
 ### Application Default Credentials

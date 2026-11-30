@@ -74,7 +74,7 @@ millisecond, and random bits (`RawdataIds`). `message.timestamp()` is the millis
 unsigned 128-bit numbers, `RawdataIds.ORDER`, the order PostgreSQL sorts `uuid` in; never compare ids with
 `UUID.compareTo`, which is signed.
 
-Ids, as in 2.x:
+Ids:
 
 - An id the producer gives is greater than every id in the topic, also within one millisecond and when the clock
   goes back.

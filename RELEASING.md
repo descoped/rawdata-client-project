@@ -17,7 +17,7 @@ only) and adds the sources. The publishing endpoint is in no file of this reposi
 organization secret `CODEARTIFACT_SNAPSHOTS_ROLE_ARN`, looks up the endpoint, and writes a `settings.xml` with the
 token bound to the endpoint's origin; the account and the endpoint are masked in the log.
 
-A release is two things, in this order:
+A release is these things, in this order:
 
 1. **Maven Central**: every module except the copy tool and the bridge, with sources, Javadoc and GPG signatures. Signed and
    uploaded from the owner's machine; CI never publishes to Central.
@@ -28,7 +28,10 @@ A release is two things, in this order:
    They are programs, not libraries, and are left out of the Central bundle (`excludeArtifacts`). The `Release` workflow publishes it once the version is on
    Central.
 
-All modules share one version. The tag is the version with a `v`: `v3.0.0`.
+3. **The language clients**, from the same tag, once the GitHub release has the runtimes: the Rust crate
+   `rawdata-client` on crates.io (`clients-rust-publish.yml`). Each is run by the owner, by hand, for that release.
+
+All modules share one version, and so do the clients. The tag is the version with a `v`: `v3.0.0`.
 
 ## Before a release
 
@@ -92,6 +95,20 @@ The `Release` workflow (`.github/workflows/release.yml`):
 
 If it stops because the version is not on Central yet, run it again later. The release is then on
 `https://github.com/descoped/rawdata-client-project/releases/tag/v3.0.0`.
+
+### 5. Publish the language clients
+
+After the GitHub release has the runtimes:
+
+```sh
+gh workflow run clients-rust-publish.yml -f version=3.2.0
+```
+
+The workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the version
+under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into
+`src/checksums.rs`, and publishes with crates.io's trusted publishing (OIDC, no secret). Once, before the first
+publish: on crates.io, add this repository and `clients-rust-publish.yml` (environment `crates-io`) as a trusted
+publisher of `rawdata-client`, and create the environment `crates-io` in the repository's settings.
 
 ## If something goes wrong
 

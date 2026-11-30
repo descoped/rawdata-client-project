@@ -16,6 +16,12 @@
   release has the prebuilt runtime of every provider per platform (linux-x64, linux-arm64, macos-arm64,
   windows-x64), linked from the latest Temurin 17. Distributed as `rawdata-bridge-<version>.zip` on the GitHub release, like the copy
   tool; not on Central.
+- Rust client (new, `clients/rust`, crate `rawdata-client`): the rawdata client for Rust on the bridge. Client,
+  producers (publishes awaited or pipelined), consumers, cursors, metadata, `lastMessage`, `flush`; UUIDv7 ids in
+  unsigned order; the bridge's error codes. It finds the bridge's runtime in `RAWDATA_BRIDGE_RUNTIME` or the cache,
+  or downloads this version's prebuilt runtime, checked against the SHA-256 pinned at publishing (feature
+  `download`); an async API on tokio (feature `tokio`), whose cancelled receives lose nothing. Its tests run the
+  conformance scenario against the bridge built from the same commit.
 - gcs: two more credentials files of gcloud, for people who sign in through their organisation:
   `external_account_authorized_user` (workforce identity federation, SSO with Okta, Entra ID and the like, without a
   Google account; the refresh token exchanged at Google's STS) and `impersonated_service_account` (a service account

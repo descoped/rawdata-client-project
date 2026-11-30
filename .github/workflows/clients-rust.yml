@@ -1,0 +1,79 @@
+name: Rust client
+
+# The Rust client (clients/rust) against the bridge built from the same commit: format, clippy, docs, the tests
+# (unit, the generated code against the .proto, and the conformance scenario through a runtime made with
+# build-runtime), the minimum Rust version, and the crate's package.
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'clients/rust/**'
+      - 'rawdata-bridge/**'
+      - 'rawdata-client-api/**'
+      - 'rawdata-client-provider-avro/**'
+      - 'rawdata-client-provider-filesystem/**'
+      - 'pom.xml'
+      - '.github/workflows/clients-rust.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'clients/rust/**'
+      - 'rawdata-bridge/**'
+      - 'rawdata-client-api/**'
+      - 'rawdata-client-provider-avro/**'
+      - 'rawdata-client-provider-filesystem/**'
+      - 'pom.xml'
+      - '.github/workflows/clients-rust.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-rust-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: Rust client
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+      RUSTFLAGS: -D warnings
+    defaults:
+      run:
+        working-directory: clients/rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          java-version: '17'
+          distribution: temurin
+          cache: maven
+      - name: The bridge and its runtime, from this commit
+        working-directory: .
+        run: |
+          ./mvnw --batch-mode --no-transfer-progress -pl rawdata-bridge -am package -DskipTests
+          java -jar "$(ls rawdata-bridge/target/rawdata-bridge-*.jar | head -1)" build-runtime --providers filesystem --output "$RUNNER_TEMP/runtime"
+          echo "RAWDATA_BRIDGE_RUNTIME=$RUNNER_TEMP/runtime" >> "$GITHUB_ENV"
+      # The runner's rustup: the latest stable, and the minimum version of Cargo.toml's rust-version
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" --profile minimal
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-features --all-targets
+      - run: cargo clippy --locked --no-default-features --all-targets
+      - run: cargo test --locked --all-features
+      - run: cargo test --locked --no-default-features --lib
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --all-features --no-deps
+      - name: Minimum Rust version
+        run: cargo "+$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" check --locked --all-features --all-targets
+      - name: Package
+        run: cargo package --locked --allow-dirty

@@ -7,9 +7,10 @@ paths:
 # Language clients: the oldest toolchain each supports
 
 Each client supports the oldest toolchain its language still supports, no older (Ove, 2026-11-30). It is the
-floor its manifest declares and the oldest version its CI builds and tests on; CI also runs the newest.
+floor its manifest declares and the oldest version its CI builds and tests on; CI also runs the newest. The last
+column is a snapshot: the rule decides, checked again whenever a client is worked on.
 
-| Client | Floor | Rule | Today |
+| Client | Floor | Rule | As of 2026-11-30 |
 |---|---|---|---|
 | Rust | `rust-version` in `Cargo.toml` (the MSRV) | Rust has no LTS: the newest release at least six months old | 1.96 (2026-05-28) |
 | Python | `requires-python` in `pyproject.toml` | the oldest CPython not past its end of life | 3.11 (to 2027-10) |

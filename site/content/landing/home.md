@@ -64,7 +64,8 @@ near a time, or ask for the last message. [Ids and order](/docs/contract/#ids-an
 ### One writer, checked
 
 A topic has one writing process. A second one is detected, in every provider, and fails with
-`RawdataWriterConflictException`, writing nothing. [One writer per topic](/docs/contract/#one-writer-per-topic)
+`RawdataWriterConflictException`;
+nothing it writes reaches the store. [One writer per topic](/docs/contract/#one-writer-per-topic)
 
 ### Unique ids
 

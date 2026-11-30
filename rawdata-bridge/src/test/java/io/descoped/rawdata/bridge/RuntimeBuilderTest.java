@@ -62,7 +62,7 @@ class RuntimeBuilderTest {
         for (String entry : System.getProperty("java.class.path").split(java.io.File.pathSeparator)) {
             classPath.add(Path.of(entry));
         }
-        for (Map.Entry<String, String> dependency : RuntimeBuilder.dependencies().entrySet()) {
+        for (Map.Entry<String, String> dependency : RuntimeBuilder.runtimeDependencies().entrySet()) {
             for (Path entry : classPath) {
                 boolean jar = entry.getFileName().toString().equals(dependency.getValue());
                 boolean reactorClasses = entry.endsWith(Path.of(dependency.getKey(), "target", "classes"));
@@ -129,34 +129,94 @@ class RuntimeBuilderTest {
 
     /**
      * Refusals that say what to do: an output that exists, a folder without jlink, a JDK older than 17, a folder that
-     * is no jmods folder.
+     * is no jmods folder; and a build that fails removes the folder it made.
      */
     @Test
     void refusesWhatItCannotBuildFrom() throws Exception {
         RuntimeBuilder builder = builder(new ByteArrayOutputStream());
         Set<Provider> none = EnumSet.noneOf(Provider.class);
         Files.createDirectories(folder.resolve("exists"));
-        assertThrows(FileAlreadyExistsException.class, () -> builder.build(new Options(JDK, none, folder.resolve("exists"), null)));
+        Options exists = new Options(JDK, none, folder.resolve("exists"), null);
+        assertThrows(FileAlreadyExistsException.class, () -> builder.build(exists));
 
-        Path jre = Files.createDirectories(folder.resolve("jre/bin"));
-        RuntimeException noJlink = assertThrows(IllegalArgumentException.class,
-                () -> builder.build(new Options(jre.getParent(), none, folder.resolve("a"), null)));
-        assertTrue(noJlink.getMessage().contains("give --jdk a JDK"), noJlink.getMessage());
+        Path jre = Files.createDirectories(folder.resolve("jre/bin")).getParent();
+        Options noJlink = new Options(jre, none, folder.resolve("a"), null);
+        RuntimeException refused = assertThrows(IllegalArgumentException.class, () -> builder.build(noJlink));
+        assertTrue(refused.getMessage().contains("give --jdk a JDK"), refused.getMessage());
 
-        Path old = fakeJdk("old", "JAVA_VERSION=\"11.0.2\"");
-        RuntimeException tooOld = assertThrows(IllegalArgumentException.class,
-                () -> builder.build(new Options(old, none, folder.resolve("b"), null)));
+        Options old = new Options(fakeJdk("old", "JAVA_VERSION=\"11.0.2\""), none, folder.resolve("b"), null);
+        RuntimeException tooOld = assertThrows(IllegalArgumentException.class, () -> builder.build(old));
         assertTrue(tooOld.getMessage().contains("17 or later"), tooOld.getMessage());
-        Path unknown = fakeJdk("unknown", "IMPLEMENTOR=\"x\"");
-        assertThrows(IllegalArgumentException.class, () -> builder.build(new Options(unknown, none, folder.resolve("c"), null)));
-        Path noJmods = fakeJdk("nojmods", "JAVA_VERSION=\"17.0.1\"");
-        RuntimeException jmodsMissing = assertThrows(IllegalArgumentException.class,
-                () -> builder.build(new Options(noJmods, none, folder.resolve("d"), null)));
+        Options unknown = new Options(fakeJdk("unknown", "IMPLEMENTOR=\"x\""), none, folder.resolve("c"), null);
+        assertThrows(IllegalArgumentException.class, () -> builder.build(unknown));
+        Options noJmods = new Options(fakeJdk("nojmods", "JAVA_VERSION=\"17.0.1\""), none, folder.resolve("d"), null);
+        RuntimeException jmodsMissing = assertThrows(IllegalArgumentException.class, () -> builder.build(noJmods));
         assertTrue(jmodsMissing.getMessage().contains("no jmods folder"), jmodsMissing.getMessage());
 
-        RuntimeException notJmods = assertThrows(IllegalArgumentException.class,
-                () -> builder.build(new Options(JDK, none, folder.resolve("e"), folder)));
-        assertTrue(notJmods.getMessage().contains("--target-jmods"), notJmods.getMessage());
+        Options notJmods = new Options(JDK, none, folder.resolve("e"), folder);
+        RuntimeException targetRefused = assertThrows(IllegalArgumentException.class, () -> builder.build(notJmods));
+        assertTrue(targetRefused.getMessage().contains("--target-jmods"), targetRefused.getMessage());
+        for (String name : List.of("a", "b", "c", "d", "e")) {
+            assertFalse(Files.exists(folder.resolve(name)), "a failed build leaves no folder: " + name);
+        }
+    }
+
+    /**
+     * A build that fails after jlink (a dependency's jar is missing) removes the folder it made.
+     */
+    @Test
+    void aBuildThatFailsRemovesItsFolder() throws Exception {
+        Map<String, Path> jars = new LinkedHashMap<>(dependencyJars());
+        jars.remove("avro");
+        Path code = Path.of(RawdataBridge.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        RuntimeBuilder builder = new RuntimeBuilder(code, jars, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+        Options options = new Options(JDK, EnumSet.noneOf(Provider.class), folder.resolve("partial"), null);
+        RuntimeException missing = assertThrows(IllegalStateException.class, () -> builder.build(options));
+        assertTrue(missing.getMessage().contains("avro"), missing.getMessage());
+        assertFalse(Files.exists(folder.resolve("partial")));
+    }
+
+    /**
+     * A runtime of s3, a provider that needs TLS, passes check-tls; and check-tls works here.
+     */
+    @Test
+    void aRuntimeOfATlsProviderIsCheckedForTls() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        builder(out).build(new Options(JDK, EnumSet.of(Provider.S3), folder.resolve("s3"), null));
+        String printed = out.toString(StandardCharsets.UTF_8);
+        assertTrue(printed.contains("Checked: TLS ("), printed);
+        assertEquals(0, RuntimeBuilder.checkTls(new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
+                new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)));
+    }
+
+    /**
+     * The jar names of dependency:list's lines: the base version of a timestamped SNAPSHOT, a classifier, and the
+     * module notes dependency:list adds.
+     */
+    @Test
+    void theJarNamesOfTheDependencyList() {
+        Map<String, String> jars = RuntimeBuilder.parseDependencies(String.join("\n",
+                "The following files have been resolved:",
+                "   io.descoped.rawdata:rawdata-client-api:jar:3.2.0-20261130.101010-7:compile -- module io.descoped.rawdata.api",
+                "   org.example:native:jar:linux-x86_64:1.2:runtime",
+                "   org.apache.avro:avro:jar:1.12.2:compile -- module org.apache.avro [auto]",
+                "   org.junit:junit:jar:6.0:test"));
+        assertEquals(Map.of("rawdata-client-api", "rawdata-client-api-3.2.0-SNAPSHOT.jar",
+                "native", "native-1.2-linux-x86_64.jar", "avro", "avro-1.12.2.jar"), jars);
+    }
+
+    /**
+     * The bridge's commands: an unknown one is answered with exit status 2.
+     */
+    @Test
+    void theBridgesCommands() {
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        PrintStream e = new PrintStream(err, true, StandardCharsets.UTF_8);
+        PrintStream o = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        assertEquals(2, RawdataBridge.command("nonsense", List.of(), o, e));
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("build-runtime"));
+        assertEquals(0, RawdataBridge.command("check-tls", List.of(), o, e));
+        assertEquals(0, RawdataBridge.command("build-runtime", List.of("--help"), o, e));
     }
 
     private Path fakeJdk(String name, String release) throws IOException {
@@ -194,7 +254,7 @@ class RuntimeBuilderTest {
         assertNull(RuntimeBuilder.parse(List.of("--help"), JDK));
 
         for (List<String> wrong : List.of(List.of("--providers", "nope"), List.of("--output"), List.of("--colour", "red"),
-                List.of("stray"))) {
+                List.of("stray"), List.of("--jdk"))) {
             assertThrows(RuntimeBuilder.UsageException.class, () -> RuntimeBuilder.parse(wrong, JDK), wrong.toString());
         }
         assertTrue(RuntimeBuilder.usage().contains("--providers"));
@@ -210,12 +270,12 @@ class RuntimeBuilderTest {
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         PrintStream o = new PrintStream(out, true, StandardCharsets.UTF_8);
         PrintStream e = new PrintStream(err, true, StandardCharsets.UTF_8);
-        assertEquals(2, RuntimeBuilder.main(List.of("--colour", "red"), o, e));
+        assertEquals(2, RuntimeBuilder.run(List.of("--colour", "red"), o, e));
         assertTrue(err.toString(StandardCharsets.UTF_8).contains("Usage"), err.toString(StandardCharsets.UTF_8));
-        assertEquals(0, RuntimeBuilder.main(List.of("--help"), o, e));
+        assertEquals(0, RuntimeBuilder.run(List.of("--help"), o, e));
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("Usage"));
         err.reset();
-        assertEquals(1, RuntimeBuilder.main(List.of("--output", folder.resolve("x").toString()), o, e));
+        assertEquals(1, RuntimeBuilder.run(List.of("--output", folder.resolve("x").toString()), o, e));
         assertTrue(err.toString(StandardCharsets.UTF_8).contains("runs from the bridge's jar"), err.toString(StandardCharsets.UTF_8));
     }
 
@@ -231,7 +291,7 @@ class RuntimeBuilderTest {
                 assertTrue(placed.add(jar), jar + " is in two sets");
             }
         }
-        assertEquals(new TreeSet<>(RuntimeBuilder.dependencies().keySet()), new TreeSet<>(placed),
+        assertEquals(new TreeSet<>(RuntimeBuilder.runtimeDependencies().keySet()), new TreeSet<>(placed),
                 "the sets in RuntimeBuilder are the bridge's runtime dependencies");
     }
 

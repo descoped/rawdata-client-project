@@ -13,6 +13,8 @@ on:
       - 'rawdata-client-api/**'
       - 'rawdata-client-provider-*/**'
       - 'pom.xml'
+      - 'mvnw'
+      - '.mvn/**'
       - '.github/workflows/runtimes.yml'
   push:
     branches: [master]
@@ -21,6 +23,8 @@ on:
       - 'rawdata-client-api/**'
       - 'rawdata-client-provider-*/**'
       - 'pom.xml'
+      - 'mvnw'
+      - '.mvn/**'
       - '.github/workflows/runtimes.yml'
   workflow_call:
     inputs:

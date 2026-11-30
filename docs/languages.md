@@ -13,6 +13,9 @@ own: [Rust](modules/rawdata-client-rust.md), [Python](modules/rawdata-client-pyt
 [bridge](modules/rawdata-bridge.md), the Java rawdata client in a process of its own, and talks to it over the
 process's standard input and output.
 
+Kotlin, and any other language on the JVM, needs no bridge: it uses the Java API directly, which marks the values
+that may be null so Kotlin sees nullable types ([from Kotlin](modules/rawdata-client-api.md#from-kotlin)).
+
 ## Contents
 
 - [The bridge](#the-bridge)

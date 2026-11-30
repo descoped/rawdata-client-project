@@ -54,11 +54,12 @@ target-version = "py311"
 select = ["E", "F", "W", "I", "UP", "B", "BLE"]
 
 [tool.ty]
-# Astral's type checker, the only one: `uv run ty check` (a dev dependency, so uv.lock pins its version and Renovate
-# updates it). Defaults that already fit and are therefore not set: the Python version is the minimum of
-# project.requires-python (3.11), the environment is VIRTUAL_ENV under `uv run` or `.venv` next to this file, and
-# `src/` is found as first-party code. A published library with a typed API (py.typed), so it is checked strictly:
-# suppress a single line with `# ty: ignore[<rule>]` and a comment saying why, never a bare `ty: ignore`.
+# Astral's type checker, the only one: `ty check` (a dev dependency, so uv.lock pins its version and Renovate
+# updates it). Defaults that already fit and are therefore not set: the Python version is the lower bound of
+# project.requires-python (3.11); the environment is VIRTUAL_ENV under `uv run`, else `.venv` next to this file;
+# `src/` is found as first-party code; any diagnostic, warnings included, fails the run (terminal.error-on-warning).
+# A published library with a typed API (py.typed), so it is checked strictly: suppress a single line with
+# `# ty: ignore[<rule>]` and a comment saying why, never a bare `ty: ignore`.
 
 [tool.ty.src]
 include = ["src", "tests"]
@@ -70,11 +71,19 @@ respect-type-ignore-comments = false
 return-type-inference = "always"
 
 [tool.ty.rules]
-# Opt-in rules that hold for this code.
+# Rules off by default that hold for this code. Left off: truthiness-test-of-none-union (an empty environment
+# variable is meant to count as unset), unsound-assignment (asyncio's create_future is typed Future[Any]), and
+# missing-override-decorator (typing.override needs Python 3.12, and the package has no dependencies).
 unused-ignore-comment = "error"
+blanket-ignore-comment = "error"
 possibly-unresolved-reference = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+missing-type-argument = "error"
+missing-direct-dependency = "error"
 unsound-return = "error"
+unsound-yield = "error"
 redundant-condition-strict = "error"
-
-[tool.ty.terminal]
-error-on-warning = true
+disjoint-cast = "error"
+division-by-zero = "error"
+dynamic-function-decorator-return = "error"

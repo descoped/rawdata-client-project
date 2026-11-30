@@ -66,18 +66,24 @@ Google's.
 
 | Request | API call | Answer |
 |---|---|---|
-| `Open` | `RawdataClient.create(configuration)` | `Ok` |
+| `Open` | `RawdataClient.create(configuration)`, with the protocol version the host speaks | `Opened`: the protocol version, the bridge's version, its providers |
 | `Close` | `RawdataClient.close()`, then the bridge exits | `Ok` |
 | `OpenProducer` | `producer(topic)` | `Handle` |
 | `Publish` | `RawdataProducer.publish(messages)` | `Ok` |
 | `OpenCursor` | `cursorOf(topic, id, inclusive)` or `cursorOf(topic, position, …)` | `Handle` |
 | `OpenConsumer` | `consumer(topic, cursor)` | `Handle` |
-| `Receive` | waits for one message, then takes those already there | `Messages` |
-| `Seek` | `RawdataConsumer.seek(timestamp)` | `Ok` |
+| `Receive` | waits for one message, then takes those already there; acknowledges the last batch delivered | `Messages`, with its batch number |
+| `Seek` | `RawdataConsumer.seek(timestamp)`; a `Receive` sent before it is answered empty | `Ok` |
 | `CloseHandle` | closes a producer or consumer, forgets a cursor | `Ok` |
 | `LastMessage` | `lastMessage(topic)` | `Messages` (none or one) |
 | `Flush` | Avro providers: uploads the topic's open window and waits | `Ok` |
 | `MetadataKeys`, `MetadataGet`, `MetadataPut`, `MetadataRemove` | `metadata(topic)` | `Keys`, `Value`, `Ok` |
+
+**Versions.** The protocol is version 1. Its fields are only ever added, never renumbered or given another meaning,
+so a host built for an older bridge of the same protocol keeps working. A host sends the version it speaks in `Open`
+(`protocol_version`; absent means 1), and a bridge that does not speak it answers `UNSUPPORTED`. `Opened` names the
+bridge's version and the providers it has; an `Open` for a provider the bridge lacks is answered `INVALID_ARGUMENT`,
+naming those it has.
 
 Responses carry the id of their request and may come in any order, so a host may send the next request before the
 last is answered. The `Publish`, `Receive` and `Seek` requests of one handle run one at a time in the order sent: a
@@ -112,6 +118,39 @@ signed numbers. A message published without an id gets one from the provider.
   first message, then takes the messages already there, up to `max_messages` and 16 MiB. A message that would carry
   the answer past 16 MiB is held back for the next `Receive`, so an answer is never larger than 16 MiB or its one
   message, and a frame never larger than 513 MiB.
+- **No message lost by a host that gives up on an answer.** Each non-empty `Messages` answer has a batch number. The
+  next `Receive` acknowledges, in `ack`, the last batch the host delivered to its application; until then the bridge
+  answers the same messages again, at most `max_messages` of them, under a new batch number (only the last number
+  acknowledges). A host whose receive was cancelled or timed out on its side, after the bridge had answered, simply
+  does not acknowledge that batch, and gets its messages again. The read-ahead lives in the bridge, so a host
+  keeps no messages of its own.
+- **Seek.** A `Seek` drops what the bridge read and the host has not acknowledged. A `Receive` sent before it is
+  answered empty, within a quarter of a second if it waits; the next `Receive` reads from the new position.
+
+## Writing a host client
+
+Descoped maintains a client per language in this repository. Each one is a thin layer over the protocol, and each
+follows these rules:
+
+1. **Start** the bridge as a child process with its standard input and output as pipes, and its standard error read
+   into the host's logging. Set the heap (above). Send `Open` with `protocol_version` and the provider's
+   configuration; refuse to go on if the answer is not `Opened`.
+2. **Match answers to requests by id**: they come in any order. A request id is unique for the connection.
+3. **Keep one `Receive` per consumer at a time**, and acknowledge the batch the application got in the next
+   `Receive` of that consumer. Never acknowledge a batch the application did not get.
+4. **Never put `local-temp-folder` in a folder that is deleted**: a temporary folder of the host, a container's
+   writable layer that is thrown away. It must outlive the bridge, or a crash loses what was published.
+5. **One writer per topic.** Two bridges (or a bridge and a Java process) writing the same topic is a writer conflict:
+   `WRITER_CONFLICT`.
+6. **Close** with `Close` and wait for the bridge to exit; if it has not exited after
+   `avro-file.close-timeout-seconds` and a margin, kill it. If the bridge dies, fail every waiting request; restarting
+   it is the application's choice, and the new bridge recovers the windows at its first producer of a topic.
+7. **Map each `Error` code** to the language's error of the same meaning, keeping the message, topic and id.
+
+A reference flow, which every client's tests run: `Open`, `OpenProducer`, pipelined `Publish` (answered in order), a
+malformed `Publish` (`INVALID_ARGUMENT`, the producer goes on), `Flush`, metadata put and get, `OpenConsumer`,
+`Receive` (ids UUIDv7, in unsigned order), the same messages again without acknowledgement, nothing more after it,
+`LastMessage`, `CloseHandle`, a publish on the closed handle (`NO_SUCH_HANDLE`), `Close` and exit status 0.
 
 ## The `bridge` provider
 
@@ -124,10 +163,11 @@ The Java client of the bridge, a provider like the others:
 | `bridge.command` | this JVM's `java`, its class path and the main class | the command that starts the bridge, its words separated by whitespace |
 | `bridge.java-options` | | JVM options before the class path, in the default command |
 
-Every other key is the bridge's provider's, sent with `Open`. It asks the bridge for up to 256 messages at a time and
-keeps them until they are received; a request waits in the bridge at most a second, so a seek waits at most that long
-behind a receive. Messages the bridge read before a seek are dropped, as a seek drops what any consumer has read
-ahead. `BridgeRawdataClient.flush(topic)` is the `Flush` request.
+Every other key is the bridge's provider's, sent with `Open`. It keeps no messages of its own: each receive is one
+`Receive`, acknowledging the batch the last one delivered, so a receive that is interrupted or cancelled loses
+nothing; `receive` asks for one message, so for throughput use `receiveUpTo`, one request per batch. A seek does not
+wait for a receive: the bridge answers a waiting one empty within a quarter of a second. `BridgeRawdataClient.flush(topic)` is the `Flush`
+request; `bridgeVersion()` and `providers()` give what `Opened` answered.
 
 ## A runtime of its own (jlink)
 
@@ -162,6 +202,6 @@ providers.
 | `BridgeMemoryContractTest` | the contract tests through bridge processes running `memory` |
 | `BridgeFilesystemContractTest` | the contract tests of the Avro providers through bridge processes running `filesystem`, each client a process of its own |
 | `ProtocolTest` | the codec against protobuf-java, the field numbers against `rawdata_bridge.proto`, framing, malformed messages, every error code |
-| `RawdataBridgeTest` | the bridge in this JVM over pipes: requests out of order or for closed handles, a malformed call answered while its handle goes on, a broken frame (exit status 1), `Close` waiting for publishes, the end of the input, receives cut at 16 MiB with a message held back and dropped by a seek, the provider's configuration and start failures |
+| `RawdataBridgeTest` | the bridge in this JVM over pipes: requests out of order or for closed handles, a malformed call answered while its handle goes on, a broken frame (exit status 1), `Close` waiting for publishes, the end of the input, `Open`'s protocol version and providers, receives cut at 16 MiB with a message held back and dropped by a seek, a batch answered again until acknowledged and cut to the count asked for, a seek answering a waiting receive, the provider's configuration and start failures |
 
 The bridge processes the tests start get the test JVM's JaCoCo agent, so their coverage counts.

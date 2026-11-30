@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rawdata-client"
+version = "3.2.0"
+description = "Rawdata client for Python: ordered streams of raw data on S3, GCS, a file system or PostgreSQL, through the rawdata bridge"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["rawdata", "s3", "gcs", "avro", "streaming"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://rdc.descoped.io"
+Repository = "https://github.com/descoped/rawdata-client-project"
+
+[dependency-groups]
+dev = ["pytest>=8", "protobuf>=6", "grpcio-tools>=1.70", "ruff>=0.9", "mypy>=1.15"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rawdata_client"]
+# The platform wheels carry the bridge's runtime in rawdata_client/_runtime, which git ignores
+artifacts = ["src/rawdata_client/_runtime/**"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/rawdata_client", "tests", "README.md"]
+exclude = ["src/rawdata_client/_runtime"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "BLE"]
+
+[tool.mypy]
+strict = true
+files = ["src"]

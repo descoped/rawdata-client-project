@@ -23,7 +23,8 @@ tool that copies topics between providers. One Maven reactor, group `io.descoped
 | `rawdata-bridge` | `io.descoped.rawdata.bridge` | `RawdataBridge`: a process that runs a rawdata client for a host in another language (Rust, Go, Python, TypeScript), with a protobuf protocol (`src/main/proto/rawdata_bridge.proto`, a codec of its own, no protobuf library at run time) on its stdin and stdout; and the `bridge` provider, its Java client, through which the TCK runs unchanged; distributed as `rawdata-bridge-<version>.zip` on GitHub releases, not on Central and not in the BOM; its `build-runtime` command (`RuntimeBuilder`) links a jlink runtime of the chosen providers, and the releases carry one per platform (`runtimes.yml`) |
 
 Next to the reactor, `clients/` holds the language clients on the bridge, each built with its own toolchain and
-tested against the bridge of the same commit: `clients/rust` (crate `rawdata-client`, Rust 1.88, edition 2024).
+tested against the bridge of the same commit: `clients/rust` (crate `rawdata-client`, Rust 1.88, edition 2024) and `clients/python` (package `rawdata-client`,
+Python 3.10, no dependencies: a protocol codec of its own).
 
 Until 2026-11 every module was a repository of its own; their histories were imported here with `git filter-repo`
 (old tags prefixed with the module name, e.g. `rawdata-client-api/2.0.0`). 3.0.0 is the first version built from
@@ -86,7 +87,9 @@ this repository.
   (milestones, RCs, alphas) only on request. Old and outdated code and configuration is removed, not carried along.
 - **Releases only with the owner's go-ahead.** A release (`release:prepare`/`release:perform`, an upload to the
   Central Portal) is made by the owner or on his explicit word.
-- **Publishing.** Releases go only to Maven Central, SNAPSHOTs only to `https://maven.descoped.io/`. The copy tool is
+- **Publishing.** Releases go only to Maven Central, SNAPSHOTs only to `https://maven.descoped.io/`. The language
+  clients go only to their registries (crates.io, PyPI), each by its `clients-<language>-publish.yml`, run by the
+  owner after the GitHub release. The copy tool is
   not on Central; its zip goes on the GitHub release. How it is done: [releasing](../RELEASING.md).
 - **SonarCloud**: one project, `descoped_rawdata-client-project`, for the whole reactor.
 

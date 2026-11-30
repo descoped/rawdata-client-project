@@ -22,6 +22,11 @@
   or downloads this version's prebuilt runtime, checked against the SHA-256 pinned at publishing (feature
   `download`); an async API on tokio (feature `tokio`), whose cancelled receives lose nothing. Its tests run the
   conformance scenario against the bridge built from the same commit.
+- Python client (new, `clients/python`, package `rawdata-client`): the rawdata client for Python 3.10+ on the
+  bridge, with no dependencies (a protocol codec of its own, checked against Google's protobuf). The same API as the
+  Rust client, `uuid.UUID` ids, an error class for each code, and an asyncio face whose cancelled receives lose
+  nothing. The platform wheels carry the bridge's runtime. Its tests run the conformance scenario against the bridge
+  built from the same commit.
 - gcs: two more credentials files of gcloud, for people who sign in through their organisation:
   `external_account_authorized_user` (workforce identity federation, SSO with Okta, Entra ID and the like, without a
   Google account; the refresh token exchanged at Google's STS) and `impersonated_service_account` (a service account

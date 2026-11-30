@@ -29,7 +29,8 @@ A release is these things, in this order:
    Central.
 
 3. **The language clients**, from the same tag, once the GitHub release has the runtimes: the Rust crate
-   `rawdata-client` on crates.io (`clients-rust-publish.yml`). Each is run by the owner, by hand, for that release.
+   `rawdata-client` on crates.io (`clients-rust-publish.yml`) and the Python package `rawdata-client` on PyPI
+   (`clients-python-publish.yml`). Each is run by the owner, by hand, for that release.
 
 All modules share one version, and so do the clients. The tag is the version with a `v`: `v3.0.0`.
 
@@ -102,6 +103,7 @@ After the GitHub release has the runtimes:
 
 ```sh
 gh workflow run clients-rust-publish.yml -f version=3.2.0
+gh workflow run clients-python-publish.yml -f version=3.2.0
 ```
 
 The workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the version
@@ -109,6 +111,12 @@ under development), pins each platform's runtime SHA-256 from the release's `.sh
 `src/checksums.rs`, and publishes with crates.io's trusted publishing (OIDC, no secret). Once, before the first
 publish: on crates.io, add this repository and `clients-rust-publish.yml` (environment `crates-io`) as a trusted
 publisher of `rawdata-client`, and create the environment `crates-io` in the repository's settings.
+
+The Python workflow sets the package's version to the tag's, builds a wheel per platform with that platform's runtime
+from the release inside (checked against its `.sha256`), a wheel without a runtime and the sdist, and publishes them
+with PyPI's trusted publishing. Once, before the first publish: on PyPI, add this repository and
+`clients-python-publish.yml` (environment `pypi`) as a trusted publisher of `rawdata-client`, and create the
+environment `pypi`.
 
 ## If something goes wrong
 

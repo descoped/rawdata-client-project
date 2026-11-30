@@ -24,9 +24,9 @@
       "automerge": true
     },
     {
-      "description": "The Rust client's crates (clients/rust): its CI (clients-rust.yml) is the gate",
-      "matchManagers": [
-        "cargo"
+      "description": "The language clients' dependencies (clients/): each client's CI (clients-<language>.yml) is the gate",
+      "matchFileNames": [
+        "clients/**"
       ],
       "automerge": true,
       "rangeStrategy": "update-lockfile"

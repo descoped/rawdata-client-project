@@ -103,9 +103,9 @@ Ids are ordered by `RawdataIds.ORDER`: the 128 bits compared as an unsigned numb
 - An id the producer assigns is greater than every id in the topic. `RawdataIds.next(previous)` makes it: an id for
   now if that is greater than the previous one, otherwise the previous id plus one. So ids keep increasing also
   within one millisecond and when the clock moves back.
-- An id you give is kept as it is, in any order. An application that makes its ids before it publishes,
-  from several threads, publishes them as they come. Ids are unique within a topic: the same message again is a no-op, and a different
-  message under an id already taken is refused with `RawdataDuplicateIdException`.
+- An id you give is kept as it is, in any order. An application that makes its ids before it publishes, from several
+  threads, publishes them as they come. Ids are unique within a topic: the same message again is a no-op, and a
+  different message under an id already taken is refused with `RawdataDuplicateIdException`.
 
 `RawdataIds` also has `generate()`, `isValid(id)`, `timestamp(id)`, `beginningOf(millis)` (the smallest id of a
 millisecond) and `beginningOfTime()`.

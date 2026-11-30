@@ -278,8 +278,7 @@ producer generates grow in commit order, so a consumer never misses one of them:
   happen one at a time.
 - Each publish generates ids after the greatest committed id.
 
-A given id is stored as it is, and may be lower than ids already committed; a consumer already past it
-does not read it.
+A given id is stored as it is, and may be lower than ids already committed; a consumer already past it does not read it.
 
 An id is unique within a topic, as in every provider. When a call gives ids, the publish reads the messages already
 stored under them, in the same transaction. A message stored with the same position, ordering group, sequence number

@@ -307,7 +307,7 @@ class S3AvroStoreTest {
      * report another writer.
      */
     @Test
-    void aShortRangeOfATakenSegmentFailsTheCreate() throws IOException {
+    void aShortRangeOfATakenSegmentFailsTheCreate() {
         byte[] mine = new byte[100];
         new Random(7).nextBytes(mine);
         Answering taken = new Answering(r -> switch (r.method()) {

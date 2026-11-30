@@ -91,8 +91,13 @@ class S3HttpTest {
                         }
                         matched = b == end[matched] ? matched + 1 : (b == end[0] ? 1 : 0);
                     }
-                    client.getOutputStream().write(("HTTP/1.1 206 Partial Content\r\nContent-Length: 100\r\n"
-                            + "Content-Range: bytes 0-99/1000\r\n\r\nabc").getBytes(StandardCharsets.US_ASCII));
+                    String answer = """
+                            HTTP/1.1 206 Partial Content\r
+                            Content-Length: 100\r
+                            Content-Range: bytes 0-99/1000\r
+                            \r
+                            abc""";
+                    client.getOutputStream().write(answer.getBytes(StandardCharsets.US_ASCII));
                     client.getOutputStream().flush();
                 } catch (IOException e) {
                     // the test fails on the client's side
@@ -103,7 +108,8 @@ class S3HttpTest {
             IOException failure = assertThrows(IOException.class,
                     () -> http.send(new S3Http.Request("GET", uri, Map.of("range", "bytes=0-99"), null, TIMEOUT)),
                     "3 of 100 bytes is not an answer");
-            assertTrue(String.valueOf(failure.getMessage()).matches(".*(cut short: 3 of 100|content-length: 100, bytes received: 3).*"),
+            String message = String.valueOf(failure.getMessage());
+            assertTrue(message.contains("cut short: 3 of 100") || message.contains("content-length: 100, bytes received: 3"),
                     "the body cut short, not another failure: " + failure);
             server.join(TimeUnit.SECONDS.toMillis(10));
             assertFalse(server.isAlive(), "the server answered and ended");

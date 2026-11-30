@@ -54,7 +54,8 @@ garbage-collected is closed in the bridge; a client never closed is closed by th
 ## The runtime
 
 The client takes the runtime from `Options.Runtime`, then `RAWDATA_BRIDGE_RUNTIME`, then the user's cache folder
-(`os.UserCacheDir()/rawdata/<version>/<platform>`), then downloads it. A development build (not from a tag) pins no
+(`os.UserCacheDir()/rawdata/<version>/<platform>`), then downloads it, with `Open`'s context. Archives are unpacked through an `os.Root`: no entry is written outside
+the runtime's folder, and every link must resolve inside it. A development build (not from a tag) pins no
 checksums and downloads nothing. `Options.Command` starts the bridge with any command instead. To choose the JDK and
 the providers, build a runtime with [`build-runtime`](rawdata-bridge.md#a-runtime-of-its-own-build-runtime) and set
 `RAWDATA_BRIDGE_RUNTIME`.
@@ -85,6 +86,7 @@ cd clients/go && RAWDATA_BRIDGE_RUNTIME=/tmp/rawdata-runtime go test -race ./...
 ## Publishing
 
 `.github/workflows/clients-go-publish.yml`, run by the owner after the GitHub release of a version: from the tag
-`v<version>` it sets `Version`, pins the release's runtime checksums, tests, commits that on top of the tag, pushes
+`v<version>` it sets `Version`, pins the release's runtime checksums, tests, downloads the linux-x64 runtime
+through the client into an empty cache (checked against the new checksums, then started), commits that on top of the tag, pushes
 the tag `clients/go/v<version>` (and nothing else) and asks the Go module proxy for it. See
 [releasing](../../RELEASING.md).

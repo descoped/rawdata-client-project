@@ -55,7 +55,7 @@ type Client struct {
 func Open(ctx context.Context, provider string, options Options) (*Client, error) {
 	command := options.Command
 	if command == nil {
-		folder, err := locate(options.Runtime)
+		folder, err := locate(ctx, options.Runtime)
 		if err != nil {
 			return nil, err
 		}
@@ -158,7 +158,8 @@ func (c *Client) ok(ctx context.Context, call int, args *writer) error {
 	return err
 }
 
-// forget closes a handle in the bridge without waiting: its owner was garbage-collected.
+// forget closes a handle in the bridge without waiting: its owner was garbage-collected. Cleanups run it on a
+// goroutine of its own, since the write may wait behind a large publish.
 func (c *Client) forget(handle uint64) {
 	if !c.closed.Load() {
 		c.connection.send(callCloseHandle, (&writer{}).uint(1, handle))
@@ -176,7 +177,7 @@ func (c *Client) Producer(ctx context.Context, topic string) (*Producer, error) 
 		return nil, err
 	}
 	p := &Producer{client: c, Topic: topic, handle: handle}
-	runtime.AddCleanup(p, func(h uint64) { c.forget(h) }, handle)
+	runtime.AddCleanup(p, func(h uint64) { go c.forget(h) }, handle)
 	return p, nil
 }
 
@@ -192,7 +193,7 @@ func (c *Client) Consumer(ctx context.Context, topic string, cursor *Cursor) (*C
 		return nil, err
 	}
 	consumer := &Consumer{client: c, Topic: topic, handle: handle}
-	runtime.AddCleanup(consumer, func(h uint64) { c.forget(h) }, handle)
+	runtime.AddCleanup(consumer, func(h uint64) { go c.forget(h) }, handle)
 	return consumer, nil
 }
 
@@ -202,7 +203,7 @@ func (c *Client) cursor(ctx context.Context, args *writer) (*Cursor, error) {
 		return nil, err
 	}
 	cursor := &Cursor{handle: handle}
-	runtime.AddCleanup(cursor, func(h uint64) { c.forget(h) }, handle)
+	runtime.AddCleanup(cursor, func(h uint64) { go c.forget(h) }, handle)
 	return cursor, nil
 }
 
@@ -267,13 +268,15 @@ func (c *Client) Metadata(topic string) *Metadata {
 	return &Metadata{client: c, Topic: topic}
 }
 
-// Close closes the client (the Avro providers upload their windows) and waits, at most 30 seconds, for the bridge to
-// exit. A client never closed is closed by the bridge when this process exits and the bridge's input ends.
+// Close closes the client (the Avro providers upload their windows) and waits for the bridge to exit: at most 30
+// seconds for the bridge to close its client, and at most 30 more for it to exit, after which it is killed. A client never closed is closed by the bridge when this process exits and the bridge's input ends.
 func (c *Client) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	_, err := c.connection.call(context.Background(), callClose, &writer{})
+	closing, cancel := context.WithTimeout(context.Background(), exitTimeout)
+	defer cancel()
+	_, err := c.connection.call(closing, callClose, &writer{})
 	c.connection.closeInput()
 	if exit := c.connection.waitForExit(exitTimeout); err == nil {
 		err = exit
@@ -290,6 +293,7 @@ func (c *Client) killBridge() {
 // wait for each one. Safe for concurrent use.
 type Producer struct {
 	client *Client
+	// Topic is the producer's topic.
 	Topic  string
 	handle uint64
 	closed atomic.Bool
@@ -351,7 +355,8 @@ func (p *Producer) Close(ctx context.Context) error {
 // acknowledged with the next receive only once it was returned: a receive that fails, or returns because its
 // context ended, loses nothing. Safe for concurrent use.
 type Consumer struct {
-	client    *Client
+	client *Client
+	// Topic is the consumer's topic.
 	Topic     string
 	handle    uint64
 	closed    atomic.Bool
@@ -449,7 +454,8 @@ type Cursor struct {
 // Metadata is a topic's metadata: named binary values.
 type Metadata struct {
 	client *Client
-	Topic  string
+	// Topic is the metadata's topic.
+	Topic string
 }
 
 // Keys are the metadata's keys.

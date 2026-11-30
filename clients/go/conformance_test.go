@@ -330,7 +330,11 @@ func TestMemoryAndConcurrentPublishes(t *testing.T) {
 	must(t, err)
 	var group sync.WaitGroup
 	for i := range 20 {
-		group.Go(func() { must(t, producer.Publish(ctx, at(string(rune('a'+i))))) })
+		group.Go(func() {
+			if err := producer.Publish(ctx, at(string(rune('a'+i)))); err != nil {
+				t.Error(err) // t.Fatal belongs to the test's goroutine
+			}
+		})
 	}
 	group.Wait()
 	consumer, err := client.Consumer(ctx, "m", nil)

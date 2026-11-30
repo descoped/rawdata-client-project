@@ -49,7 +49,7 @@ func appendVarint(out []byte, value uint64) []byte {
 }
 
 // writer writes one message. Numbers equal to 0 and false are left out, as proto3 leaves out a default; bytes and
-// strings are written whenever they are given (the *Opt methods), so that an optional field keeps its presence.
+// strings are written whenever they are called for, so that an optional field keeps its presence.
 type writer struct {
 	buf []byte
 }

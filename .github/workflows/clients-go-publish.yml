@@ -76,6 +76,10 @@ jobs:
           cat checksums.go
       - run: go vet ./...
       - run: go test -count=1 ./...
+      - name: The pinned runtime downloads, checks and starts
+        # Before the tag, which cannot be taken back: Open downloads this version's linux-x64 runtime from the
+        # release into an empty cache, checks it against the new checksums.go, and starts the bridge on it.
+        run: RAWDATA_CHECK_DOWNLOAD=1 XDG_CACHE_HOME="$RUNNER_TEMP/cache" go test -count=1 -run TestThePinnedRuntimeDownloads -v ./...
       - name: Tag clients/go/v${{ inputs.version }}
         run: |
           git config user.name "github-actions[bot]"

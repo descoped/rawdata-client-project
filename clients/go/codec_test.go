@@ -4,9 +4,13 @@ package rawdata
 // it reads; the field numbers come from rawdata_bridge.proto itself, compiled at test time with protocompile.
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -241,7 +245,7 @@ func TestARuntimeIsAFolderWithJavaAndTheLauncher(t *testing.T) {
 	if _, err := checkRuntime(folder); err == nil {
 		t.Fatal("an empty folder")
 	}
-	if _, err := locate(folder); err == nil {
+	if _, err := locate(context.Background(), folder); err == nil {
 		t.Fatal("the runtime given comes first")
 	}
 	if _, err := inside(folder, "../escape"); err == nil {
@@ -249,7 +253,79 @@ func TestARuntimeIsAFolderWithJavaAndTheLauncher(t *testing.T) {
 	}
 	t.Setenv(RuntimeEnv, "")
 	if platform() != "" {
-		_, err := download(platform(), filepath.Join(folder, "cache"))
+		_, err := download(context.Background(), platform(), filepath.Join(folder, "cache"))
 		mustKind(t, err, RuntimeMissing) // a development build pins no checksum, and downloads nothing
 	}
+}
+
+func tarOf(t *testing.T, entries ...*tar.Header) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	compressed := gzip.NewWriter(&out)
+	archive := tar.NewWriter(compressed)
+	for _, header := range entries {
+		if header.Typeflag == tar.TypeReg {
+			header.Size = int64(len(header.Name))
+		}
+		must(t, archive.WriteHeader(header))
+		if header.Typeflag == tar.TypeReg {
+			_, err := archive.Write([]byte(header.Name))
+			must(t, err)
+		}
+	}
+	must(t, archive.Close())
+	must(t, compressed.Close())
+	return out.Bytes()
+}
+
+func TestArchivesUnpackOnlyInsideTheirFolder(t *testing.T) {
+	file := func(name string) *tar.Header { return &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644} }
+	link := func(name, target string) *tar.Header {
+		return &tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: target}
+	}
+	folder := t.TempDir()
+	must(t, untar(tarOf(t, file("rt/bin/java"), file("rt/legal/base/NOTICE"), link("rt/legal/xml/NOTICE", "../base/NOTICE")), folder))
+	if content, err := os.ReadFile(filepath.Join(folder, "rt", "legal", "xml", "NOTICE")); err != nil || string(content) != "rt/legal/base/NOTICE" {
+		t.Fatal("a relative link inside the folder works:", string(content), err)
+	}
+	outside := t.TempDir()
+	refused := map[string][]*tar.Header{
+		"a name with ..":              {file("../escape")},
+		"an absolute name":            {file("/escape")},
+		"an absolute link":            {link("rt/out", outside), file("rt/out/x")},
+		"a link up and out":           {link("rt/out", "../../escape")},
+		"chained links":               {link("s/y", ".."), link("t", "s/y/../..")},
+		"an entry through a link out": {link("rt/up", ".."), link("rt/up/out", "..")},
+	}
+	for name, entries := range refused {
+		dir := t.TempDir()
+		if err := untar(tarOf(t, entries...), dir); err == nil {
+			t.Errorf("%s: unpacked", name)
+		}
+	}
+	if leftovers, _ := os.ReadDir(outside); len(leftovers) != 0 {
+		t.Fatal("written outside:", leftovers)
+	}
+
+	var zipped bytes.Buffer
+	archive := zip.NewWriter(&zipped)
+	w, err := archive.Create("../escape")
+	must(t, err)
+	_, _ = w.Write([]byte("x"))
+	must(t, archive.Close())
+	if err := unzip(zipped.Bytes(), t.TempDir()); err == nil {
+		t.Fatal("a zip entry with ..")
+	}
+}
+
+// TestThePinnedRuntimeDownloads runs only when RAWDATA_CHECK_DOWNLOAD is set, in the publish workflow before it tags:
+// the runtime of this version is downloaded from its release, checked against checksums.go, and started.
+func TestThePinnedRuntimeDownloads(t *testing.T) {
+	if os.Getenv("RAWDATA_CHECK_DOWNLOAD") == "" {
+		t.Skip("set RAWDATA_CHECK_DOWNLOAD (and a fresh cache folder) to download the pinned runtime")
+	}
+	t.Setenv(RuntimeEnv, "")
+	client, err := Open(context.Background(), "memory", Options{MaxHeap: "64m"})
+	must(t, err)
+	must(t, client.Close())
 }

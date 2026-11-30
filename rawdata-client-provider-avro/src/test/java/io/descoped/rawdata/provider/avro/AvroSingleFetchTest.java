@@ -78,7 +78,7 @@ class AvroSingleFetchTest {
     }
 
     @Test
-    void aFailureIsKeptForAMomentAndKeepsItsKind() throws IOException {
+    void aFailureIsKeptForAMomentAndKeepsItsKind() {
         AtomicInteger asked = new AtomicInteger();
         AvroSingleFetch<String> single = single(() -> {
             asked.incrementAndGet();

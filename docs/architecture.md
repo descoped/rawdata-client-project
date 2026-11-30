@@ -24,6 +24,9 @@ topic and its one writer.
                          (local folder)        (java.net.http, Jackson)   (java.net.http, Jackson)
 
    rawdata-copy-util: the API at compile time, every provider at run time
+   rawdata-bridge:    the API and the Avro engine at compile time, every provider at run time
+        ▲
+   clients/rust, clients/python, clients/typescript, clients/go: start the bridge as a process
 ```
 
 - **`rawdata-client-api`** (`io.descoped.rawdata.api`) is the only module an application compiles against. It holds:
@@ -44,6 +47,8 @@ topic and its one writer.
 - **The providers** depend on the API, and `filesystem`, `gcs` and `s3` also on the Avro engine, which is not a
   provider itself. No provider depends on another one's
   internals.
+- **`rawdata-bridge`** runs a client for an application in another language, and the **language clients** in
+  `clients/` talk to it; see [the bridge and the language clients](#the-bridge-and-the-language-clients).
 
 ## Finding a provider
 
@@ -176,3 +181,17 @@ closed object throws `RawdataClosedException`, except `isClosed` and `close`.
 starts a consumer after the target's last id and runs `RawdataCopy.copy` with the target's limits, which publishes in
 batches with the source's ids, each in calls that fit the target's publish limit. Because the ids are kept and the target is written in the source's read order, a copy that stopped can be run
 again.
+
+## The bridge and the language clients
+
+`RawdataBridge` runs one `RawdataClient` in a process of its own, for an application in Rust, Python, TypeScript or
+Go. Each language client (`clients/rust`, `clients/python`, `clients/typescript`, `clients/go`) starts the bridge as a
+child process, writes requests to its standard input and reads answers from its standard output, each a
+length-delimited protobuf message of
+[`rawdata_bridge.proto`](../rawdata-bridge/src/main/proto/rawdata_bridge.proto). The bridge makes the calls on the
+Java client of the configured provider, so every provider behaves through it as it does in Java. Its `Flush` request
+calls `AvroRawdataClient.flush`, which is why the bridge depends on the Avro engine at compile time.
+
+The module's `bridge` provider is the bridge's client in Java, and the TCK runs through it unchanged. The language
+clients are not Maven modules: each is built with its own toolchain and tested against the bridge built from the same
+commit. See [rawdata-bridge](modules/rawdata-bridge.md) and [Using rawdata from other languages](languages.md).

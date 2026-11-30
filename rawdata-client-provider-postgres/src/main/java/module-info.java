@@ -1,6 +1,6 @@
 /**
- * The {@code postgres} provider: topics in PostgreSQL 18, in three shared tables keyed by topic. Exports nothing; the
- * provider is found through the API module's {@code uses}.
+ * The {@code postgres} provider: topics in PostgreSQL 18, each in tables of its own, numbered by the registry
+ * {@code rawdata_topic}. Exports nothing; the provider is found through the API module's {@code uses}.
  */
 module io.descoped.rawdata.provider.postgres {
     requires java.sql;

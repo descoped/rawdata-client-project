@@ -138,9 +138,9 @@ have). While a client that saw the marker runs, a storage folder without it fail
 mount that dropped and left its empty mount point, or a folder emptied by hand. A client that cannot write the folder
 (a reader on a read-only folder) neither writes nor needs the marker. Do not remove the marker. The marker cannot
 tell a client that starts on a mount point that has already dropped: it finds no marker, writes one into the empty
-folder, and reads empty topics. Check the mount before starting a client after a restart. Several clients, in one process or
-in many, may point at the same storage folder: each reads every topic in it, and one of them writes each topic (see [one
-writer per topic](#one-writer-per-topic)).
+folder, and reads empty topics. Check the mount before starting a client after a restart. Several clients, in one
+process or in many, may point at the same storage folder: each reads every topic in it, and one of them writes each
+topic (see [one writer per topic](#one-writer-per-topic)).
 
 ### The topic folder
 
@@ -257,8 +257,8 @@ is read from the file that was opened, or fails. On every read the store checks 
 file: the same file key (the inode on Linux and macOS; Java gives no file key on Windows), the same size and the same
 modification time. The size and time are checked as well because a file system may give a new file a deleted file's
 inode. The provider never replaces a segment, so this only fails when someone changed the files by hand. The reader
-then gets an `IOException` ("is no longer the file that was opened"), which the consumer reports as a
-`RawdataException`, instead of a mix of two files.
+then gets an `IOException` ("is no longer the file that was opened", "was removed while it was read" or "is shorter
+than when it was opened"), which the consumer reports as a `RawdataException`, instead of a mix of two files.
 
 ### One writer per topic
 
@@ -306,7 +306,8 @@ publish(m1, m2)                                   background upload thread
 3. A background thread uploads sealed windows one at a time, in segment order: the store writes the temporary file and
    links it to the segment's name. Then the sealed window is removed.
 4. Publishing goes on in a new window meanwhile. If `avro-file.max.pending-uploads` sealed windows already wait,
-   `publish` waits too.
+   `publish` waits too, or fails fast, writing nothing, while uploads keep failing (see
+   [Avro engine: failures](rawdata-client-provider-avro.md#failures)).
 
 The upload window, its timers, the limit on concurrent uploads and recovery after a crash belong to the Avro engine and
 are the same for `gcs` and `s3`. They are described in full on the [Avro
@@ -357,16 +358,15 @@ marker checks both when it starts, before it writes the marker: it links and mov
 removes it, and fails `RawdataClient.create` with `RawdataException` ("cannot hold a store: … its file system needs
 hard links and atomic moves") if either is missing, as on FAT32 and exFAT, so nothing is published before the store
 is known to work. A folder that already has the marker is not probed again, so a folder copied with its marker to a
-file system without hard links fails at its first upload instead. A folder the process cannot write is not probed. The provider is built and tested for local file systems; network file systems are not tested.
+file system without hard links fails at its first upload instead. A folder the process cannot write is not probed.
+The provider is built and tested for local file systems; network file systems are not tested.
 
 The temporary file and the segment are in the same topic folder, so the link never crosses a file system.
 
 ## Configuration
 
-Pass these keys in the map given to `RawdataClient.create`. Values are read strictly, as
-[dynamic-configuration](https://github.com/descoped/dynamic-configuration) reads them: numbers are whole numbers with
-no spaces or units (`60`, not `60s` or ` 60`); a default covers a missing key, never a malformed value; every error
-is an `IllegalArgumentException` that names its key.
+Pass these keys in the map given to `RawdataClient.create`. Values are read strictly, as the Avro engine reads every
+value (see [Avro engine: configuration](rawdata-client-provider-avro.md#configuration)).
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -374,32 +374,21 @@ is an `IllegalArgumentException` that names its key.
 | `filesystem.storage-folder` | required | the folder of the topics; created with its parents if missing; a relative path is resolved against the working directory |
 | `local-temp-folder` | required | where producers buffer, one folder per topic; a local disk |
 | `listing.min-interval-seconds` | `1` | how often a waiting consumer looks for the next segment, in whole seconds; `0` as often as `receive` asks (at least 10 ms apart) |
-| `avro-file.max.seconds` | `60` | the longest a window stays open before it is uploaded |
-| `avro-file.max.bytes` | `67108864` (64 MiB) | the size at which a window closes; at most 1 GiB |
-| `avro-file.sync.interval` | `524288` (512 KiB) | the block size Avro's buffer is sized for; every publish call ends its own block, written to the file; the file is forced to disk every this many bytes |
-| `avro-file.max.pending-uploads` | `4` | sealed windows that may wait for upload before `publish` waits |
-| `avro-file.close-timeout-seconds` | `30` | the longest `close()` of a producer or the client waits for the uploads |
-| `avro-file.upload.max-concurrency` | `16` | the most uploads of a client at once, across its topics |
-| `avro-file.upload.circuit-breaker.failures` | `3` | uploads in a row that must fail, each after the store's retries, before the client's circuit breaker opens |
-| `avro-file.upload.circuit-breaker.open-seconds` | `30` | how long an open breaker holds every upload of the client back before it tries one again |
 
-Every `avro-file.*` value must be 1 or more; `listing.min-interval-seconds` must be 0 or more.
-`filesystem.storage-folder` and `local-temp-folder` must not be blank. The `avro-file.*` keys are explained,
-with advice on tuning them, in [Avro engine: configuration](rawdata-client-provider-avro.md#configuration).
+`filesystem.storage-folder` and `local-temp-folder` must not be blank; `listing.min-interval-seconds` must be 0 or
+more. `FilesystemRawdataClientInitializer.configurationKeys()` reports the two required keys.
 
-`FilesystemRawdataClientInitializer.configurationKeys()` reports the two required keys,
-`filesystem.storage-folder` and `local-temp-folder`.
+The provider also reads:
 
-### Choosing values
+- the upload window's keys (`avro-file.max.seconds`, `avro-file.max.bytes`, `avro-file.sync.interval`,
+  `avro-file.max.pending-uploads`, `avro-file.close-timeout-seconds`, `avro-file.upload.max-concurrency`,
+  `avro-file.upload.circuit-breaker.failures`, `avro-file.upload.circuit-breaker.open-seconds`), with their defaults
+  and advice on choosing values, in [Avro engine: configuration](rawdata-client-provider-avro.md#configuration);
+- the limits of every provider, `rawdata.limits.max-position-bytes` and `rawdata.limits.max-publish-bytes` (see
+  [the contract](../contract.md)).
 
-- **Latency.** Consumers see a message at most about `avro-file.max.seconds` after it was published, plus the poll
-  interval for consumers of other clients. Lower `avro-file.max.seconds` for fresher data; each window becomes one
-  file, so lower values give more, smaller segments.
-- **Memory.** A running upload holds its whole window in memory, so uploads may take up to
-  `avro-file.upload.max-concurrency` × `avro-file.max.bytes` of heap (1 GiB at the defaults). Lower either for a small
-  heap.
-- **Shutdown.** Keep `avro-file.close-timeout-seconds` below the time your platform gives a process to stop, so that
-  `client.close()` returns before the process is killed.
+It does not read `retry.max-seconds`, the retry time of `gcs` and `s3`: the store does not retry a file system call.
+An upload that fails is tried again later by the engine, through its circuit breaker.
 
 ## Failure modes and troubleshooting
 
@@ -407,19 +396,20 @@ with advice on tuning them, in [Avro engine: configuration](rawdata-client-provi
 |---|---|---|
 | `IllegalArgumentException: Provider 'filesystem' is missing configuration: [filesystem.storage-folder, local-temp-folder]` | a required key is missing (the list names the missing ones) | add the key |
 | `IllegalArgumentException: Missing configuration 'filesystem.storage-folder'` (or `'local-temp-folder'`) | a required key is blank | give it a value |
-| `IllegalArgumentException: Configuration 'avro-file.max.seconds' must be a whole number: '60s'` | a malformed number | write whole numbers only |
 | `RawdataException: Cannot create the storage folder <folder>` at `RawdataClient.create` | the folder cannot be created: no permission, or a regular file in the path | fix the path or its permissions |
 | `RawdataException` mentioning `the storage folder does not exist`, or `lost its .rawdata-store file`, while a client runs | the storage folder was removed, emptied, or its mount dropped | restore or remount it; the windows not uploaded are kept in the buffer and uploaded once it is back |
-| Messages are not visible right after `publish` | they are in the open window | close the producer, wait `avro-file.max.seconds`, or call `AvroRawdataClient.flush(topic)` in tests |
 | `RawdataException: The buffer folder <folder> of topic '<topic>' is in use by another client` | another client, in this JVM or another process, writes the topic from the same `local-temp-folder` | write each topic from one client; give each process a buffer folder of its own |
 | `RawdataWriterConflictException: Another client published to topic '<topic>'` | another process wrote the topic, with a buffer folder of its own | stop the second writer; a client created after it stopped starts from the topic's end. The windows set aside are kept as `*.invalid` in the buffer folder |
-| `IllegalArgumentException: A metadata key is at most 127 bytes in UTF-8` | the key is over the limit of every provider | use a key of at most 127 bytes |
-| `RawdataException` with "Uploading segment … failed" (for example, permission denied) | the store could not write the segment | fix the folder; the sealed windows stay in the buffer folder and are uploaded once it works, nothing is lost |
-| `RawdataException` with "is no longer the file that was opened" | a segment was replaced or removed by hand while it was read | do not change segment files; the provider never does |
+| A WARNING log "Uploading segment … of topic … failed (… in a row); it stays in … and is tried again" | the store could not write the segment, for example a `segments/` folder without write permission | fix the folder; the sealed windows stay in the buffer folder, the client tries them again, and a writer started later uploads them. While uploads keep failing, `flush`, `close` and a `publish` over `avro-file.max.pending-uploads` throw `RawdataException` "The store is unavailable: …" |
+| `RawdataException` with "is no longer the file that was opened" or "was removed while it was read" | a segment was replaced or removed by hand while it was read | do not change segment files; the provider never does |
 | `.*.tmp` files in a topic folder | a writer crashed between writing a file and linking or moving it | delete them; nothing reads them |
 | `*.invalid` files in the buffer folder | windows set aside after a writer conflict, or a crash leftover that no longer belongs after the topic's end | inspect them (they are Avro files) and delete them when you are sure they are not needed |
 | `RawdataException: The storage folder … cannot hold a store` at `RawdataClient.create` | the folder is on a file system without hard links or atomic moves, such as FAT32 or exFAT on a USB stick or SD card | put the storage folder on a file system with both |
 | A DEBUG line "Snappy was not available" from `org.apache.avro.file.CodecFactory` | Avro looks for optional codecs when it starts | nothing: segments are uncompressed and need no codec |
+
+Failures of the engine that are the same in `gcs` and `s3` (messages not yet visible, a `publish` that blocks, a
+`close()` that times out, malformed configuration values) are in
+[Avro engine: troubleshooting](rawdata-client-provider-avro.md#troubleshooting).
 
 **Do not edit, rename or delete segments by hand while the topic is in use.** The engine relies on segments numbered
 without gaps and never changed. Deleting a topic means deleting its folder in the storage folder (and in the buffer
@@ -438,8 +428,9 @@ provider (so that the store contract can reach the package-private `FilesystemAv
 | Test | What it checks |
 |---|---|
 | [`FilesystemContractTest`](../../rawdata-client-provider-filesystem/src/test/java/io/descoped/rawdata/provider/filesystem/test/FilesystemContractTest.java) | the whole provider contract (`AvroClientContractTest`, which extends `RawdataClientContractTest`), with a storage folder that cannot exist (one inside a regular file) |
-| [`FilesystemStoreContractTest`](../../rawdata-client-provider-filesystem/src/test/java/io/descoped/rawdata/provider/filesystem/FilesystemStoreContractTest.java) | the `AvroStore` contract (`AvroStoreContractTest`), with a storage folder that is gone; that an opened segment is pinned to its file, that `exists` throws when the file system fails, and that a taken segment answers false and leaves no temporary file |
-| [`FilesystemProviderTest`](../../rawdata-client-provider-filesystem/src/test/java/io/descoped/rawdata/provider/filesystem/test/FilesystemProviderTest.java) | the files on disk: the layout, the Avro schema of a segment, metadata keys that are any string, the configuration checks, recovery of sealed windows a crash left behind, a failed upload that leaves no temporary file, and a storage folder removed while the client runs, which fails and is not created again |
+| [`FilesystemStoreContractTest`](../../rawdata-client-provider-filesystem/src/test/java/io/descoped/rawdata/provider/filesystem/FilesystemStoreContractTest.java) | the `AvroStore` contract (`AvroStoreContractTest`), with a storage folder that is gone; that a marked folder that lost its `.rawdata-store` fails as a missing store, that a file system without hard links fails at the start, that a read-only folder is left as it is, that an opened segment is pinned to its file, that `exists` throws when the file system fails, and that a taken segment answers false and leaves no temporary file |
+| [`FilesystemProviderTest`](../../rawdata-client-provider-filesystem/src/test/java/io/descoped/rawdata/provider/filesystem/test/FilesystemProviderTest.java) | the files on disk: the layout, the Avro schema of a segment, metadata keys that are any string, the configuration checks, recovery of sealed windows a crash left behind, a failed upload that leaves no temporary file and keeps its windows for the next writer, and a storage folder removed while the client runs, which fails and is not created again |
+| [`FilesystemPublishBenchmarkTest`](../../rawdata-client-provider-filesystem/src/test/java/io/descoped/rawdata/provider/filesystem/test/FilesystemPublishBenchmarkTest.java) | not a test: publish calls per second with one 1 KiB message per call, on 1, 4, 16 and 64 threads and with 64 `publishAsync` calls in flight; skipped unless `-Drawdata.bench=true` is set; run it alone with `-Dtest=FilesystemPublishBenchmarkTest` |
 
 The JPMS smoke test (`src/it/jpms/run.sh`) also round-trips a topic through `filesystem` with everything on the
 module path and with everything on the class path.
@@ -507,16 +498,16 @@ Tips:
 |---|---|
 | `public FilesystemRawdataClientInitializer()` | called by the service loader |
 | `Set<String> configurationKeys()` | `filesystem.storage-folder` and `local-temp-folder` |
-| `RawdataClient initialize(Map<String, String> configuration)` | reads the keys, creates the storage folder, and returns an `AvroRawdataClient` on a `FilesystemAvroStore`; throws `IllegalArgumentException` for bad configuration and `RawdataException` if the folder cannot be created |
+| `RawdataClient initialize(Map<String, String> configuration)` | reads the keys, creates the storage folder, probes and marks it if it can write it, and returns an `AvroRawdataClient` on a `FilesystemAvroStore`; throws `IllegalArgumentException` for bad configuration and `RawdataException` if the folder cannot be created or cannot hold a store |
 
 `FilesystemAvroStore` implements `AvroStore` (in the Avro engine):
 
 | Method | On the file system |
 |---|---|
 | `boolean create(String topic, long segment, byte[] content)` | temporary file, then `Files.createLink` to `segments/<19 digits>.avro`; `false` if the name exists with other bytes |
-| `Optional<Segment> open(String topic, long segment)` | reads the file's attributes; each `read(offset, length)` checks file key, size and modification time |
-| `boolean exists(String topic, long segment)` | `Files.exists` on the segment's name |
-| `Set<String> metadataNames(String topic)` | the file names in `metadata/`, empty if the folder is missing |
+| `Optional<Segment> open(String topic, long segment)` | reads the file's attributes, empty if there is no such segment; each `read(offset, length)` checks file key, size and modification time |
+| `boolean exists(String topic, long segment)` | reads the segment's attributes; `false` only for a missing file in a storage folder that is there, any other failure is thrown |
+| `Set<String> metadataNames(String topic)` | the file names in `metadata/`, empty if the topic has no `metadata/` folder |
 | `Optional<byte[]> readMetadata(String topic, String name)` | reads `metadata/<name>` |
 | `void writeMetadata(String topic, String name, byte[] value)` | temporary file, then an atomic move over `metadata/<name>`; `IllegalArgumentException` for a name over 255 characters |
 | `void deleteMetadata(String topic, String name)` | `Files.deleteIfExists` |

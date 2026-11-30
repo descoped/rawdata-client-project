@@ -21,7 +21,7 @@ This page also covers `rawdata-client-project`, the parent POM of every module, 
 | groupId | `io.descoped.rawdata` |
 | artifactId | `rawdata-client-bom` |
 | packaging | `pom` (import it with `<type>pom</type>` and `<scope>import</scope>`) |
-| version | the rawdata release, for example `3.0.0`; every module of a release has the same version |
+| version | the rawdata release, for example `3.1.0`; every module of a release has the same version |
 | JPMS module | none: a BOM holds no classes |
 
 ## Quick start
@@ -92,7 +92,8 @@ it may not even load.
 
 ### What the BOM manages
 
-Exactly seven artifacts, every library module of the reactor (see [`pom.xml`](../../rawdata-client-bom/pom.xml)):
+Exactly seven artifacts, every module with code that is published to Maven Central (see
+[`pom.xml`](../../rawdata-client-bom/pom.xml)). The parent POM and the BOM are published too, but hold no code:
 
 | Artifact | What it is | Typical scope |
 |---|---|---|
@@ -102,15 +103,19 @@ Exactly seven artifacts, every library module of the reactor (see [`pom.xml`](..
 | `rawdata-client-provider-gcs` | provider `gcs`, Avro files in a Google Cloud Storage bucket | runtime |
 | `rawdata-client-provider-s3` | provider `s3`, Avro files in an Amazon S3 bucket | runtime |
 | `rawdata-client-provider-avro` | the Avro engine that `filesystem`, `gcs` and `s3` share; not a provider | none: it comes with them |
-| `rawdata-client-tck` | the TCK, the provider contract as JUnit 6 tests; brings JUnit's API at compile scope | test |
+| `rawdata-client-tck` | the TCK, the provider contract as JUnit 6 tests; brings `junit-jupiter-api`, `junit-jupiter-params` and the Avro engine at compile scope | test |
 
-You rarely list `rawdata-client-provider-avro` yourself: the three Avro providers depend on it. It is in the BOM so
-that its version is managed too when something else in your tree brings it, or when you write an `AvroStore` of your
-own.
+You rarely list `rawdata-client-provider-avro` yourself: the three Avro providers and the TCK depend on it. It is in
+the BOM so that its version is managed too when something else in your tree brings it, or when you write an
+`AvroStore` of your own.
 
-`rawdata-copy-util` is **not** in the BOM. It is a program, not a library: it is distributed as
-`rawdata-copy-<version>.zip` on the GitHub release and is not published to Maven Central. See
-[rawdata-copy-util](rawdata-copy-util.md).
+Three modules of the reactor are **not** in the BOM, and none of them is published to Maven Central:
+
+- `rawdata-copy-util`, a program, distributed as `rawdata-copy-<version>.zip` on the GitHub release; see
+  [rawdata-copy-util](rawdata-copy-util.md).
+- `rawdata-bridge`, a program, distributed as `rawdata-bridge-<version>.zip` on the GitHub release; see
+  [rawdata-bridge](rawdata-bridge.md).
+- `rawdata-client-coverage`, which only builds the reactor's coverage report.
 
 ### Why the BOM manages only rawdata modules
 
@@ -118,8 +123,8 @@ The BOM does not pin slf4j, Jackson, Avro, HikariCP, pgjdbc or any other library
 its own versions of these, and a BOM that pinned them would override your choices wherever you import it, often
 silently. So the root POM keeps every third-party version in a property (`slf4j.version`, `jackson.version`, …), not
 in `dependencyManagement`. The BOM inherits from the root POM; had the root POM a `dependencyManagement`, the BOM
-would inherit it and pass it on to every importer. Checked with `help:effective-pom`: the BOM's effective
-`dependencyManagement` holds the seven rawdata artifacts and nothing else.
+would inherit it and pass it on to every importer. The root POM has none, so the BOM's `dependencyManagement` holds
+the seven rawdata artifacts and nothing else.
 
 The libraries still arrive with sensible versions, as ordinary transitive dependencies of the modules. Each module's
 compile and runtime tree has one version of each library, the newest stable when the release was made, and the build
@@ -139,6 +144,7 @@ What it holds, and what that means for you:
 |---|---|
 | the release version, shared by every module | yes, through the BOM's `${project.version}` |
 | licence (Apache 2.0), SCM, developers | as metadata of each published POM |
+| the repository `https://maven.descoped.io/`, SNAPSHOTs only | yes: Maven reads it from the parent; see [Dependencies](../dependencies.md#the-rules) |
 | dependency versions as properties (`slf4j.version`, …) | no: properties are not imported, and they only fix the versions the modules were built with |
 | `maven.compiler.release` 17, `-Xlint:all -Werror`, Javadoc doclint | no: build settings of this repository |
 | the enforcer (Java 17, Maven `[3.6.3,4)`, `dependencyConvergence`) | no |
@@ -183,7 +189,7 @@ The BOM has no configuration keys. The only choice is its version.
 | Symptom | Cause and fix |
 |---|---|
 | `'dependencies.dependency.version' for io.descoped.rawdata:… is missing` | The BOM is not imported, or it is under `<dependencies>` instead of `<dependencyManagement>`, or `<type>pom</type>` or `<scope>import</scope>` is missing. |
-| Maven cannot resolve `rawdata-copy-util` | It is not on Central and not in the BOM. Download the zip from the GitHub release. |
+| Maven cannot resolve `rawdata-copy-util` or `rawdata-bridge` | Neither is on Central or in the BOM. Download its zip from the GitHub release. |
 | A rawdata module shows a different version in `dependency:tree` | Something manages it before the BOM: an entry of your own in `dependencyManagement`, or another BOM imported earlier. Remove it, or list the rawdata BOM first. |
 | A library (slf4j, Jackson, …) has a version you did not expect | The BOM does not manage it. Maven took the nearest declaration in your tree. Declare the version you want yourself; add the enforcer's `dependencyConvergence` to your build to catch conflicts. |
 | Gradle ignores the BOM | It was added as a plain dependency. Use `platform(...)` (or `enforcedPlatform(...)` to override versions other libraries ask for). |
@@ -197,7 +203,8 @@ The BOM has no tests of its own; it has no code. The reactor builds it with ever
 ./mvnw -N -f rawdata-client-bom/pom.xml help:effective-pom
 ```
 
-When a module is added to the reactor, it is added to the BOM by hand, unless it is a program like the copy tool.
+When a module is added to the reactor, it is added to the BOM by hand, unless it is not published to Maven Central
+(the root POM's `central` profile lists those in `excludeArtifacts`).
 
 In your application, a test of the BOM import is `mvn dependency:tree` (or Gradle's `dependencies`) showing one
 rawdata version. To test your code against the client, add `rawdata-client-tck` at test scope through the BOM, or
@@ -222,4 +229,5 @@ use the `memory` provider in `rawdata-client-api`; see [rawdata-client-tck](rawd
   [rawdata-client-provider-avro](rawdata-client-provider-avro.md),
   [rawdata-client-provider-filesystem](rawdata-client-provider-filesystem.md),
   [rawdata-client-provider-gcs](rawdata-client-provider-gcs.md),
-  [rawdata-client-provider-s3](rawdata-client-provider-s3.md), [rawdata-copy-util](rawdata-copy-util.md)
+  [rawdata-client-provider-s3](rawdata-client-provider-s3.md), [rawdata-copy-util](rawdata-copy-util.md),
+  [rawdata-bridge](rawdata-bridge.md)

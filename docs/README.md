@@ -17,7 +17,9 @@ What changed in each release is in the [CHANGELOG](../CHANGELOG.md).
    you have not used the client before.
 2. [Concepts](concepts.md): every idea the API rests on, in one place: topics, messages, ids and order, producers,
    consumers, cursors, metadata, the one writer of a topic, visibility and durability, closing.
-3. [Logging and the module path](logging-and-the-module-path.md): how to route the client's logging into your
+3. [Other languages](languages.md): how an application in Rust, Python, TypeScript or Go uses the client through
+   the bridge, the four clients side by side, and what costs what.
+4. [Logging and the module path](logging-and-the-module-path.md): how to route the client's logging into your
    application's, and how to run it as a JPMS module.
 
 ## Modules

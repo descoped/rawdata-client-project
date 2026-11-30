@@ -28,8 +28,7 @@ If you want to copy topics from your own Java code instead, you do not need this
 
 The tool is a program, not a library. It is **not** published to Maven Central and **not** in `rawdata-client-bom`:
 the root POM leaves it out of the Central bundle. Each release gets a zip on its GitHub release page, built from
-the release tag by the `Release` workflow (see [Releasing](../../RELEASING.md)). Its SNAPSHOT jar is published to
-`https://maven.descoped.io/` with the other modules; the zip is made for releases only.
+the release tag by the `Release` workflow (see [Releasing](../../RELEASING.md)).
 
 The zip holds one folder:
 
@@ -152,7 +151,8 @@ source messages that are not copied yet, and the next copy, which starts after t
 By default a copy starts at the beginning of the source topic. `--from-id <uuid>` starts at that id, inclusive.
 `--from-time <time>` starts at the first message written at or after a time, given as an ISO-8601 instant
 (`2026-11-01T00:00:00Z`, or with an offset such as `+01:00`) or as milliseconds since 1970-01-01T00:00Z. A time becomes
-the id `RawdataIds.beginningOf(time)`, the smallest id of that millisecond. The two options cannot be combined.
+the id `RawdataIds.beginningOf(time)`, the smallest id of that millisecond. A time must lie between 1970 and the year
+10889, the range of an id's 48-bit milliseconds. The two options cannot be combined.
 
 A start point never takes the copy back before the target's end:
 
@@ -171,17 +171,16 @@ then has a gap compared with the source, which is what you asked for.
 
 The tool reads the source in batches of up to `--batch-size` messages (default 1000) and publishes each batch to the
 target in as few `publish` calls as the target's publish limit allows (`rawdata.limits.max-publish-bytes` under
-`target.`), usually one. A call is written whole or not at all, so the target never holds part of a call. A message
-too large for the target's limits stops the copy with an error.
-Memory use is bounded by one batch, plus what the target provider buffers (see below).
+`target.`). A call is written whole or not at all, so the target never holds part of a call. A message too large for
+the target's limits stops the copy with exit status 3. Memory use is bounded by one batch, plus what the target
+provider buffers.
 
 What a batch becomes in the target depends on the provider:
 
 - `postgres` writes each publish in one transaction; a batch is durable when the publish returns.
-- `filesystem`, `gcs` and `s3` append each publish to the topic's open upload window, an Avro file in
-  `local-temp-folder`, and upload the window as one segment when it is `avro-file.max.seconds` old (default 60),
-  as large as `avro-file.max.bytes` (default 64 MiB), or when the producer closes. A segment can therefore hold many
-  batches. See [The upload window](rawdata-client-provider-avro.md#upload-window).
+- `filesystem`, `gcs` and `s3` append each publish to the topic's open
+  [upload window](rawdata-client-provider-avro.md#upload-window) in `local-temp-folder`, and upload the window as one
+  segment when it closes, so a segment can hold many batches.
 
 ### The idle timeout: when a copy is done
 
@@ -215,11 +214,11 @@ Scripts can rely on these: retry on 1, fix the command on 2, fix the cause on 3.
 
 ```mermaid
 flowchart TD
-    A[parse arguments] -->|wrong| U[exit 2]
-    A --> B[read the configuration file]
-    B -->|unreadable| U
+    A[parse arguments] -->|wrong| U[usage, exit 2]
+    A --> B[read and check the configuration file]
+    B -->|"unreadable, keys with neither prefix, no provider key"| U
     B --> C["open the source client (source.*), then the target client (target.*)"]
-    C -->|no provider key, provider refuses| U
+    C -->|"unknown provider, provider refuses its keys"| V[exit 2, without the usage]
     C -->|store does not answer| X
     C --> D{next topic}
     D -->|none left| OK[close both clients, exit 0]
@@ -233,6 +232,7 @@ flowchart TD
     R --> D
     G -->|exception| X[print the error, close both clients, exit 1]
     G -->|"target refuses: limits, duplicate id, another writer"| Y[print the error, close both clients, exit 3]
+    H -->|another writer| Y
     H -->|exception| X
     M -->|exception| X
 ```
@@ -247,9 +247,10 @@ Step by step, for each run:
    limits (`rawdata.limits.*`) below the source's print a warning: what fits is copied, and a message that does not
    fit stops the copy with exit status 3.
 3. **Clients.** The source client is created, then the target client. A provider that does not exist or refuses its
-   part (a missing or malformed key) is a usage error, `The source configuration is refused: ...`, exit status 2. A
-   store that does not answer is `Cannot open the source store: ...; run again to continue`, exit status 1, without
-   the usage text, since the arguments were right.
+   part (a missing or malformed key) is `The source configuration is refused: ...` (or `target`) with the provider's
+   causes, exit status 2, without the usage text. A store that does not answer is
+   `Cannot open the source store: ...; run again to continue` (or `target`), exit status 1, also without the usage
+   text, since the arguments were right.
 4. **Per topic.** For each topic in the order given:
    1. The target's producer is opened, then the target topic's last message is read: with a producer, it includes
       windows a killed earlier run left in the upload buffer, which the producer uploads. The start rule in the table
@@ -264,8 +265,8 @@ Step by step, for each run:
    4. With `--metadata`, the entries are copied.
    5. One report line goes to standard output.
 5. **The end.** Both clients are closed, the target first, each on its own, and the tool exits. A failure to close
-   the target (its uploads did not finish) is printed and makes the exit status 1; a failure to close the source is
-   printed only.
+   the target (its uploads did not finish) is printed and turns an exit status of 0 into 1; a failure to close the
+   source is printed only.
 
 The first failure ends the run. The error goes to standard error as `rawdata-copy: <source> -> <target>: copy failed;
 run again to continue: <type>: <message>`, followed by an indented `caused by:` or `suppressed:` line for each cause and
@@ -288,9 +289,10 @@ The words are singular for 1 (`1 message`, `1 metadata entry`).
 ### One writer per topic
 
 Only one process writes a topic (see [One writer per topic](../contract.md#one-writer-per-topic)). During a copy, that
-process is the tool. If another process writes the target topic while the tool copies it, the target provider detects
-it on the next publish and throws `RawdataWriterConflictException`; the tool reports the copy as refused (status 3).
-The source may have its own writer while you copy: the tool only reads it.
+process is the tool. If another process writes the target topic while the tool copies it, the target provider throws
+`RawdataWriterConflictException`: `postgres` from that publish, `filesystem`, `gcs` and `s3` from a later publish or
+from closing the producer, when a window opens or uploads. The tool reports the copy as refused (status 3). The
+source may have its own writer while you copy: the tool only reads it.
 
 ### Visibility of the source
 
@@ -327,7 +329,8 @@ target.postgres.driver.database=rdc
 ```
 
 ```sh
-java -jar rawdata-copy-<version>/rawdata-copy-util-<version>.jar --config copy.properties --metadata topic-a topic-b:renamed
+java -jar rawdata-copy-<version>/rawdata-copy-util-<version>.jar \
+    --config copy.properties --metadata topic-a topic-b:renamed
 ```
 
 The `gcs`, `filesystem` and `s3` providers need `local-temp-folder` even when they are only read, because the client
@@ -350,9 +353,9 @@ java -p rawdata-copy-<version>/rawdata-copy-util-<version>.jar:rawdata-copy-<ver
 ```
 
 Give the JVM a heap that fits the target: a `filesystem`, `gcs` or `s3` target holds each running upload in memory,
-up to
-`avro-file.upload.max-concurrency` × `avro-file.max.bytes` (1 GiB at the defaults), for example `java -Xmx2g -jar ...`,
-or lower those keys in the `target.` part.
+up to `avro-file.upload.max-concurrency` × `avro-file.max.bytes` (1 GiB at the defaults; see
+[Choosing values](rawdata-client-provider-avro.md#choosing-values)). Raise the heap, for example
+`java -Xmx2g -jar ...`, or lower those keys in the `target.` part.
 
 ## Configuration
 
@@ -363,8 +366,8 @@ or lower those keys in the `target.` part.
 | `--config <file>` | required | the properties file with the `source.` and `target.` parts |
 | `--metadata` | off | also copy each topic's metadata entries, overwriting target entries with the same key |
 | `--from-id <uuid>` | the beginning | start at this id, inclusive; must be a UUIDv7 |
-| `--from-time <time>` | the beginning | start at this time: an ISO-8601 instant or epoch milliseconds |
-| `--batch-size <n>` | `1000` | the most messages per publish to the target; 1 to 2147483647 |
+| `--from-time <time>` | the beginning | start at this time: an ISO-8601 instant or epoch milliseconds, 1970 to the year 10889 |
+| `--batch-size <n>` | `1000` | the most messages read from the source at a time, and so per publish to the target; 1 to 2147483647 |
 | `--idle-timeout-ms <ms>` | `1000` | stop a topic when the source has had nothing new for this long; 1 to 2147483647 |
 | `--help`, `-h` | | print the usage and exit with 0 |
 | `<topic>` or `<source>:<target>` | at least one | the topics to copy, in order |
@@ -427,6 +430,11 @@ wrong. The usage follows the message.
 **Exit 2, `--from-id is not a UUIDv7`.** Rawdata ids are UUIDv7. Take the id from a message (`RawdataMessage.id()`) or
 a report line, or use `--from-time`.
 
+**Exit 2, `--from-time is neither an ISO-8601 instant nor epoch milliseconds` or `--from-time is outside what an id
+holds`.** Give an instant such as `2026-11-01T00:00:00Z`, or milliseconds since 1970, up to the year 10889.
+
+**Exit 2, `Cannot read the configuration <file>`.** The file given with `--config` does not exist or cannot be read.
+
 **Exit 2, `The configuration has no target.rawdata.client.provider`, or `keys that start with neither source. nor
 target.`.** A part of the file is missing or a prefix is misspelt. Every source key starts with `source.` and every
 target key with `target.`.
@@ -435,17 +443,18 @@ target key with `target.`.
 does not exist or refused its part of the configuration (a missing required key such as `local-temp-folder` or
 `postgres.driver.user`, a malformed number). The rest of the message is the provider's.
 
-**Exit 1, `Cannot open the source store: ...; run again to continue`.** The store did not answer when the client was
-created (a database that is down, credentials that could not be fetched). Run again once it answers.
+**Exit 1, `Cannot open the source store: ...; run again to continue` (or `target`).** The store did not answer when
+the client was created (a database that is down, credentials that could not be fetched). Run again once it answers.
 
-**Exit 1, `<topic>: copy failed; run again to continue: ...`.** Something failed during the copy of that topic that
-may pass: a read, a publish, an upload, or a metadata `put`. Run the same command again; it continues after what the
-target has. A `RawdataException` from closing an Avro-engine producer means the uploads did not finish within
+**Exit 1, `<source> -> <target>: copy failed; run again to continue: ...`.** Something failed during the copy of that
+topic that may pass: a read, a publish, an upload, or a metadata `put`. Run the same command again; it continues after
+what the target has. A `RawdataException` from closing an Avro-engine producer means the uploads did not finish within
 `avro-file.close-timeout-seconds`, or the store is unavailable (its circuit breaker is open); the windows not
 uploaded stay in the target's `local-temp-folder` and are uploaded by the next run. A damaged source segment also
 fails here; it fails again until the segment is repaired.
 
-**Exit 3, `<topic>: copy refused; running again fails the same way until the cause is fixed: ...`.** Typical causes:
+**Exit 3, `<source> -> <target>: copy refused; running again fails the same way until the cause is fixed: ...`.**
+Typical causes:
 
 - `RawdataWriterConflictException`: another process wrote the target topic. Find and stop it; there must be one
   writer.
@@ -457,7 +466,8 @@ fails here; it fails again until the segment is repaired.
   the target already holds is not a failure: copying it again is a no-op, so a run after a crash copies nothing
   twice.
 
-**Exit 1, `interrupted; run again to continue`.** The thread was interrupted while it waited for the source.
+**Exit 1, `<source> -> <target>: interrupted; run again to continue`.** The thread was interrupted while it waited for
+the source.
 
 **The process was killed (Ctrl-C, a timeout, an out-of-memory error).** The tool registers no shutdown hook. A
 `postgres` target has every batch that was published. A `filesystem`, `gcs` or `s3` target may have batches in its
@@ -488,16 +498,21 @@ the topic.
 `RawdataCopyTool.run` with in-memory output streams and checks the exit status, the report and the target:
 
 - copying two topics, one renamed, keeps every id and every field, in order;
+- messages that together exceed the target's publish limit are copied in calls that fit it;
 - a second run continues after the target's last id and copies only what is new, and a third copies nothing;
+- a run after a killed one, whose window was left in the target's upload buffer, resumes after that window and copies
+  each message once;
 - metadata is copied only with `--metadata`;
 - `--from-id`, `--from-time` as an instant and as epoch milliseconds start where they should;
 - a start point later than the target's last id wins, and an earlier one is ignored;
 - a copy from `filesystem` to PostgreSQL 18 (`postgres:18-alpine` through Testcontainers) keeps every field;
-- wrong arguments, a missing target part, keys with neither prefix, an unknown provider and an incomplete provider
-  configuration are usage errors (status 2); a store that does not answer at the start is status 1; a message the
+- wrong arguments (among them a `--from-time` outside an id's range), a missing target part, keys with neither
+  prefix, an unknown provider and an incomplete provider configuration are usage errors (status 2), the last two
+  without the usage text; a store that does not answer at the start is status 1; a message the
   target refuses is status 3, and lower target limits are warned about;
 - an empty source topic is said so on its report line;
 - a damaged source segment fails that topic with status 1, after the topics before it were copied;
+- the error line names a failure's causes and suppressed failures;
 - `java.util.logging` is bridged to slf4j once, with one handler on the root logger.
 
 The tests run on the class path, because Testcontainers' dependencies are automatic modules with split packages, and
@@ -507,8 +522,8 @@ need Docker for the PostgreSQL test:
 JAVA_HOME=<a JDK 17> ./mvnw -pl rawdata-copy-util -am verify
 ```
 
-With `-P coverage`, its coverage goes into the reactor's JaCoCo report, `rawdata-client-coverage/target/site/jacoco-aggregate`.
-See [Building and testing](../building-and-testing.md).
+With `-P coverage`, its coverage goes into the reactor's JaCoCo report,
+`rawdata-client-coverage/target/site/jacoco-aggregate`. See [Building and testing](../building-and-testing.md).
 
 ### Testing your own copy
 

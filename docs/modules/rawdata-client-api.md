@@ -133,6 +133,7 @@ from `io.descoped.spi:service-provider-api`) with a `@ProviderName` annotation:
 | `filesystem` | `rawdata-client-provider-filesystem` | Avro files in a local folder |
 | `gcs` | `rawdata-client-provider-gcs` | Avro files in a Google Cloud Storage bucket |
 | `s3` | `rawdata-client-provider-s3` | Avro files in an Amazon S3 bucket |
+| `bridge` | `rawdata-bridge` | the store of the provider a [bridge process](rawdata-bridge.md#the-bridge-provider) runs |
 
 Providers are swappable because every one passes the same contract tests, the TCK (see [Testing](#testing)).
 
@@ -161,7 +162,9 @@ A `RawdataMessage` is one immutable record in a topic:
 
 Build one with `RawdataMessage.builder()`, or start from an existing message with `message.copy()`.
 `RawdataMessage` is a sealed interface: the builder is the only way to make one, so a store can keep a message as it
-is, and two messages are `equals` when every field and every byte of content are equal.
+is. Two messages are `equals` when every field and every byte of content are equal; `equals` compares the content keys
+as a set. The unique-id rule is stricter: there, a message with its keys in another order is another message
+(`spi.RawdataDuplicates.same`).
 
 Content is copied in and out. `put` keeps a copy of your array, and `get` and `data()` return copies, so changing an
 array you published or read never changes the message or the store.
@@ -213,15 +216,10 @@ several producers on a topic: the client keeps them in one order.
 ### One writer per topic
 
 **Only one process writes a topic.** Within that process, any number of producers of its client may publish. Consumers
-may be anywhere. If a second process publishes to the topic anyway, the provider notices: a client remembers where it
-last wrote a topic (before it first writes, where the topic ended: in postgres at its first publish, in the Avro
-providers when its first producer of the topic is created), and a publish that finds more after that point
-throws `RawdataWriterConflictException`, which names the topic. From then on that client keeps failing to publish to
-the topic, so two writers never merge into one stream. A new client, created after the other writer stopped, starts
-from the topic's current end.
-
-This is a decision, not a limit to work around: nothing supports several processes keeping a common order. `memory`
-and `discard` keep nothing a second process could see, so they never throw it.
+may be anywhere. A provider that finds another process wrote the topic fails with `RawdataWriterConflictException`
+(`topic()` names it), and that client keeps failing to publish to the topic. When it is thrown depends on the
+provider; see [one writer per topic](../contract.md#one-writer-per-topic). `memory` and `discard` keep nothing a
+second process could see, so they never throw it.
 
 ### Consumer
 
@@ -277,11 +275,9 @@ of a shared store. A typical entry is a consumer's checkpoint, the id of the las
 | `put(key, value)` | writes, replacing any value; returns the metadata client |
 | `remove(key)` | removes; does nothing for a missing key; returns the metadata client |
 
-A key is any string without NUL or an unpaired surrogate, the empty string included, and case matters, of at most
-`RawdataMetadataClient.MAX_KEY_BYTES` (127) bytes of UTF-8 in every provider; a longer one is refused with
-`IllegalArgumentException`. A position and a publish call are at most the configured limits
-(`spi.RawdataLimits`: `rawdata.limits.max-position-bytes`, default 2000 bytes, and `rawdata.limits.max-publish-bytes`,
-default 256 MiB), checked when a call is published, in every provider. See the [contract](../contract.md).
+A key is any string without NUL or an unpaired surrogate, the empty string included, and case matters. It is at most
+`RawdataMetadataClient.MAX_KEY_BYTES` (127) bytes in UTF-8 in every provider. `get`, `put` and `remove` check the key
+with `RawdataMetadataClient.requireValidKey` and refuse a bad one with `IllegalArgumentException`.
 
 ### Closed state
 
@@ -314,15 +310,21 @@ sequenceDiagram
 1. `RawdataClient.create(configuration)` reads `rawdata.client.provider` (`RawdataClient.PROVIDER_KEY`). A missing or
    blank value throws `IllegalArgumentException`; a null map throws `NullPointerException`.
 2. It calls `ProviderConfigurator.configure(RawdataClientInitializer.class, name, configuration)` from
-   `service-provider-api`, which loads every `RawdataClientInitializer` with `ServiceLoader` and reads the
+   `service-provider-api`. That makes an unmodifiable copy of the configuration (a null key or value fails, see
+   step 6), loads every `RawdataClientInitializer` with `ServiceLoader`, and reads the
    `@ProviderName` of each class without instantiating it.
 3. If no provider has that name, it throws `ProviderException` with the names it found
    (`No provider named 'x'; available: [discard, memory]`). Two providers with one name, or a provider without
-   `@ProviderName`, also throw `ProviderException`.
-4. It instantiates the chosen initializer and checks that the configuration has every key in its
+   `@ProviderName` or with a blank one, also throw `ProviderException`.
+4. It instantiates only the chosen initializer and checks that the configuration has every key in its
    `configurationKeys()`; a missing one throws `IllegalArgumentException` naming the keys.
-5. It calls `initialize` with an unmodifiable copy of the whole configuration (null keys or values throw
-   `NullPointerException`). The provider reads its own keys; `memory` and `discard` read none.
+5. It calls `initialize` with the copy. The provider reads its own keys; `memory` and `discard` read only the
+   [limits](#configuration).
+6. An `IllegalArgumentException`, `RawdataException` or `ProviderException` passes through unchanged. Any other
+   `RuntimeException`, from the provider, its libraries or the copy of a configuration with a null key or value, is
+   wrapped in a `RawdataException` (`Starting the rawdata provider 'x' failed: ...`) with the cause kept, so a
+   provider that cannot start fails the same way in every provider (see
+   [starting a client](../contract.md#starting-a-client)).
 
 Discovery works on both paths. On the module path, the API module declares `uses RawdataClientInitializer`, so a
 provider module that no module `requires` is still resolved at startup. Each provider registers itself both with
@@ -367,36 +369,40 @@ A consumer never pushes. `receive(timeout, unit)` returns at once if a message i
   a message is published, or reads at once at the position a seek moved it to.
 - `postgres`, `filesystem`, `gcs` and `s3` extend [`PollingRawdataConsumer`](#the-spi-package): a receive reads a
   batch from the store, and if it finds nothing it waits for the provider's poll interval, or until a publish through
-  the same client, a seek or a close wakes it, and reads again. A message published by another process is seen on the next
-  poll.
+  the same client, a seek or a close wakes it, and reads again. A message published by another process is seen on
+  the next poll.
 
 `receiveUpTo(max, timeout)` calls `receive` with the timeout for the first message, then `receive` with a zero timeout
-until it has `max` or nothing more is available. If the consumer is closed or the thread interrupted after the first
-message, it returns what it has (with the interrupt flag set again), so a received message is never lost. Timeouts
-longer than `Integer.MAX_VALUE` milliseconds (about 24.8 days) are cut to that.
+until it has `max` or nothing more is available. If the consumer is closed, the thread interrupted or a read fails
+after the first message, it returns what it has (with the interrupt flag set again), so a received message is never
+lost; the next receive reads again, and fails again if the store still fails. Timeouts longer than
+`Integer.MAX_VALUE` milliseconds (about 24.8 days) are cut to that.
 
 A thread whose interrupt flag is set (an application stopping a worker) can still call the client: `producer`,
-`publish`, `flush`, `close`, `lastMessage`, a consumer's seek and metadata work as on any thread, in every provider,
-and the flag is kept.
-Only the waits that declare `InterruptedException` (`receive`, `receiveUpTo`) respond to it.
+`publish`, closing a producer or the client, `lastMessage`, a consumer by position and metadata work as on any thread,
+and the flag is kept (the TCK checks it for providers whose clients share a store). Only the waits that declare
+`InterruptedException` (`receive`, `receiveUpTo`) respond to it.
 
 ### Copying
 
 `RawdataCopy.copy(from, to, batchSize, targetLimits, idleTimeout)` loops: `from.receiveUpTo(batchSize, idleTimeout)`,
 then publishes the batch in order, in as few calls as the target's publish limit allows (`RawdataLimits.size` of each
 message), until a receive returns nothing within the idle timeout. A message that alone does not fit the target fails
-the copy with `IllegalArgumentException`. Without `targetLimits`, the target is taken to have the default limits. It returns the number of messages
-copied. Messages keep their ids, so the target has the same order and ids as the source. Memory use is bounded by
-one batch. It closes neither the consumer nor the producer.
+the copy with `IllegalArgumentException`. Without `targetLimits`, the target is taken to have the default limits
+(`RawdataLimits.DEFAULT`). It returns the number of messages copied. Messages keep their ids, so the target has the
+same order and ids as the source. Memory use is bounded by one batch. It closes neither the consumer nor the
+producer.
 
-If a publish fails, that call is not copied (the calls before it are), and the exception is thrown. The consumer has already moved past the
-batch, so to go on, make a new consumer that starts after the target's last id:
+If a publish fails, that call is not copied (the calls before it are), and the exception is thrown. The consumer has
+already moved past the batch, so to go on, create the target's producer first (so that `lastMessage` holds everything
+the target will hold), then a consumer that starts after the target's last id:
 
 ```java
-RawdataMessage end = target.lastMessage("invoices");
-try (RawdataConsumer from = end == null ? source.consumer("invoices") : source.consumer("invoices", end.id());
-     RawdataProducer to = target.producer("invoices")) {
-    long copied = RawdataCopy.copy(from, to, 500, Duration.ofSeconds(1));
+try (RawdataProducer to = target.producer("invoices")) {
+    RawdataMessage end = target.lastMessage("invoices");
+    try (RawdataConsumer from = end == null ? source.consumer("invoices") : source.consumer("invoices", end.id())) {
+        long copied = RawdataCopy.copy(from, to, 500, Duration.ofSeconds(1));
+    }
 }
 ```
 
@@ -434,12 +440,13 @@ RawdataClient client = RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "
 RawdataClient client = RawdataClient.create(Map.of(RawdataClient.PROVIDER_KEY, "discard"));
 ```
 
-- `publish` and `publishAsync` accept anything within the limits and keep nothing. Given ids are not checked.
+- `publish` and `publishAsync` accept anything within the limits and keep nothing. Given ids are not checked for
+  duplicates. `publishAsync` runs on the caller's thread and returns a completed future.
 - Every topic is empty: `lastMessage` returns null, `receive` waits out its timeout and returns null, `receiveAsync`
   returns a future that completes only when the consumer or client closes (with `RawdataClosedException`), and
   `seek` does nothing.
-- `cursorOf(topic, id, inclusive)` checks the id and returns a cursor; `cursorOf` by position always throws
-  `RawdataNoSuchPositionException`.
+- `cursorOf(topic, id, inclusive)` checks the id and returns a cursor; `cursorOf` by position checks the tolerance and
+  always throws `RawdataNoSuchPositionException`. `consumer(topic, cursor)` takes any cursor.
 - Metadata is never kept: `put` returns, `get` returns null, `keys()` is empty.
 - Topic names, key rules and the closed state are checked as in every provider.
 
@@ -447,16 +454,20 @@ Use it to measure a producer without a store, or to run a pipeline whose output 
 
 ## Configuration
 
-This module reads one key. Everything else in the map is passed to the provider untouched.
+`RawdataClient.create` reads the provider key and passes the whole map to the provider. The limits are defined in this
+module (`spi.RawdataLimits`), and every provider that stores reads them with `RawdataLimits.of`, so they are the same
+in every provider (`bridge` passes them to the provider its bridge process runs).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `rawdata.client.provider` (`RawdataClient.PROVIDER_KEY`) | none, required | the `@ProviderName` of the provider to use: `memory`, `discard`, `postgres`, `filesystem`, `gcs` or `s3` |
+| `rawdata.client.provider` (`RawdataClient.PROVIDER_KEY`) | none, required | the `@ProviderName` of the provider to use: `memory`, `discard`, `postgres`, `filesystem`, `gcs`, `s3` or `bridge` |
+| `rawdata.limits.max-position-bytes` (`RawdataLimits.MAX_POSITION_BYTES`) | 2000 | the longest position, in UTF-8 bytes; at least 1 |
+| `rawdata.limits.max-publish-bytes` (`RawdataLimits.MAX_PUBLISH_BYTES`) | 268435456 (256 MiB) | the most one publish call carries, the sum of its messages' `RawdataLimits.size`; at most 536870912 (512 MiB), and at least the position limit plus 32 |
 
-`memory` and `discard` read only the limits besides it, `rawdata.limits.max-position-bytes` and
-`rawdata.limits.max-publish-bytes` (see [the contract](../contract.md)); a bad value fails `create`. They ignore any
-other key. The keys of the other providers are on their
-module pages.
+A limit value is a whole number, parsed strictly (no blanks, spaces or units); one that is not, or is out of range,
+fails `create` with `IllegalArgumentException` naming the key. A publish over a limit is refused with
+`IllegalArgumentException` before anything is written. `memory` and `discard` ignore every other key. The keys of the
+other providers are on their module pages.
 
 ## Failure modes and troubleshooting
 
@@ -464,14 +475,14 @@ module pages.
 
 | Exception | Thrown when |
 |---|---|
-| `IllegalArgumentException` | an invalid topic name; a given id that is not a UUIDv7; a NUL or an unpaired surrogate in a position, ordering group, content key or metadata key; a position or publish call over the configured limits, or a metadata key over 127 bytes in UTF-8; limits out of range; a cursor from another provider; `maxMessages` below 1 or a negative timeout; a missing `rawdata.client.provider` or a missing required provider key |
-| `NullPointerException` | a null topic, key, value, payload, message or configuration map |
-| `RawdataException` | the base of the failures below; also a store that does not exist or fails |
+| `IllegalArgumentException` | an invalid topic name; a given id that is not a UUIDv7; a negative sequence number; a NUL or an unpaired surrogate in a position, ordering group, content key or metadata key; a position or publish call over the configured limits, or a metadata key over 127 bytes in UTF-8; limits out of range or not a whole number; a cursor from another provider; `maxMessages` below 1, a negative timeout or a negative tolerance; a missing `rawdata.client.provider` or a missing required provider key |
+| `NullPointerException` | a null topic, key, value, payload, message, message array or configuration map |
+| `RawdataException` | the base of the failures below; also a store that does not exist or fails, and a provider that cannot start (`create` wraps what its libraries throw, and a null key or value in the configuration, with the cause kept) |
 | `RawdataClosedException` | any use of a client, producer, consumer or metadata client after it, or its client, was closed |
 | `RawdataNoSuchPositionException` | `cursorOf` or `consumer` by position finds no message with the position in the time range |
 | `RawdataWriterConflictException` | a publish finds that another process wrote the topic since this client last wrote or looked |
 | `RawdataDuplicateIdException` | a publish gives an id that is taken, in the topic or earlier in the call, by a different message |
-| `ProviderException` | no provider, or more than one, has the configured name, or one has no `@ProviderName` |
+| `ProviderException` | no provider, or more than one, has the configured name, or one has no `@ProviderName` or a blank one |
 | `IllegalStateException` | `RawdataIds.next` is given the greatest UUIDv7 there is |
 
 Invalid arguments are reported with `IllegalArgumentException` and `NullPointerException`; `RawdataException` and its
@@ -512,11 +523,13 @@ the API's `uses` finds.
 
 | Test | Covers |
 |---|---|
-| `RawdataClientCreateTest` | finding `memory` and `discard`; a missing, blank or unknown provider |
+| `RawdataClientCreateTest` | finding `memory` and `discard`; a missing, blank or unknown provider; a provider's failure at start wrapped in `RawdataException`, its own `IllegalArgumentException` and `RawdataException` passed through (with `FailingRawdataClientInitializer`, a provider named `failing` that the test module registers) |
 | `RawdataIdsTest` | the UUIDv7 layout against PostgreSQL's, unsigned order, `next` (also with the clock behind and on overflow), clamping |
 | `RawdataMessageTest` | immutability, copying in and out, key order, equality, the builder's checks, NUL (unpaired surrogates: the TCK) |
+| `RawdataLimitsTest` | defaults, configured and refused values, UTF-8 length of a position, what a call counts |
 | `RawdataTopicsTest` | valid and invalid names, the 100-character limit |
 | `RawdataCopyTest` | copying with ids and order, batch sizes, the idle timeout, a failing publish, `receiveUpTo` |
+| `MemoryProviderTest` | `memory`: a seek wakes a waiting receive |
 | `DiscardProviderTest` | the `discard` provider: nothing kept, waits, closing |
 | `SpiBaseClassesTest` | `PollingRawdataConsumer` and `OrderedRawdataProducer` against stores made up in the test |
 
@@ -728,15 +741,16 @@ provider which writes a call at the end of a topic, and reads its store in batch
 engine extend both.
 
 [`OrderedRawdataProducer`](../../rawdata-client-api/src/main/java/io/descoped/rawdata/api/spi/OrderedRawdataProducer.java):
-checks arguments (null array or null message: `NullPointerException`; an empty call writes nothing), checks the
-closed state, copies the array, and runs `publishAsync` on the client's executor (a refused task fails the future
-with `RawdataClosedException`).
+checks the call against the limits (a null array or message: `NullPointerException`), then the closed state, and
+passes a copy of the array to `write` (an empty call writes nothing); it runs `publishAsync` on the client's executor
+(a refused task fails the future with `RawdataClosedException`).
 
 | Member | |
 |---|---|
 | `protected OrderedRawdataProducer(String topic, RawdataLimits limits)` | every publish is checked against the client's limits before `write` |
 | `protected abstract void write(RawdataMessage[] batch)` | write the call, all or none, after everything in the topic |
-| `protected final List<RawdataMessage> withIds(RawdataMessage[] batch, UUID last)` | assigns ids after `last` and keeps given ones |
+| `protected final List<RawdataMessage> withIds(RawdataMessage[] batch, UUID last)` | assigns ids after `last` and keeps given ones, returning a message with a given id as the same instance |
+| `protected static UUID greatest(UUID a, UUID b)` | the greater id in `RawdataIds.ORDER` |
 | `protected abstract boolean isClientClosed()` | |
 | `protected abstract Executor executor()` | for `publishAsync` |
 | `protected void closed()` | called once at close |
@@ -749,8 +763,8 @@ that fails after the client closed is reported as `RawdataClosedException`, with
 
 | Member | |
 |---|---|
-| `protected PollingRawdataConsumer(String topic, long pollIntervalMillis)` | 1 ms or more |
-| `protected abstract void fill(Deque<RawdataMessage> buffer)` | read the messages after the last one read |
+| `protected PollingRawdataConsumer(String topic, long pollIntervalMillis)` | 1 ms or more, otherwise `IllegalArgumentException` |
+| `protected abstract void fill(Deque<RawdataMessage> buffer)` | read the messages after the last one read; if it throws, what it put in the buffer is delivered, and the read position must not have moved past a message it did not put there |
 | `protected abstract void reposition(long timestamp)` | move to a time; the buffer is already cleared |
 | `protected abstract boolean isClientClosed()` | |
 | `protected abstract Executor executor()` | for `receiveAsync` |
@@ -778,10 +792,16 @@ of a publish, configured by the application and the same in every provider.
 
 | Member | |
 |---|---|
-| `public static RawdataLimits of(Map<String, String> configuration)` | reads `rawdata.limits.max-position-bytes` (default 2000) and `rawdata.limits.max-publish-bytes` (default 256 MiB, at most `MAX_PUBLISH_BYTES_CEILING`, 512 MiB); a value out of range or not a whole number: `IllegalArgumentException` naming the key |
+| `record RawdataLimits(int maxPositionBytes, int maxPublishBytes)` | the two limits; the constructor refuses a position limit below 1, a publish limit that cannot hold a message with the longest position (32 bytes more), or one above `MAX_PUBLISH_BYTES_CEILING` |
+| `public static RawdataLimits of(Map<String, String> configuration)` | reads the two keys of [Configuration](#configuration), a missing key giving its default; a value out of range or not a whole number: `IllegalArgumentException` naming the key |
 | `public void requirePublishable(RawdataMessage... messages)` | refuses a null array or message (`NullPointerException`), a position over the limit, or a call whose messages' sizes add up to more than the publish limit (`IllegalArgumentException`) |
 | `public static long size(RawdataMessage message)` | what a message counts: the UTF-8 bytes of its position, ordering group and content keys, its values' lengths, `MESSAGE_OVERHEAD_BYTES` (32) and `CONTENT_OVERHEAD_BYTES` (10) per key |
+| `MAX_POSITION_BYTES`, `MAX_PUBLISH_BYTES` | the configuration keys |
+| `DEFAULT_MAX_POSITION_BYTES`, `DEFAULT_MAX_PUBLISH_BYTES`, `MAX_PUBLISH_BYTES_CEILING` | 2000, 256 MiB, 512 MiB |
 | `DEFAULT` | the limits when none are configured |
+
+`RawdataCopy.copy` takes the target's `RawdataLimits`: build it with `RawdataLimits.of` from the target's
+configuration.
 
 See [writing a provider](../writing-a-provider.md) for how to use them.
 

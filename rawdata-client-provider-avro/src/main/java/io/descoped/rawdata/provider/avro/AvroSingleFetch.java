@@ -17,8 +17,8 @@ import java.util.function.UnaryOperator;
  * <ul>
  *     <li>One fetch runs at a time, outside any lock, and every caller that needs the value meanwhile takes its
  *     outcome.</li>
- *     <li>A value is kept until the refresh margin before it expires, or until half its lifetime is over if that
- *     comes first, so a short-lived value is not fetched on every call.</li>
+ *     <li>A value is kept until the refresh margin before it expires, but at least until half its lifetime is over,
+ *     so a short-lived value is not fetched on every call.</li>
  *     <li>A failed fetch is every caller's answer for {@link #FAILURE_KEPT}, so callers failing at once do not each
  *     ask the source again, one after another, while it is down or hangs. If the kept value is still good beyond the
  *     held margin, it is used instead, and the next fetch is {@link #FAILURE_KEPT} away.</li>
@@ -149,8 +149,8 @@ public final class AvroSingleFetch<T> {
     }
 
     /**
-     * How long a value with this lifetime is used: until the refresh margin before it expires, or until half its
-     * lifetime is over if that comes first.
+     * How long a value with this lifetime is used: until the refresh margin before it expires, but at least until half
+     * its lifetime is over.
      *
      * @param expiresIn     its lifetime
      * @param refreshMargin how long before it expires it is fetched again

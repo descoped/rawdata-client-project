@@ -43,7 +43,10 @@ const batch = await (await client.consumer("events")).receiveUpTo(100, 5000);
 | `beginningOf`, `timestampMillis` | the lowest UUIDv7 of a millisecond, and the time of an id |
 | `RawdataError` and its subclasses | one for each of the bridge's error codes (`WriterConflictError`, `DuplicateIdError`, `ClosedError`, `InvalidArgumentError`, …), and `BridgeEndedError`, `RuntimeNotFoundError`, `ProtocolMismatchError`; each has `kind`, `topic`, `id` |
 
-The bridge keeps Node running only while a request waits. A client never closed does not hold Node: when Node exits,
+A receive waits in the bridge in slices of at most a second, so an aborted receive holds its consumer for a second
+at most. Publishes not awaited one by one wait in Node's memory until the bridge reads them: size the heap of the
+application, and the bridge's `maxHeap`, for the publishes in flight. The bridge keeps Node running only while a
+request waits. A client never closed does not hold Node: when Node exits,
 the bridge's input ends, and it closes its client and exits on its own. A producer, consumer or cursor that is
 garbage-collected is closed in the bridge.
 

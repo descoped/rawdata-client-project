@@ -147,3 +147,35 @@ test("ids: the beginning of a millisecond, and unsigned order as strings", () =>
   assert.ok("0190f5a2-7c1e-7d3a-9f00-0123456789ab" < "ffffffff-ffff-7fff-bfff-ffffffffffff");
   assert.throws(() => idBytes("not-a-uuid"), TypeError);
 });
+
+test("a large frame in small chunks is read in linear time", () => {
+  const payload = new Uint8Array(64 * 1024 * 1024).fill(7);
+  const frame = new codec.Writer().number(codec.RESPONSE_ID, 1).bytes(codec.VALUE, payload).toBytes();
+  const stream = new Uint8Array(frame.length + 12);
+  const length = codec.varint(frame.length);
+  stream.set(length, 0);
+  stream.set(frame, length.length);
+  const reader = new FrameReader();
+  const started = performance.now();
+  const frames: Uint8Array[] = [];
+  const end = length.length + frame.length;
+  for (let offset = 0; offset < end; offset += 64 * 1024) {
+    frames.push(...reader.push(stream.subarray(offset, Math.min(offset + 64 * 1024, end))));
+  }
+  const elapsed = performance.now() - started;
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0]!.length, frame.length);
+  assert.equal(reader.partial, false);
+  assert.ok(elapsed < 5_000, `64 MiB in 64 KiB chunks took ${Math.round(elapsed)} ms`);
+});
+
+test("frames whose length spans chunks, several in a chunk", () => {
+  const one = new codec.Writer().number(1, 1).toBytes();
+  const big = new codec.Writer().bytes(2, new Uint8Array(300)).toBytes();
+  const stream = Uint8Array.from([...codec.varint(one.length), ...one, ...codec.varint(big.length), ...big, ...codec.varint(one.length), ...one]);
+  for (let cut = 1; cut < stream.length; cut++) {
+    const reader = new FrameReader();
+    const frames = [...reader.push(stream.subarray(0, cut)), ...reader.push(stream.subarray(cut))];
+    assert.deepEqual(frames.map((f) => f.length), [one.length, big.length, one.length], `cut at ${cut}`);
+  }
+});

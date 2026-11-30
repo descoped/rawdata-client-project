@@ -90,11 +90,15 @@ jobs:
               };
               require("node:fs").writeFileSync(`${PACKAGE}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
             '
-            (cd "$package" && npm publish --provenance --access public)
+            if npm view "rawdata-client-runtime-$os-$cpu@$VERSION" version > /dev/null 2>&1; then
+              echo "rawdata-client-runtime-$os-$cpu@$VERSION is published already"  # a re-run after a partial failure
+            else
+              (cd "$package" && npm publish --provenance --access public)
+            fi
           done
       - name: rawdata-client
         run: |
-          npm ci --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
           node -e '
             const fs = require("node:fs");
             const { VERSION } = process.env;
@@ -105,4 +109,8 @@ jobs:
             fs.writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n");
           '
           npm run build
-          npm publish --provenance --access public
+          if npm view "rawdata-client@$VERSION" version > /dev/null 2>&1; then
+            echo "rawdata-client@$VERSION is published already"
+          else
+            npm publish --provenance --access public
+          fi

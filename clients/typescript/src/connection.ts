@@ -51,45 +51,94 @@ function errorOf(payload: Uint8Array): RawdataError {
 
 export { errorOf as _errorOf };
 
-/** Splits a stream into length-delimited frames. */
+/**
+ * Splits a stream into length-delimited frames. Chunks are kept as they come and joined once per frame, so a frame of
+ * N bytes costs O(N) however small the chunks are.
+ */
 export class FrameReader {
-  private buffer = new Uint8Array(0);
+  private chunks: Uint8Array[] = [];
+  private buffered = 0;
+  /** The length of the frame being read and where its bytes start, once its length is complete. */
+  private frame: { start: number; length: number } | undefined;
 
   /** Takes more bytes; returns the frames complete with them. */
   push(chunk: Uint8Array): Uint8Array[] {
-    const joined = new Uint8Array(this.buffer.length + chunk.length);
-    joined.set(this.buffer, 0);
-    joined.set(chunk, this.buffer.length);
+    if (chunk.length > 0) {
+      this.chunks.push(chunk);
+      this.buffered += chunk.length;
+    }
     const frames: Uint8Array[] = [];
-    let offset = 0;
     for (;;) {
-      let length: bigint;
-      let start: number;
-      try {
-        [length, start] = codec.readVarint(joined, offset);
-      } catch (e) {
-        if (joined.length - offset >= 10) {
-          throw e;
+      if (this.frame === undefined) {
+        const head = this.peek(Math.min(this.buffered, 10));
+        let length: bigint;
+        let start: number;
+        try {
+          [length, start] = codec.readVarint(head, 0);
+        } catch (e) {
+          if (head.length >= 10) {
+            throw e;
+          }
+          return frames; // the length is not complete yet
         }
-        break; // the length is not complete yet
+        if (length > BigInt(MAX_FRAME)) {
+          throw new codec.ProtocolError(`A frame of ${length} bytes`);
+        }
+        this.frame = { start, length: Number(length) };
       }
-      if (length > BigInt(MAX_FRAME)) {
-        throw new codec.ProtocolError(`A frame of ${length} bytes`);
+      const { start, length } = this.frame;
+      if (this.buffered < start + length) {
+        return frames;
       }
-      const end = start + Number(length);
-      if (end > joined.length) {
+      const joined = this.take(start + length);
+      frames.push(joined.subarray(start));
+      this.frame = undefined;
+    }
+  }
+
+  /** The first bytes buffered, without taking them. */
+  private peek(count: number): Uint8Array {
+    const first = this.chunks[0];
+    if (first !== undefined && first.length >= count) {
+      return first.subarray(0, count);
+    }
+    const out = new Uint8Array(count);
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      if (offset >= count) {
         break;
       }
-      frames.push(joined.slice(start, end));
-      offset = end;
+      const part = chunk.subarray(0, count - offset);
+      out.set(part, offset);
+      offset += part.length;
     }
-    this.buffer = joined.slice(offset);
-    return frames;
+    return out;
+  }
+
+  /** Takes the first bytes buffered, in one array of their own. */
+  private take(count: number): Uint8Array {
+    const out = new Uint8Array(count);
+    let offset = 0;
+    while (offset < count) {
+      const chunk = this.chunks[0]!;
+      const needed = count - offset;
+      if (chunk.length <= needed) {
+        out.set(chunk, offset);
+        offset += chunk.length;
+        this.chunks.shift();
+      } else {
+        out.set(chunk.subarray(0, needed), offset);
+        this.chunks[0] = chunk.subarray(needed);
+        offset += needed;
+      }
+    }
+    this.buffered -= count;
+    return out;
   }
 
   /** Whether bytes of a frame are left over. */
   get partial(): boolean {
-    return this.buffer.length > 0;
+    return this.buffered > 0;
   }
 }
 
@@ -168,7 +217,10 @@ export class Connection {
     return [this.process.stdin, this.process.stdout, this.process.stderr] as { ref?: () => void; unref?: () => void }[];
   }
 
-  /** Sends a request; its answer. */
+  /**
+   * Sends a request; its answer. The request is queued in Node's memory until the bridge reads it: publishes not
+   * awaited one by one all wait there.
+   */
   send(call: number, args: codec.Writer): Promise<Answer> {
     if (this.ended !== undefined) {
       return Promise.reject(new BridgeEndedError(this.ended));

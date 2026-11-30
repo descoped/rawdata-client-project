@@ -195,6 +195,9 @@ describe("conformance", { skip: RUNTIME ? false : `set ${rd.RUNTIME_ENV} to a br
     const producer = await client.producer("abort");
     const consumer = await client.consumer("abort");
     await assert.rejects(consumer.receiveUpTo(10, 20_000, { signal: AbortSignal.timeout(300) }), { name: "TimeoutError" });
+    const started = Date.now();
+    assert.deepEqual(await consumer.receiveUpTo(10, 100), [], "an aborted receive does not hold the consumer");
+    assert.ok(Date.now() - started < 3_000, `the next receive waited ${Date.now() - started} ms`);
     await Promise.all([producer.publish([{ position: "a" }]), producer.publish([{ position: "b" }])]);
     await client.flush("abort");
     assert.deepEqual(positions(await receiveAll(consumer, 2)), ["a", "b"], "in the order sent, none lost");

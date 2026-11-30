@@ -8,6 +8,8 @@ import * as runtime from "./runtime.js";
 
 export const PROTOCOL_VERSION = 1;
 const EXIT_TIMEOUT_MILLIS = 30_000;
+/** How long one request of a receive waits in the bridge at most. */
+const RECEIVE_SLICE_MILLIS = 1_000;
 
 /** How to start the bridge, and its client's configuration. */
 export interface OpenOptions {
@@ -56,6 +58,13 @@ function messagesOf(answer: Answer): [bigint, ReceivedMessage[]] {
 
 function topicArgs(topic: string): codec.Writer {
   return new codec.Writer().string(1, topic);
+}
+
+/** Keeps an object reachable up to here, so that its finalizer cannot run before. */
+function keepAlive(object: unknown): void {
+  if (object === Symbol.for("rawdata-client.never")) {
+    throw new Error("unreachable");
+  }
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -163,7 +172,9 @@ export class Client implements AsyncDisposable {
   /** A consumer of a topic, from its start, or after (or at, if inclusive) a cursor. */
   async consumer(topic: string, cursor?: Cursor): Promise<Consumer> {
     const args = topicArgs(topic).number(2, cursor?.handle ?? 0n);
-    return new Consumer(this, topic, handleOf(await this.send(codec.OPEN_CONSUMER, args)));
+    const answer = await this.send(codec.OPEN_CONSUMER, args);
+    keepAlive(cursor); // the cursor's handle stays open in the bridge until the consumer is opened
+    return new Consumer(this, topic, handleOf(answer));
   }
 
   /** A cursor at a message's id. */
@@ -323,7 +334,22 @@ export class Consumer implements AsyncDisposable {
     return received;
   }
 
+  /**
+   * Receives in slices of at most RECEIVE_SLICE_MILLIS in the bridge, so that an aborted receive holds the consumer
+   * for one slice at most, not its whole timeout.
+   */
   private async fetch(maxMessages: number, timeoutMillis: number, signal?: AbortSignal): Promise<ReceivedMessage[]> {
+    const deadline = Date.now() + Math.max(0, Math.trunc(timeoutMillis));
+    for (;;) {
+      const slice = Math.max(0, Math.min(RECEIVE_SLICE_MILLIS, deadline - Date.now()));
+      const messages = await this.fetchSlice(maxMessages, slice, signal);
+      if (messages.length > 0 || Date.now() >= deadline) {
+        return messages;
+      }
+    }
+  }
+
+  private async fetchSlice(maxMessages: number, sliceMillis: number, signal?: AbortSignal): Promise<ReceivedMessage[]> {
     if (this.closed) {
       throw new ClosedError(`The consumer of '${this.topic}' is closed`);
     }
@@ -331,27 +357,32 @@ export class Consumer implements AsyncDisposable {
     const args = new codec.Writer()
       .number(1, this.handle)
       .number(2, Math.min(Math.max(1, Math.trunc(maxMessages)), 0xffffffff))
-      .number(3, Math.max(0, Math.trunc(timeoutMillis)))
+      .number(3, sliceMillis)
       .number(4, this.delivered);
     const answer = this.client.send(codec.RECEIVE, args);
+    answer.catch(() => undefined); // an aborted slice's answer is not awaited
+    if (signal === undefined) {
+      return this.commit(await answer);
+    }
     let onAbort: (() => void) | undefined;
     const aborted = new Promise<never>((_, reject) => {
-      onAbort = () => reject(abortError(signal!));
-      signal?.addEventListener("abort", onAbort, { once: true });
+      onAbort = () => reject(abortError(signal));
+      signal.addEventListener("abort", onAbort, { once: true });
     });
     try {
       // An aborted receive commits nothing: its batch is answered again to the next receive.
-      const [batch, messages] = messagesOf(await (signal ? Promise.race([answer, aborted]) : answer));
-      if (messages.length > 0) {
-        this.delivered = batch;
-      }
-      return messages;
+      return this.commit(await Promise.race([answer, aborted]));
     } finally {
-      if (onAbort) {
-        signal?.removeEventListener("abort", onAbort);
-      }
-      answer.catch(() => undefined);
+      signal.removeEventListener("abort", onAbort!);
     }
+  }
+
+  private commit(answer: Answer): ReceivedMessage[] {
+    const [batch, messages] = messagesOf(answer);
+    if (messages.length > 0) {
+      this.delivered = batch;
+    }
+    return messages;
   }
 
   /**
@@ -391,7 +422,11 @@ export class Consumer implements AsyncDisposable {
   }
 }
 
-/** A place in a topic, for `Client.consumer`; closed in the bridge when it is garbage-collected. */
+/**
+ * A place in a topic, made by `Client.cursorAtId` or `Client.cursorAtPosition`, for `Client.consumer`: the consumer
+ * starts after it, or at it if it is inclusive. A cursor can open several consumers; it is closed in the bridge when
+ * it is garbage-collected.
+ */
 export class Cursor {
   /** @internal */
   constructor(
@@ -410,6 +445,7 @@ export class Metadata {
     readonly topic: string,
   ) {}
 
+  /** The metadata's keys. */
   async keys(): Promise<string[]> {
     const payload = expect(await this.client.send(codec.METADATA_KEYS, topicArgs(this.topic)), codec.KEYS, "Keys");
     const keys: string[] = [];
@@ -421,6 +457,7 @@ export class Metadata {
     return keys;
   }
 
+  /** The value of a key, or undefined. */
   async get(key: string): Promise<Uint8Array | undefined> {
     const answer = await this.client.send(codec.METADATA_GET, topicArgs(this.topic).string(2, key));
     for (const [number, value] of codec.fields(expect(answer, codec.VALUE, "a Value"))) {
@@ -437,6 +474,7 @@ export class Metadata {
     expect(answer, codec.OK, "Ok");
   }
 
+  /** Removes a key. */
   async remove(key: string): Promise<void> {
     expect(await this.client.send(codec.METADATA_REMOVE, topicArgs(this.topic).string(2, key)), codec.OK, "Ok");
   }

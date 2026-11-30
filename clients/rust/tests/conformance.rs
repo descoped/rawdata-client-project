@@ -45,7 +45,7 @@ fn receive_all(consumer: &rawdata_client::Consumer, count: usize) -> Vec<Message
 fn the_reference_flow() {
     let folder = tempfile::tempdir().unwrap();
     let client = filesystem(folder.path(), "buffer").open().unwrap();
-    assert!(!client.bridge_version().is_empty());
+    assert_ne!(client.bridge_version(), "");
     for provider in ["discard", "filesystem", "memory"] {
         assert!(
             client.providers().iter().any(|p| p == provider),
@@ -127,13 +127,7 @@ fn cursors_and_seek() {
         ["b", "c"]
     );
     let by_position = client
-        .cursor_at_position(
-            "cursors",
-            "b",
-            true,
-            b.timestamp_millis() as i64,
-            Duration::from_secs(60),
-        )
+        .cursor_at_position("cursors", "b", true, b.timestamp_millis(), Duration::from_secs(60))
         .unwrap();
     assert_eq!(
         positions(&receive_all(
@@ -142,13 +136,7 @@ fn cursors_and_seek() {
         )),
         ["b", "c"]
     );
-    let missing = client.cursor_at_position(
-        "cursors",
-        "nowhere",
-        true,
-        b.timestamp_millis() as i64,
-        Duration::from_secs(1),
-    );
+    let missing = client.cursor_at_position("cursors", "nowhere", true, b.timestamp_millis(), Duration::from_secs(1));
     assert!(
         matches!(missing.map(|_| ()).unwrap_err().kind(), ErrorKind::NoSuchPosition),
         "a position not in the topic"

@@ -20,8 +20,10 @@
   producers (publishes awaited or pipelined), consumers, cursors, metadata, `lastMessage`, `flush`; UUIDv7 ids in
   unsigned order; the bridge's error codes. It finds the bridge's runtime in `RAWDATA_BRIDGE_RUNTIME` or the cache,
   or downloads this version's prebuilt runtime, checked against the SHA-256 pinned at publishing (feature
-  `download`); an async API on tokio (feature `tokio`), whose cancelled receives lose nothing. Its tests run the
-  conformance scenario against the bridge built from the same commit.
+  `download`); an async API on tokio (feature `tokio`) that holds no thread while it waits, with cancel-safe
+  futures. No call writes to the bridge itself (a queue of 64 MiB written by a thread of its own), so a `Drop` and
+  an async task never block on the bridge. Its tests run the conformance scenario against the bridge built from the
+  same commit.
 - Go client (new, `clients/go`, module `github.com/descoped/rawdata-client-project/clients/go/v3`): the rawdata
   client for Go on the bridge, importing only the standard library (a protocol codec of its own, checked against
   Google's protobuf). The same API as the other clients, with a `context.Context` on every call: no call blocks on

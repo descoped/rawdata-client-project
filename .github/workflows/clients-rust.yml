@@ -69,6 +69,11 @@ jobs:
           rustup default stable
           rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" --profile minimal
       - run: cargo fmt --check
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        with:
+          tool: cargo-deny
+      - name: Advisories (RustSec)
+        run: cargo deny check advisories
       - run: cargo clippy --locked --all-features --all-targets
       - run: cargo clippy --locked --no-default-features --all-targets
       - run: cargo test --locked --all-features

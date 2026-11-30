@@ -106,21 +106,25 @@ impl Error {
     }
 
     /// What the failure means.
+    #[must_use]
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
     /// The message, as the bridge or this client wrote it.
+    #[must_use]
     pub fn message(&self) -> &str {
         &self.message
     }
 
     /// The topic, for a writer conflict or a duplicate id.
+    #[must_use]
     pub fn topic(&self) -> Option<&str> {
         self.topic.as_deref()
     }
 
     /// The id, for a duplicate id.
+    #[must_use]
     pub fn id(&self) -> Option<Id> {
         self.id
     }

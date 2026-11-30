@@ -112,7 +112,13 @@ fn download(platform: &str, into: &Path) -> Result<PathBuf> {
     let url =
         format!("https://github.com/descoped/rawdata-client-project/releases/download/v{VERSION}/{name}.{archive}");
     log::info!(target: "rawdata_client", "Downloading the bridge runtime {url}");
+    // a stalled download fails instead of holding open() for ever
     let response = ureq::get(&url)
+        .config()
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
+        .timeout_global(Some(std::time::Duration::from_mins(30)))
+        .build()
         .call()
         .map_err(|e| Error::runtime(format!("Downloading {url} failed: {e}")))?;
     let mut bytes = Vec::new();
@@ -122,10 +128,13 @@ fn download(platform: &str, into: &Path) -> Result<PathBuf> {
         .take(512 * 1024 * 1024)
         .read_to_end(&mut bytes)
         .map_err(|e| Error::io(format!("Downloading {url}"), e))?;
-    let sum: String = sha2::Sha256::digest(&bytes)
+    let sum = sha2::Sha256::digest(&bytes)
         .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .fold(String::new(), |mut sum, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(sum, "{byte:02x}");
+            sum
+        });
     if sum != checksum {
         return Err(Error::runtime(format!(
             "{url} has the SHA-256 {sum}, not the {checksum} pinned in rawdata-client {VERSION}"
@@ -135,17 +144,17 @@ fn download(platform: &str, into: &Path) -> Result<PathBuf> {
         .parent()
         .ok_or_else(|| Error::runtime("The cache folder has no parent"))?;
     std::fs::create_dir_all(parent).map_err(|e| Error::io(format!("Creating {}", parent.display()), e))?;
-    let unpacked = tempdir_in(parent)?;
+    let unpacked = TempFolder::new_in(parent)?;
     if archive == "zip" {
         zip::ZipArchive::new(std::io::Cursor::new(bytes))
-            .and_then(|mut zip| zip.extract(&unpacked))
+            .and_then(|mut zip| zip.extract(&unpacked.0))
             .map_err(|e| Error::runtime(format!("Unpacking {url} failed: {e}")))?;
     } else {
         tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()))
-            .unpack(&unpacked)
+            .unpack(&unpacked.0)
             .map_err(|e| Error::io(format!("Unpacking {url}"), e))?;
     }
-    let runtime = unpacked.join(&name);
+    let runtime = unpacked.0.join(&name);
     check(&runtime)?;
     if std::fs::rename(&runtime, into).is_err() && check(into).is_err() {
         return Err(Error::runtime(format!(
@@ -153,22 +162,34 @@ fn download(platform: &str, into: &Path) -> Result<PathBuf> {
             into.display()
         )));
     } // a rename that fails because another process put the runtime there first is fine
-    let _ = std::fs::remove_dir_all(&unpacked);
     check(into)
 }
 
+/// A folder to unpack a download in, removed with whatever is left in it on every path.
 #[cfg(feature = "download")]
-fn tempdir_in(parent: &Path) -> Result<PathBuf> {
-    for attempt in 0..100u32 {
-        let folder = parent.join(format!(".download-{}-{attempt}", std::process::id()));
-        if std::fs::create_dir(&folder).is_ok() {
-            return Ok(folder);
+struct TempFolder(PathBuf);
+
+#[cfg(feature = "download")]
+impl TempFolder {
+    fn new_in(parent: &Path) -> Result<TempFolder> {
+        for attempt in 0..100u32 {
+            let folder = parent.join(format!(".download-{}-{attempt}", std::process::id()));
+            if std::fs::create_dir(&folder).is_ok() {
+                return Ok(TempFolder(folder));
+            }
         }
+        Err(Error::runtime(format!(
+            "Could not make a download folder in {}",
+            parent.display()
+        )))
     }
-    Err(Error::runtime(format!(
-        "Could not make a download folder in {}",
-        parent.display()
-    )))
+}
+
+#[cfg(feature = "download")]
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 #[cfg(test)]

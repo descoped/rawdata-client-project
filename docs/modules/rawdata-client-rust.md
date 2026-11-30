@@ -48,11 +48,21 @@ client.close()?;
 | `Metadata` | `keys`, `get`, `put`, `remove` |
 | `Message`, `Id` | a message, and its UUIDv7 id, ordered as unsigned bytes |
 | `Error`, `ErrorKind` | the bridge's error codes, and `BridgeEnded`, `Runtime`, `Protocol`, `Io` of the client's own |
-| `AsyncClient`, `AsyncProducer`, `AsyncConsumer` | the async API (feature `tokio`), on tokio's blocking pool |
+| `AsyncClient`, `AsyncProducer`, `AsyncConsumer`, `AsyncMetadata` | the async API (feature `tokio`): the same calls, cursors included, awaited without a thread; only `open` and `close` run on tokio's blocking pool |
 
 Every type is `Send` and `Sync`. `Client` is cheap to clone. Dropping a producer, consumer or cursor closes it in
 the bridge; dropping the last `Client` sends `Close` and ends the bridge's input without waiting, and the bridge
 closes its client (uploading the Avro providers' windows) and exits on its own. `Client::close` waits for that.
+The connection waits for the bridge to exit in any case, so no process is left behind, and `BridgeEnded` says how
+it ended (its exit status or signal).
+
+No call writes to the bridge itself. Requests are queued in the order they are sent and written by a thread of the
+connection's own; a call waits only for its turn while 64 MiB of requests wait for the bridge (a larger publish
+goes alone), in the order the calls came, and a `Drop` never waits. In the async API a call takes its place when
+it is made: `AsyncProducer::publish` keeps the order it was called in, however its futures are awaited or
+spawned. Its futures are cancel-safe: a call dropped before its turn sends nothing, a producer, consumer or cursor
+the bridge opens for a dropped call is closed when its answer comes, and a dropped receive loses no message. The
+bridge's log lines go to `log` (target `rawdata_bridge`), whatever bytes they hold.
 
 ## The runtime
 
@@ -83,10 +93,12 @@ build it to choose the JDK and the providers, and set `RAWDATA_BRIDGE_RUNTIME`.
 |---|---|
 | unit tests | ids (text, order, time), messages, frames, errors with the bridge's code, topic and id, a reader that ends, runtime folders |
 | `tests/generated.rs` | `src/generated` is what prost generates from `rawdata_bridge.proto` (`REGENERATE=1 cargo test --test generated` writes it) |
+| `tests/connection.rs` | the connection against a fake bridge, which the test's own binary plays (`harness = false`, no runtime needed): a bridge that reads nothing blocks no task and no `Drop`; publishes keep the order they were called in; a handle opened for a dropped call is closed; calls after the bridge exited give its exit status; log lines that are not UTF-8 never block the bridge; `close` writes what is queued |
 | `tests/conformance.rs` | the client guide's reference flow, cursors and seek, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, the memory provider and drop, and with `tokio` a cancelled receive that loses nothing; on the runtime in `RAWDATA_BRIDGE_RUNTIME` |
 
 `.github/workflows/clients-rust.yml` builds the bridge and a filesystem runtime from the same commit, then runs format,
-clippy (with and without features), the tests, docs, the minimum Rust version and the package. Locally:
+cargo-deny's advisories (RustSec), clippy with its pedantic group (with and without features, every warning an
+error), the tests, docs, the minimum Rust version and the package. Locally:
 
 ```sh
 ./mvnw -pl rawdata-bridge -am package -DskipTests

@@ -58,7 +58,9 @@ java -jar rawdata-bridge-3.2.0/rawdata-bridge-3.2.0.jar build-runtime --provider
 ## Features
 
 - `download` (default): download the prebuilt runtime on first use.
-- `tokio`: `AsyncClient`, an async API on tokio. A receive whose future is dropped loses no message.
+- `tokio`: `AsyncClient`, an async API on tokio. Its calls await their turn and their answer without holding a
+  thread, and every future is cancel-safe: a receive whose future is dropped loses no message, and a producer,
+  consumer or cursor opened for a dropped call is closed.
 
 ## Documentation
 

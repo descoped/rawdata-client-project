@@ -42,7 +42,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }):
             <Link href="/" className="site-name" aria-label={`${name}, home`}>
               <Logo />
             </Link>
-            <nav className="header-nav" aria-label="Site">
+            <nav id="header-nav" className="header-nav" aria-label="Site">
               <Link href="/docs/tutorial/">Get started</Link>
               <Link href="/docs/">Documentation</Link>
               <Link href="/docs/contract/">The contract</Link>

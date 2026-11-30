@@ -40,6 +40,20 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-dependency-plugin</artifactId>
                 <executions>
+                    <!-- The runtime dependencies, as build-runtime reads them from the jar (RuntimeBuilder): the jars
+                         of lib/ by artifact id, and the list RuntimeBuilderTest checks the provider sets against. -->
+                    <execution>
+                        <id>list-runtime-dependencies</id>
+                        <phase>generate-resources</phase>
+                        <goals>
+                            <goal>list</goal>
+                        </goals>
+                        <configuration>
+                            <includeScope>runtime</includeScope>
+                            <sort>true</sort>
+                            <outputFile>${project.build.outputDirectory}/io/descoped/rawdata/bridge/runtime-dependencies.txt</outputFile>
+                        </configuration>
+                    </execution>
                     <execution>
                         <id>copy-dependencies</id>
                         <phase>package</phase>

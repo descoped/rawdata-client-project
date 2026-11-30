@@ -22,7 +22,9 @@ A release is two things, in this order:
 1. **Maven Central**: every module except the copy tool and the bridge, with sources, Javadoc and GPG signatures. Signed and
    uploaded from the owner's machine; CI never publishes to Central.
 2. **The GitHub release** for the tag `v<version>`, for example `v3.0.0`: the CHANGELOG section as its notes, and
-   the copy tool, `rawdata-copy-<version>.zip`, and the bridge, `rawdata-bridge-<version>.zip`, each with its SHA-256.
+   the copy tool, `rawdata-copy-<version>.zip`, and the bridge, `rawdata-bridge-<version>.zip`, each with its SHA-256,
+   and the bridge's runtimes per platform, `rawdata-bridge-runtime-<version>-<platform>.tar.gz` (`.zip` for Windows), each
+   with its SHA-256.
    They are programs, not libraries, and are left out of the Central bundle (`excludeArtifacts`). The `Release` workflow publishes it once the version is on
    Central.
 
@@ -84,8 +86,9 @@ The `Release` workflow (`.github/workflows/release.yml`):
 2. checks out the tag `v3.0.0` and builds the copy tool and the bridge on JDK 17. The build is reproducible, so the
    jars in the zips are the bytes on Central;
 3. takes the section `## 3.0.0` of `CHANGELOG.md` as the release notes, and stops if there is none;
-4. publishes the GitHub release `v3.0.0` with those notes, `rawdata-copy-3.0.0.zip`, `rawdata-bridge-3.0.0.zip` and
-   their `.sha256` files.
+4. builds the bridge's runtimes from the tag on four platforms (`runtimes.yml`, called by the release);
+5. publishes the GitHub release `v3.0.0` with those notes, `rawdata-copy-3.0.0.zip`, `rawdata-bridge-3.0.0.zip`,
+   `rawdata-bridge-runtime-3.0.0-<platform>.tar.gz` (`.zip` for Windows) and their `.sha256` files.
 
 If it stops because the version is not on Central yet, run it again later. The release is then on
 `https://github.com/descoped/rawdata-client-project/releases/tag/v3.0.0`.

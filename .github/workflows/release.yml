@@ -6,7 +6,8 @@ name: Release
 #   gh workflow run release.yml -f version=3.0.0
 #
 # It builds the copy tool and the bridge from the tag v<version> and publishes the GitHub release for that tag,
-# with the CHANGELOG section of the version as its notes and their zips and SHA-256s attached. It publishes
+# with the CHANGELOG section of the version as its notes and their zips and SHA-256s attached, and the bridge's
+# runtimes per platform (runtimes.yml) with theirs. It publishes
 # nothing to Maven Central: releases are signed with the owner's GPG key and uploaded from his machine.
 on:
   workflow_dispatch:
@@ -23,8 +24,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  runtimes:
+    name: Bridge runtimes
+    uses: ./.github/workflows/runtimes.yml
+    with:
+      ref: refs/tags/v${{ inputs.version }}
+
   github-release:
     name: GitHub release
+    needs: runtimes
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -62,6 +70,13 @@ jobs:
       - name: Build the copy tool and the bridge
         run: ./mvnw --batch-mode --no-transfer-progress -pl rawdata-copy-util,rawdata-bridge -am package -DskipTests
 
+      # The runtimes of every platform, each with its SHA-256, as runtimes.yml made them from this tag
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: rawdata-bridge-runtime-*
+          path: runtimes
+          merge-multiple: true
+
       - name: Release notes from the CHANGELOG
         run: |
           awk -v v="$VERSION" '
@@ -83,6 +98,9 @@ jobs:
           for zip in "rawdata-copy-util/target/rawdata-copy-$VERSION.zip" "rawdata-bridge/target/rawdata-bridge-$VERSION.zip"; do
             (cd "$(dirname "$zip")" && sha256sum "$(basename "$zip")" > "$(basename "$zip").sha256")
             assets+=("$zip" "$zip.sha256")
+          done
+          for runtime in runtimes/rawdata-bridge-runtime-"$VERSION"-*; do
+            assets+=("$runtime")
           done
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "${assets[@]}" --clobber

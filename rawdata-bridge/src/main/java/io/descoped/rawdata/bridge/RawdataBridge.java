@@ -106,13 +106,39 @@ public final class RawdataBridge {
      * ends. Standard output carries the protocol only: whatever else writes to {@code System.out} goes to standard
      * error, where the bridge's libraries log.
      *
-     * @param arguments none
+     * @param arguments none to serve the protocol; or a command and its options: {@code build-runtime} (see
+     *                  {@code build-runtime --help}), or {@code check-tls}, which {@code build-runtime} runs on a
+     *                  runtime whose providers need TLS
      */
     public static void main(String[] arguments) {
+        if (arguments.length > 0) {
+            PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
+            PrintStream err = new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8);
+            List<String> command = List.of(arguments);
+            System.exit(command(command.get(0), command.subList(1, command.size()), out, err));
+        }
         OutputStream protocol = new BufferedOutputStream(new FileOutputStream(FileDescriptor.out), 64 * 1024);
         System.setOut(new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8));
         int status = new RawdataBridge(new BufferedInputStream(System.in, 64 * 1024), protocol).serve();
         System.exit(status);
+    }
+
+    /**
+     * Runs a command of the bridge's jar.
+     *
+     * @return its exit status; 2 for a command it does not know
+     */
+    static int command(String name, List<String> options, PrintStream out, PrintStream err) {
+        switch (name) {
+            case "build-runtime":
+                return RuntimeBuilder.run(options, out, err);
+            case "check-tls":
+                return RuntimeBuilder.checkTls(out, err);
+            default:
+                err.println("Unknown command: " + name + ". Without arguments the bridge serves the protocol on its"
+                        + " standard input and output; the command is build-runtime (--help).");
+                return 2;
+        }
     }
 
     /**

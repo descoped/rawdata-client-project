@@ -22,6 +22,7 @@ column is a snapshot: the rule decides, checked again whenever a client is worke
 - **When a dependency needs a newer toolchain** than the floor (Renovate's update fails the floor's CI job, as
   zip 9.9 needed Rust 1.89), raise the floor to what it needs, even past the rule; never hold the dependency back.
 - **Raise it everywhere at once**: the manifest, the CI matrix where it names the version, the client's lint
-  target (ruff's `target-version`), its module page in `docs/modules/` and `.claude/CLAUDE.md`.
+  target (ruff's `target-version`), its module page in `docs/modules/` and `.claude/CLAUDE.md`; for TypeScript also `@types/node`'s major and its
+  `allowedVersions` in `.github/renovate.json`.
 - **Rust**: the CI job "Minimum Rust version" builds with exactly `rust-version`; Cargo's resolver (edition 2024)
   prefers dependency versions that fit it, and Renovate may still propose newer ones, which the job then checks.

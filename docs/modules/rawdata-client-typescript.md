@@ -34,8 +34,9 @@ const batch = await (await client.consumer("events")).receiveUpTo(100, 5000);
 
 | Name | What it is |
 |---|---|
-| `Client.open(provider, { config, runtime, command, maxHeap, javaOptions, log })` | starts the bridge and opens its client; `close()`, or `await using` |
-| `Producer` | `publish` (publishes not awaited one by one keep their order), `close` |
+| `Client.open(provider, { config, runtime, command, maxHeap, javaOptions, log, signal })` | starts the bridge and opens its client; `close()`, or `await using` |
+| `CallOptions` | `{ signal }`, an `AbortSignal`, the last argument of every call: the call rejects with the signal's reason when it aborts |
+| `Producer` | `publish` (publishes not awaited one by one keep the order they were called in), `close` |
 | `Consumer` | `receive`, `receiveUpTo` (one request a batch, the fastest), each with an `AbortSignal`; `seek`; `for await` until a batch is empty; `close` |
 | `Cursor` | `Client.cursorAtId`, `Client.cursorAtPosition`, for `Client.consumer` |
 | `Metadata` | `keys`, `get`, `put`, `remove` |
@@ -49,6 +50,11 @@ application, and the bridge's `maxHeap`, for the publishes in flight. The bridge
 request waits. A client never closed does not hold Node: when Node exits,
 the bridge's input ends, and it closes its client and exits on its own. A producer, consumer or cursor that is
 garbage-collected is closed in the bridge.
+
+A call whose signal aborts rejects at once with the signal's reason. What it asked of the bridge may still be done: a
+publish already sent is still written, and a producer, consumer or cursor the bridge opens for it is closed. Times and
+durations are whole milliseconds: a fraction is cut off, and `NaN` or an infinity is refused with
+`InvalidArgumentError`.
 
 ## The runtime
 
@@ -69,10 +75,11 @@ fails or is aborted loses nothing; a dead bridge fails every call with `BridgeEn
 | Test | What it covers |
 |---|---|
 | `test/codec.test.ts` | the codec against protobufjs and `rawdata_bridge.proto`: messages and requests it reads, responses it writes, frames split anywhere, the call, result and error numbers |
+| `test/connection.test.ts` | the client's own behaviour against a fake bridge (`test/fake-bridge.ts`), with no runtime: calls and `open` that give up, a handle opened for a call that gave up is closed, publishes in the order called, the exit status after the bridge exited, its last log line, times as whole milliseconds |
 | `test/conformance.test.ts` | the client guide's reference flow, cursors, seek and `for await`, 9 MiB messages one at a time, unique ids, a second writer, a killed bridge and the recovery after it, refusals, a client never closed, and an aborted receive that loses nothing; on the runtime in `RAWDATA_BRIDGE_RUNTIME` |
 
 `.github/workflows/clients-typescript.yml` builds the bridge and a filesystem runtime from the same commit, then runs
-the type check, the tests and the package on Node.js 22 and the newest. Locally:
+the type check and Biome (`npm run lint`), the tests and the package on Node.js 22 and the newest. Locally:
 
 ```sh
 ./mvnw -pl rawdata-bridge -am package -DskipTests

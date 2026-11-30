@@ -120,7 +120,10 @@ export class FrameReader {
     const out = new Uint8Array(count);
     let offset = 0;
     while (offset < count) {
-      const chunk = this.chunks[0]!;
+      const chunk = this.chunks[0];
+      if (chunk === undefined) {
+        throw new codec.ProtocolError("A frame taken past what was read");
+      }
       const needed = count - offset;
       if (chunk.length <= needed) {
         out.set(chunk, offset);
@@ -148,6 +151,8 @@ export class Connection {
   private nextId = 0n;
   private ended: string | undefined;
   private inputClosed = false;
+  /** How the bridge ended, once it has. */
+  private exit: string | undefined;
   readonly exited: Promise<number | null>;
 
   private constructor(process: ChildProcessByStdio<Writable, Readable, Readable>, log: Log) {
@@ -165,19 +170,33 @@ export class Connection {
     });
     let pending = "";
     process.stderr.setEncoding("utf8");
+    const forward = (line: string) =>
+      log(line.includes(" ERROR ") ? "error" : line.includes(" WARN ") ? "warn" : "info", line);
     process.stderr.on("data", (chunk: string) => {
       const lines = (pending + chunk).split(/\r?\n/);
       pending = lines.pop() ?? "";
       for (const line of lines) {
-        log(line.includes(" ERROR ") ? "error" : line.includes(" WARN ") ? "warn" : "info", line);
+        forward(line);
+      }
+    });
+    process.stderr.on("end", () => {
+      if (pending !== "") {
+        forward(pending); // the last line, without a newline
+        pending = "";
       }
     });
     process.stdin.on("error", () => {
       // a bridge that ended: the waiting requests fail with the reason the exit gives
     });
+    process.on("error", (e) => {
+      // after the start, only a failed kill: the connection ends now, and the bridge, whose input ends, exits
+      this.end(`The bridge failed: ${e.message}`);
+      this.closeInput();
+    });
     this.exited = new Promise((resolve) => {
       process.on("close", (status, signal) => {
-        this.end(signal ? `The bridge ended by ${signal}` : `The bridge ended with status ${status}`);
+        this.exit = signal ? `The bridge ended by ${signal}` : `The bridge ended with status ${status}`;
+        this.end(this.exit);
         resolve(status);
       });
     });
@@ -192,7 +211,9 @@ export class Connection {
         return;
       }
       const child = spawn(program, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-      child.once("error", (e) => reject(new RuntimeNotFoundError(`The bridge did not start (${command.join(" ")}): ${e.message}`)));
+      child.once("error", (e) =>
+        reject(new RuntimeNotFoundError(`The bridge did not start (${command.join(" ")}): ${e.message}`)),
+      );
       child.once("spawn", () => resolve(new Connection(child, log)));
     });
   }
@@ -303,7 +324,7 @@ export class Connection {
       throw new BridgeEndedError(`The bridge did not exit within ${timeoutMillis} ms: killed`);
     }
     if (status !== 0) {
-      throw new BridgeEndedError(`The bridge exited with status ${status}`);
+      throw new BridgeEndedError(this.exit ?? `The bridge ended with status ${status}`);
     }
   }
 

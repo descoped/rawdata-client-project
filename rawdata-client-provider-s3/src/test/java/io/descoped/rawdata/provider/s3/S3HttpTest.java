@@ -65,6 +65,44 @@ class S3HttpTest {
         }
     }
 
+    /**
+     * A body cut short, a connection closed before Content-Length bytes came, is a failure that the client can retry,
+     * never a complete answer.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aBodyCutShortIsAFailure(Kind kind) throws Exception {
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+             S3Http http = kind.transport()) {
+            Thread server = new Thread(() -> {
+                try (java.net.Socket client = socket.accept()) {
+                    java.io.InputStream in = client.getInputStream();
+                    int matched = 0;
+                    byte[] end = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+                    while (matched < end.length) { // the request's head
+                        int b = in.read();
+                        if (b < 0) {
+                            return;
+                        }
+                        matched = b == end[matched] ? matched + 1 : (b == end[0] ? 1 : 0);
+                    }
+                    client.getOutputStream().write(("HTTP/1.1 206 Partial Content\r\nContent-Length: 100\r\n"
+                            + "Content-Range: bytes 0-99/1000\r\n\r\nabc").getBytes(StandardCharsets.US_ASCII));
+                    client.getOutputStream().flush();
+                } catch (IOException e) {
+                    // the test fails on the client's side
+                }
+            });
+            server.start();
+            java.net.URI uri = java.net.URI.create("http://127.0.0.1:" + socket.getLocalPort() + "/b/k");
+            IOException failure = assertThrows(IOException.class,
+                    () -> http.send(new S3Http.Request("GET", uri, Map.of("range", "bytes=0-99"), null, TIMEOUT)),
+                    "3 of 100 bytes is not an answer");
+            assertTrue(failure.getMessage() != null, String.valueOf(failure));
+            server.join(TimeUnit.SECONDS.toMillis(10));
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(Kind.class)
     void anEmptyBodyAndNoBodyAreSent(Kind kind) throws IOException {

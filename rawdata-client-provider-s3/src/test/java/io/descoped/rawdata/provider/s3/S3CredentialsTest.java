@@ -388,7 +388,9 @@ class S3CredentialsTest {
         clock.add(Duration.ofMinutes(3).plusSeconds(30));
         assertThrows(IOException.class, refreshing::get, "not in their last minute, as the SDKs");
 
+        assertThrows(IOException.class, refreshing::get, "the failure is kept for a moment, not fetched again");
         failure.set(null);
+        clock.add(S3Credentials.Refreshing.FAILURE_KEPT);
         S3Signer.Credentials current = refreshing.get().orElseThrow();
         refreshing.expire(new S3Signer.Credentials("OTHER", "s", "t"));
         assertEquals(current, refreshing.get().orElseThrow(), "other credentials' expiry changes nothing");

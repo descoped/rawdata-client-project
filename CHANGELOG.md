@@ -101,6 +101,11 @@
   closes, the publish queues its window at once, and a flush takes the publish lock within its own time. The upload
   thread removes an uploaded window only if the writer has not failed, checked under the same lock as the failure,
   and a writer's folder lock is released once.
+- s3 (code review): temporary credentials are fetched as gcs fetches its tokens. One request fetches, outside any
+  lock, and the requests waiting meanwhile take its outcome; a failure is every request's answer for a second, so a
+  credential source that is down or hangs (STS, IMDS, the container endpoint, SSO, `credential_process`) is no
+  longer asked once per request, each waiting behind the last one's timeout. Credentials that live less than the
+  five-minute refresh margin are kept for half their life, instead of fetched for every request.
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
   longer fences the client: a failed commit, stored or rolled back, leaves the client as the topic's writer, so
   repeating the publish and going on works. `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the

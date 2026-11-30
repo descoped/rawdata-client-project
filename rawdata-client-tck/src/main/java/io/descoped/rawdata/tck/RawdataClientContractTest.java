@@ -306,9 +306,12 @@ public abstract class RawdataClientContractTest {
 
         byte[] value = {1};
         for (String unpaired : List.of("a\uD800", "a\uD800b", "\uDC00", "a\uDC00\uD800b")) {
-            assertThrows(IllegalArgumentException.class, () -> RawdataMessage.builder().position(unpaired).build(), unpaired);
-            assertThrows(IllegalArgumentException.class, () -> RawdataMessage.builder().position("p").orderingGroup(unpaired).build());
-            assertThrows(IllegalArgumentException.class, () -> RawdataMessage.builder().position("p").put(unpaired, value));
+            RawdataMessage.Builder atPosition = RawdataMessage.builder().position(unpaired);
+            assertThrows(IllegalArgumentException.class, atPosition::build, unpaired);
+            RawdataMessage.Builder inGroup = RawdataMessage.builder().position("p").orderingGroup(unpaired);
+            assertThrows(IllegalArgumentException.class, inGroup::build);
+            RawdataMessage.Builder withContent = RawdataMessage.builder().position("p");
+            assertThrows(IllegalArgumentException.class, () -> withContent.put(unpaired, value));
             assertThrows(IllegalArgumentException.class, () -> metadata.put(unpaired, value));
             assertThrows(IllegalArgumentException.class, () -> metadata.get(unpaired));
             assertThrows(IllegalArgumentException.class, () -> metadata.remove(unpaired));

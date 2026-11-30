@@ -43,17 +43,17 @@ final class RawdataDefaultMessage implements RawdataMessage {
         if (value == null) {
             return null;
         }
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c == '\0') {
+        int i = 0;
+        while (i < value.length()) {
+            int codePoint = value.codePointAt(i); // a surrogate pair is one code point; an unpaired surrogate is itself
+            if (codePoint == 0) {
                 throw new IllegalArgumentException(what + " must not contain the NUL character (U+0000)");
             }
-            if (Character.isHighSurrogate(c) && i + 1 < value.length() && Character.isLowSurrogate(value.charAt(i + 1))) {
-                i++; // a surrogate pair: one character
-            } else if (Character.isSurrogate(c)) {
+            if (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE) {
                 throw new IllegalArgumentException(String.format("%s must not contain an unpaired surrogate (U+%04X at index %d),"
-                        + " which has no UTF-8 form", what, (int) c, i));
+                        + " which has no UTF-8 form", what, codePoint, i));
             }
+            i += Character.charCount(codePoint);
         }
         return value;
     }

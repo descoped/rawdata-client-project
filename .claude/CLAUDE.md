@@ -91,8 +91,8 @@ this repository.
 - **Releases only with the owner's go-ahead.** A release (`release:prepare`/`release:perform`, an upload to the
   Central Portal) is made by the owner or on his explicit word.
 - **Publishing.** Releases go only to Maven Central, SNAPSHOTs only to `https://maven.descoped.io/`. The language
-  clients go only to their registries (crates.io, PyPI, npm), each by its `clients-<language>-publish.yml`, run by the
-  owner after the GitHub release. The copy tool is
+  clients go only to their registries (crates.io, PyPI, npm; Go by the tag `clients/go/v<version>`, which only
+  its workflow pushes), each by its `clients-<language>-publish.yml`, run by the owner after the GitHub release. The copy tool is
   not on Central; its zip goes on the GitHub release. How it is done: [releasing](../RELEASING.md).
 - **SonarCloud**: one project, `descoped_rawdata-client-project`, for the whole reactor.
 

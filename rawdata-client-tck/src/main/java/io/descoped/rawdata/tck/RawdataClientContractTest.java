@@ -279,6 +279,47 @@ public abstract class RawdataClientContractTest {
     }
 
     /**
+     * Every character survives the store, a surrogate pair (an emoji) included, in the position, the ordering group,
+     * a content key and a metadata key. An unpaired surrogate has no UTF-8 form, so a store would change it (two
+     * different positions becoming one), and is refused as NUL is, by the builder and by every metadata method.
+     *
+     * @throws Exception on failure
+     */
+    @Test
+    public void everyCharacterSurvivesAndUnpairedSurrogatesAreRefused() throws Exception {
+        String text = "\u00fc-\u20ac-\uD83D\uDE00"; // ü, €, and 😀 as a surrogate pair
+        RawdataMessage written = RawdataMessage.builder().position("p" + text).orderingGroup("g" + text)
+                .put("k" + text, new byte[]{1}).build();
+        try (RawdataProducer producer = client.producer(topic)) {
+            producer.publish(written);
+        }
+        try (RawdataConsumer consumer = client.consumer(topic)) {
+            RawdataMessage read = consumer.receive(5, TimeUnit.SECONDS);
+            assertNotNull(read);
+            assertEquals(written.position(), read.position());
+            assertEquals(written.orderingGroup(), read.orderingGroup());
+            assertEquals(List.copyOf(written.keys()), List.copyOf(read.keys()));
+        }
+        RawdataMetadataClient metadata = client.metadata(topic);
+        metadata.put("m" + text, new byte[]{2});
+        assertArrayEquals(new byte[]{2}, metadata.get("m" + text));
+
+        byte[] value = {1};
+        for (String unpaired : List.of("a\uD800", "a\uD800b", "\uDC00", "a\uDC00\uD800b")) {
+            RawdataMessage.Builder atPosition = RawdataMessage.builder().position(unpaired);
+            assertThrows(IllegalArgumentException.class, atPosition::build, unpaired);
+            RawdataMessage.Builder inGroup = RawdataMessage.builder().position("p").orderingGroup(unpaired);
+            assertThrows(IllegalArgumentException.class, inGroup::build);
+            RawdataMessage.Builder withContent = RawdataMessage.builder().position("p");
+            assertThrows(IllegalArgumentException.class, () -> withContent.put(unpaired, value));
+            assertThrows(IllegalArgumentException.class, () -> metadata.put(unpaired, value));
+            assertThrows(IllegalArgumentException.class, () -> metadata.get(unpaired));
+            assertThrows(IllegalArgumentException.class, () -> metadata.remove(unpaired));
+        }
+        assertEquals(Set.of("m" + text), metadata.keys(), "nothing else was written");
+    }
+
+    /**
      * A message without content and without an ordering group round-trips.
      *
      * @throws Exception on failure

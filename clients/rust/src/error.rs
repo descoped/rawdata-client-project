@@ -7,7 +7,7 @@ use std::fmt;
 pub enum ErrorKind {
     /// A failure without a kind of its own: a bug, or a library's failure in the bridge.
     Internal,
-    /// An argument the API refuses: a limit, a topic name, a NUL in a position, a provider the bridge lacks.
+    /// An argument the API refuses: a limit, a topic name, a NUL or an unpaired surrogate, a provider the bridge lacks.
     InvalidArgument,
     /// The store failed, does not exist, or refused the credentials.
     Rawdata,

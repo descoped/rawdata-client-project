@@ -166,8 +166,9 @@ is, and two messages are `equals` when every field and every byte of content are
 Content is copied in and out. `put` keeps a copy of your array, and `get` and `data()` return copies, so changing an
 array you published or read never changes the message or the store.
 
-The position, the ordering group and the content keys may be any string without the NUL character (U+0000). NUL is
-refused because a PostgreSQL text column cannot hold it, and every provider must be able to store the same messages.
+The position, the ordering group and the content keys may be any string without the NUL character (U+0000) or an
+unpaired surrogate. NUL is refused because a PostgreSQL text column cannot hold it, and an unpaired surrogate because
+it has no UTF-8 form: every provider must be able to store the same messages.
 
 ### Id and order
 
@@ -276,7 +277,7 @@ of a shared store. A typical entry is a consumer's checkpoint, the id of the las
 | `put(key, value)` | writes, replacing any value; returns the metadata client |
 | `remove(key)` | removes; does nothing for a missing key; returns the metadata client |
 
-A key is any string without NUL, the empty string included, and case matters, of at most
+A key is any string without NUL or an unpaired surrogate, the empty string included, and case matters, of at most
 `RawdataMetadataClient.MAX_KEY_BYTES` (127) bytes of UTF-8 in every provider; a longer one is refused with
 `IllegalArgumentException`. A position and a publish call are at most the configured limits
 (`spi.RawdataLimits`: `rawdata.limits.max-position-bytes`, default 2000 bytes, and `rawdata.limits.max-publish-bytes`,
@@ -463,7 +464,7 @@ module pages.
 
 | Exception | Thrown when |
 |---|---|
-| `IllegalArgumentException` | an invalid topic name; a given id that is not a UUIDv7; a NUL in a position, ordering group, content key or metadata key; a position or publish call over the configured limits, or a metadata key over 127 bytes in UTF-8; limits out of range; a cursor from another provider; `maxMessages` below 1 or a negative timeout; a missing `rawdata.client.provider` or a missing required provider key |
+| `IllegalArgumentException` | an invalid topic name; a given id that is not a UUIDv7; a NUL or an unpaired surrogate in a position, ordering group, content key or metadata key; a position or publish call over the configured limits, or a metadata key over 127 bytes in UTF-8; limits out of range; a cursor from another provider; `maxMessages` below 1 or a negative timeout; a missing `rawdata.client.provider` or a missing required provider key |
 | `NullPointerException` | a null topic, key, value, payload, message or configuration map |
 | `RawdataException` | the base of the failures below; also a store that does not exist or fails |
 | `RawdataClosedException` | any use of a client, producer, consumer or metadata client after it, or its client, was closed |
@@ -513,7 +514,7 @@ the API's `uses` finds.
 |---|---|
 | `RawdataClientCreateTest` | finding `memory` and `discard`; a missing, blank or unknown provider |
 | `RawdataIdsTest` | the UUIDv7 layout against PostgreSQL's, unsigned order, `next` (also with the clock behind and on overflow), clamping |
-| `RawdataMessageTest` | immutability, copying in and out, key order, equality, the builder's checks, NUL |
+| `RawdataMessageTest` | immutability, copying in and out, key order, equality, the builder's checks, NUL (unpaired surrogates: the TCK) |
 | `RawdataTopicsTest` | valid and invalid names, the 100-character limit |
 | `RawdataCopyTest` | copying with ids and order, batch sizes, the idle timeout, a failing publish, `receiveUpTo` |
 | `DiscardProviderTest` | the `discard` provider: nothing kept, waits, closing |
@@ -643,7 +644,7 @@ interface implemented only by the package-private `RawdataDefaultMessage`.
 | `orderingGroup(String)` | optional |
 | `sequenceNumber(long)` | 0 or more; otherwise `IllegalArgumentException` |
 | `put(String key, byte[] payload)`, `data(Map<String, byte[]>)` | content, copied in |
-| `build()` | `IllegalArgumentException` without a position or with a NUL |
+| `build()` | `IllegalArgumentException` without a position or with a NUL or an unpaired surrogate |
 | `id()`, `position()`, `orderingGroup()`, `sequenceNumber()`, `keys()`, `get(String)`, `data()` | what is set so far |
 
 ### `RawdataCursor`
@@ -659,7 +660,7 @@ refuse another provider's cursor with `IllegalArgumentException`.
 | Member | |
 |---|---|
 | `int MAX_KEY_BYTES = 127` | the longest key in UTF-8 bytes, in every provider |
-| `static String requireValidKey(String key)` | not null, no NUL, at most `MAX_KEY_BYTES` |
+| `static String requireValidKey(String key)` | not null, no NUL or unpaired surrogate, at most `MAX_KEY_BYTES` |
 | `String topic()` | |
 | `Set<String> keys()` | snapshot |
 | `byte[] get(String key)` | copy or null |

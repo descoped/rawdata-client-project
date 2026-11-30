@@ -780,7 +780,7 @@ public final class RawdataBridge {
 
         String string(int field) {
             byte[] value = bytes(field);
-            return value == null ? null : new String(value, StandardCharsets.UTF_8);
+            return value == null ? null : ProtoReader.utf8(value);
         }
 
         String stringOr(int field, String absent) {

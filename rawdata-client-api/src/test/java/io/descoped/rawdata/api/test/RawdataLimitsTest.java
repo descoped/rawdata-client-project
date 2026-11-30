@@ -4,7 +4,6 @@ import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.spi.RawdataLimits;
 import org.junit.jupiter.api.Test;
 
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -61,10 +60,6 @@ class RawdataLimitsTest {
         assertRefused(limits, message("æøåa"));
         assertRefused(limits, message("€€a"));
         assertRefused(limits, message("\uD83D\uDE00abc"));
-        String unpaired = "\uD800abcde"; // an unpaired surrogate is encoded as one byte, '?'
-        assertEquals(6, unpaired.getBytes(StandardCharsets.UTF_8).length);
-        limits.requirePublishable(message(unpaired));
-        assertRefused(limits, message(unpaired + "f"));
     }
 
     @Test

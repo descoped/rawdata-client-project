@@ -661,7 +661,7 @@ Things to know about metadata:
 
 - It is written to the store when `put` returns. It does not go through the upload window.
 - Every metadata client of the topic sees the same entries, in any process.
-- A key is any string without NUL. Keep keys within 127 bytes of UTF-8 and they work in every provider;
+- A key is any string without NUL or an unpaired surrogate. Keep keys within 127 bytes of UTF-8 and they work in every provider;
   `filesystem` takes no more.
 - The reader saves the checkpoint after it has handled a batch. If it crashes in between, it handles that batch
   again on restart. Make the handling safe to repeat, or save the checkpoint more often.
@@ -732,7 +732,7 @@ Closed client:    client is closed
 
 | Exception | Means | What to do |
 |---|---|---|
-| `IllegalArgumentException` | a bad argument: topic name, missing position, NUL in a key, an id that is not a UUIDv7, a missing configuration key | fix the call or the configuration |
+| `IllegalArgumentException` | a bad argument: topic name, missing position, NUL or an unpaired surrogate in a key, an id that is not a UUIDv7, a missing configuration key | fix the call or the configuration |
 | `RawdataNoSuchPositionException` | no message with that position in the time window | widen the window, or start from an id |
 | `RawdataClosedException` | the client, producer or consumer was closed | do not use it after `close()` |
 | `RawdataWriterConflictException` | another process wrote the topic (step 11) | stop the other writer, then make a new client |

@@ -127,6 +127,28 @@ class ProtocolTest {
     }
 
     /**
+     * A string field must be valid UTF-8, as proto3 requires: bytes that are not (a surrogate encoded on its own, a
+     * byte no UTF-8 has, a sequence cut short) are a protocol violation, answered INVALID_ARGUMENT, never decoded as
+     * U+FFFD, a different string. A surrogate pair, a 4-byte sequence, is read as written.
+     */
+    @Test
+    void aStringFieldThatIsNotUtf8IsAProtocolViolation() {
+        for (byte[] invalid : new byte[][]{{(byte) 0xED, (byte) 0xA0, (byte) 0x80}, {'a', (byte) 0xFF}, {'a', (byte) 0xC3}}) {
+            byte[] field = new byte[2 + invalid.length];
+            field[0] = (byte) (1 << 3 | 2);
+            field[1] = (byte) invalid.length;
+            System.arraycopy(invalid, 0, field, 2, invalid.length);
+            ProtoReader reader = new ProtoReader(field);
+            reader.next();
+            assertThrows(ProtocolException.class, reader::string, java.util.Arrays.toString(invalid));
+        }
+        String pair = "\u00fc\uD83D\uDE00";
+        ProtoReader valid = new ProtoReader(new ProtoWriter().string(1, pair).toByteArray());
+        valid.next();
+        assertEquals(pair, valid.string());
+    }
+
+    /**
      * A malformed message fails with ProtocolException, never with an index error.
      */
     @Test

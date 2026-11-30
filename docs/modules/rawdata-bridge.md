@@ -91,7 +91,8 @@ producer's messages keep the host's order, also when it does not wait for each a
 behind its publishes; closing a consumer does not wait, and wakes its receive. `Close` waits, at most a minute, for
 the requests before it that write (all but receives), then closes the client.
 
-Every request is answered; one whose fields are malformed (an id that is not 16 bytes, a field of the wrong type)
+Every request is answered; one whose fields are malformed (an id that is not 16 bytes, a field of the wrong type, a string field that is not valid
+UTF-8, as proto3 requires)
 with `INVALID_ARGUMENT`, and the handle goes on. A frame that is not a request at all ends the bridge with exit
 status 1, and the host's waiting requests fail.
 

@@ -121,6 +121,12 @@
   The mechanism is the engine's `AvroSingleFetch`, which gcs's access tokens use too, instead of a copy in each
   store. A `RuntimeException` from a credential source is now a failed fetch, an `IOException` that the client
   retries and that kept credentials can cover, as in gcs; before, it went straight to the caller.
+- API (code review): an unpaired surrogate in a position, an ordering group, a content key or a metadata key is
+  refused with `IllegalArgumentException`, as NUL is. It has no UTF-8 form, so every store but memory wrote it as
+  `?`: two different positions became one, and a metadata key changed. A surrogate pair (an emoji) is kept as before.
+  On the way from the language clients the same holds: the bridge refuses a string field that is not valid UTF-8
+  with `INVALID_ARGUMENT` (it decoded it as U+FFFD, so an invalid Go string was stored changed), and the TypeScript
+  client refuses an unpaired surrogate with `InvalidArgumentError` (`TextEncoder` sent it as U+FFFD).
 - postgres (concurrency review): a publish whose commit was stored, though the connection dropped as it committed, no
   longer fences the client: a failed commit, stored or rolled back, leaves the client as the topic's writer, so
   repeating the publish and going on works. `rawdata.postgres.publish.lock-timeout-ms` now also bounds the wait for the

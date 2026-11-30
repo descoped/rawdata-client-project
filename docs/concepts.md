@@ -70,12 +70,13 @@ You build a message with `RawdataMessage.builder()`, or start from an existing o
 `RawdataMessage` is a sealed interface, so the builder is the only way to make one. Content is copied in and out:
 changing an array you published, or one you read, changes nothing in the store.
 
-The position, the ordering group and the content keys may be any string without the NUL character (U+0000). The
-builder refuses NUL with `IllegalArgumentException`.
+The position, the ordering group and the content keys may be any string without the NUL character (U+0000) or an
+unpaired surrogate. The builder refuses both with `IllegalArgumentException`.
 
 **Why.** The client stores raw data as it came from a source, so content is bytes with names, and the store never
 interprets it. Immutability and copying mean a message read from the store is always the message that was written.
-NUL is refused because a PostgreSQL text column cannot hold it, and every provider must store the same messages.
+NUL is refused because a PostgreSQL text column cannot hold it, and an unpaired surrogate because it has no UTF-8 form
+(the stores would write it as `?`, so two positions could become one): every provider must store the same messages.
 
 **Read more.** [API: message](modules/rawdata-client-api.md#message),
 [API reference: `RawdataMessage`](modules/rawdata-client-api.md#rawdatamessage-and-rawdatamessagebuilder).
@@ -274,7 +275,7 @@ message it handled.
 | `put(key, value)` | writes, replacing any value; returns the metadata client |
 | `remove(key)` | removes; does nothing for a missing key; returns the metadata client |
 
-A key is any string without NUL, the empty string included, and case matters, of at most 127 bytes of UTF-8
+A key is any string without NUL or an unpaired surrogate, the empty string included, and case matters, of at most 127 bytes of UTF-8
 (`RawdataMetadataClient.MAX_KEY_BYTES`) in every provider: the smallest every store holds (the filesystem provider
 stores a key as a file name in hex), so metadata copies between providers. A longer key is refused by `put`, `get` and `remove` with `IllegalArgumentException`. Metadata is written to the
 store at once, also in the Avro providers: it does not go through the upload window.

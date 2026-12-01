@@ -6,6 +6,8 @@ import org.apache.avro.AvroRuntimeException;
 import org.apache.avro.file.DataFileStream;
 import org.apache.avro.generic.GenericRecord;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -26,8 +28,8 @@ final class AvroSegmentReader {
     static final int HEADER_RANGE = 8 * 1024;
 
     private final AvroStore.Segment segment;
-    private DataFileStream<GenericRecord> stream;
-    private GenericRecord reused;
+    private @Nullable DataFileStream<GenericRecord> stream;
+    private @Nullable GenericRecord reused;
 
     AvroSegmentReader(AvroStore.Segment segment) {
         this.segment = segment;
@@ -79,7 +81,7 @@ final class AvroSegmentReader {
      * @throws IOException if the store fails or the segment cannot be decoded: Avro reports a failure past the first
      *                     range as its own unchecked exception, which is given back as the store's failure
      */
-    RawdataMessage next() throws IOException {
+    @Nullable RawdataMessage next() throws IOException {
         if (stream == null) {
             stream = AvroSegments.reader(new RangedInput(segment, STREAM_RANGE));
         }

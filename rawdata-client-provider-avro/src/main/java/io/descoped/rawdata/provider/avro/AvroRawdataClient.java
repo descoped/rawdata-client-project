@@ -15,6 +15,8 @@ import io.descoped.rawdata.api.RawdataWriterConflictException;
 import io.descoped.rawdata.api.spi.IdRange;
 import io.descoped.rawdata.api.spi.RawdataLimits;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Map;
@@ -122,7 +124,7 @@ public final class AvroRawdataClient implements RawdataClient {
     }
 
     @Override
-    public RawdataConsumer consumer(String topic, RawdataCursor cursor) {
+    public RawdataConsumer consumer(String topic, @Nullable RawdataCursor cursor) {
         String name = checked(topic);
         if (cursor != null && !(cursor instanceof AvroCursor)) {
             throw new IllegalArgumentException("Not a cursor of an Avro provider: " + cursor.getClass().getName());
@@ -144,11 +146,12 @@ public final class AvroRawdataClient implements RawdataClient {
         Objects.requireNonNull(position, "position");
         IdRange range = IdRange.around(approxTimestamp, tolerance);
         for (long segment = firstSegmentReaching(name, range.from()); ; segment++) {
-            AvroSegmentReader reader = reader(name, segment);
+            @Nullable AvroSegmentReader reader = reader(name, segment);
             if (reader == null) {
                 break;
             }
-            for (RawdataMessage message = next(reader, name, segment); message != null; message = next(reader, name, segment)) {
+            for (@Nullable RawdataMessage message = next(reader, name, segment); message != null;
+                    message = next(reader, name, segment)) {
                 if (RawdataIds.ORDER.compare(message.id(), range.to()) >= 0) {
                     throw new RawdataNoSuchPositionException("Position not found in topic " + name + ": " + position);
                 }
@@ -161,7 +164,7 @@ public final class AvroRawdataClient implements RawdataClient {
     }
 
     @Override
-    public RawdataMessage lastMessage(String topic) {
+    public @Nullable RawdataMessage lastMessage(String topic) {
         String name = checked(topic);
         Tail tail = tail(name);
         if (tail.segment() < 0) {
@@ -184,7 +187,7 @@ public final class AvroRawdataClient implements RawdataClient {
      * @throws RawdataException if an upload failed (the windows stay on disk), or another process writes the topic
      */
     public void flush(String topic) {
-        AvroTopicWriter writer = writers.get(checked(topic));
+        @Nullable AvroTopicWriter writer = writers.get(checked(topic));
         if (writer != null) {
             writer.flush();
         }
@@ -209,7 +212,7 @@ public final class AvroRawdataClient implements RawdataClient {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        RuntimeException failed = null; // the first failure is thrown, the others are suppressed in it
+        @Nullable RuntimeException failed = null; // the first failure is thrown, the others are suppressed in it
         try {
             failed = closeWriters();
             for (Object producerOrConsumer : open) {
@@ -228,7 +231,7 @@ public final class AvroRawdataClient implements RawdataClient {
     /**
      * Closes a producer, a consumer or the store, adding a failure to the ones before.
      */
-    private static RuntimeException closeOne(Object closeable, RuntimeException failed) {
+    private static @Nullable RuntimeException closeOne(Object closeable, @Nullable RuntimeException failed) {
         try {
             if (closeable instanceof AvroRawdataProducer producer) {
                 producer.close();
@@ -248,8 +251,8 @@ public final class AvroRawdataClient implements RawdataClient {
      *
      * @return the first failure, the others suppressed in it, or null
      */
-    private RuntimeException closeWriters() {
-        RuntimeException failed = null;
+    private @Nullable RuntimeException closeWriters() {
+        @Nullable RuntimeException failed = null;
         long end = System.nanoTime() + closeTimeoutNanos(); // one limit for the whole close, not one per topic
         for (AvroTopicWriter writer : writers.values()) {
             try {
@@ -262,7 +265,7 @@ public final class AvroRawdataClient implements RawdataClient {
         return failed;
     }
 
-    private static RuntimeException first(RuntimeException failed, RuntimeException e) {
+    private static RuntimeException first(@Nullable RuntimeException failed, RuntimeException e) {
         if (failed == null) {
             return e;
         }
@@ -299,7 +302,7 @@ public final class AvroRawdataClient implements RawdataClient {
     AvroTopicWriter writer(String topic) {
         // Started outside the map's compute: recovery reads and uploads, and must not hold other topics' map entries.
         // The publish lock makes this thread the topic's only starter.
-        AvroTopicWriter writer = writers.get(topic);
+        @Nullable AvroTopicWriter writer = writers.get(topic);
         boolean started = false;
         if (writer == null) {
             checkOpen();
@@ -325,7 +328,7 @@ public final class AvroRawdataClient implements RawdataClient {
      * A producer closed: uploads its topic's open window and waits, as 2.x did.
      */
     void producerClosed(String topic) {
-        AvroTopicWriter writer = writers.get(topic);
+        @Nullable AvroTopicWriter writer = writers.get(topic);
         if (writer != null && !isClosed()) {
             writer.flush(closeTimeoutNanos());
         }
@@ -380,7 +383,7 @@ public final class AvroRawdataClient implements RawdataClient {
      *
      * @return the reader, or null if there is no such segment
      */
-    AvroSegmentReader reader(String topic, long segment) {
+    @Nullable AvroSegmentReader reader(String topic, long segment) {
         try {
             Optional<AvroStore.Segment> opened = store.open(topic, segment);
             return opened.map(AvroSegmentReader::new).orElse(null);
@@ -392,7 +395,7 @@ public final class AvroRawdataClient implements RawdataClient {
     /**
      * The next message of a segment being read, or null at its end.
      */
-    RawdataMessage next(AvroSegmentReader reader, String topic, long segment) {
+    @Nullable RawdataMessage next(AvroSegmentReader reader, String topic, long segment) {
         try {
             return reader.next();
         } catch (IOException e) {
@@ -404,7 +407,7 @@ public final class AvroRawdataClient implements RawdataClient {
      * Opens a segment that exists, as every segment up to the last one seen does.
      */
     AvroSegmentReader existing(String topic, long segment) {
-        AvroSegmentReader reader = reader(topic, segment);
+        @Nullable AvroSegmentReader reader = reader(topic, segment);
         if (reader == null) {
             throw new RawdataException("Segment " + segment + " of topic " + topic
                     + " is missing; segments are never removed, so the store was changed by hand");

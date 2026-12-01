@@ -4,6 +4,8 @@ import io.descoped.rawdata.api.RawdataClosedException;
 import io.descoped.rawdata.api.RawdataConsumer;
 import io.descoped.rawdata.api.RawdataMessage;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.CompletableFuture;
@@ -92,7 +94,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
     }
 
     @Override
-    public final RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException {
+    public final @Nullable RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException {
         checkOpen();
         long deadline = System.nanoTime() + unit.toNanos(timeout);
         turn.lockInterruptibly();
@@ -100,7 +102,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
             for (; ; ) {
                 checkOpen();
                 long wakeUpsBefore = wakeUps.get();
-                RawdataMessage message = next();
+                @Nullable RawdataMessage message = next();
                 if (message != null) {
                     return message;
                 }
@@ -120,7 +122,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
         }
     }
 
-    private RawdataMessage next() {
+    private @Nullable RawdataMessage next() {
         if (buffer.isEmpty()) {
             try {
                 fill(buffer);
@@ -190,7 +192,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
                         return;
                     }
                     checkOpen();
-                    RawdataMessage message = next();
+                    @Nullable RawdataMessage message = next();
                     if (message != null) {
                         if (!result.complete(message)) {
                             buffer.addFirst(message); // cancelled or timed out meanwhile: kept for the next receive
@@ -240,7 +242,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
     public final void close() {
         if (closed.compareAndSet(false, true)) {
             closed();
-            CompletableFuture<RawdataMessage> outstanding = pending.getAndSet(null);
+            @Nullable CompletableFuture<RawdataMessage> outstanding = pending.getAndSet(null);
             if (outstanding != null) {
                 outstanding.completeExceptionally(closedException()); // also one whose task never ran
             }
@@ -258,7 +260,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
         return closedException(null);
     }
 
-    private RawdataClosedException closedException(Throwable cause) {
+    private RawdataClosedException closedException(@Nullable Throwable cause) {
         return new RawdataClosedException("consumer of topic " + topic + " is closed", cause);
     }
 

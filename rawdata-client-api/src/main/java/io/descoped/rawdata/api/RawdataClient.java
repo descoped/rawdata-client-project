@@ -3,6 +3,8 @@ package io.descoped.rawdata.api;
 import io.descoped.service.provider.api.ProviderConfigurator;
 import io.descoped.service.provider.api.ProviderException;
 
+import org.jspecify.annotations.Nullable;
+
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
@@ -49,7 +51,7 @@ public interface RawdataClient extends AutoCloseable {
      */
     static RawdataClient create(Map<String, String> configuration) {
         Objects.requireNonNull(configuration, "configuration");
-        String provider = configuration.get(PROVIDER_KEY);
+        @Nullable String provider = configuration.get(PROVIDER_KEY);
         if (provider == null || provider.isBlank()) {
             throw new IllegalArgumentException("Missing configuration '" + PROVIDER_KEY + "'");
         }
@@ -93,7 +95,7 @@ public interface RawdataClient extends AutoCloseable {
      * @return a consumer on the topic
      * @throws IllegalArgumentException if the cursor was not created by this client's provider
      */
-    RawdataConsumer consumer(String topic, RawdataCursor cursor);
+    RawdataConsumer consumer(String topic, @Nullable RawdataCursor cursor);
 
     /**
      * Creates a consumer that reads the topic from the message after an id.
@@ -102,7 +104,7 @@ public interface RawdataClient extends AutoCloseable {
      * @param initialPosition the id to start after; null for the beginning
      * @return a consumer on the topic
      */
-    default RawdataConsumer consumer(String topic, UUID initialPosition) {
+    default RawdataConsumer consumer(String topic, @Nullable UUID initialPosition) {
         return consumer(topic, initialPosition == null ? null : cursorOf(topic, initialPosition, false));
     }
 
@@ -114,7 +116,7 @@ public interface RawdataClient extends AutoCloseable {
      * @param inclusive       whether the message with that id is read first
      * @return a consumer on the topic
      */
-    default RawdataConsumer consumer(String topic, UUID initialPosition, boolean inclusive) {
+    default RawdataConsumer consumer(String topic, @Nullable UUID initialPosition, boolean inclusive) {
         return consumer(topic, initialPosition == null ? null : cursorOf(topic, initialPosition, inclusive));
     }
 
@@ -129,7 +131,7 @@ public interface RawdataClient extends AutoCloseable {
      * @throws RawdataNoSuchPositionException if the position is not found in the range
      * @throws IllegalArgumentException       if the tolerance is negative
      */
-    default RawdataConsumer consumer(String topic, String initialPosition, long approxTimestamp, Duration tolerance) {
+    default RawdataConsumer consumer(String topic, @Nullable String initialPosition, long approxTimestamp, Duration tolerance) {
         return consumer(topic, initialPosition == null ? null : cursorOf(topic, initialPosition, false, approxTimestamp, tolerance));
     }
 
@@ -145,7 +147,7 @@ public interface RawdataClient extends AutoCloseable {
      * @throws RawdataNoSuchPositionException if the position is not found in the range
      * @throws IllegalArgumentException       if the tolerance is negative
      */
-    default RawdataConsumer consumer(String topic, String initialPosition, boolean inclusive, long approxTimestamp, Duration tolerance) {
+    default RawdataConsumer consumer(String topic, @Nullable String initialPosition, boolean inclusive, long approxTimestamp, Duration tolerance) {
         return consumer(topic, initialPosition == null ? null : cursorOf(topic, initialPosition, inclusive, approxTimestamp, tolerance));
     }
 
@@ -186,7 +188,7 @@ public interface RawdataClient extends AutoCloseable {
      * @param topic the topic
      * @return the last message, or null if the topic is empty
      */
-    RawdataMessage lastMessage(String topic);
+    @Nullable RawdataMessage lastMessage(String topic);
 
     /**
      * Whether the client is closed.

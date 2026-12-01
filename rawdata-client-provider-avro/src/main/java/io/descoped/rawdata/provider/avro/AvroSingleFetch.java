@@ -1,5 +1,7 @@
 package io.descoped.rawdata.provider.avro;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.time.Clock;
@@ -39,7 +41,7 @@ public final class AvroSingleFetch<T> {
      * @param expiresAt when it expires, or null if never
      * @param <T>       the value's type
      */
-    public record Fetched<T>(T value, Instant expiresAt) {
+    public record Fetched<T>(T value, @Nullable Instant expiresAt) {
 
         /**
          * Checks the value.
@@ -77,10 +79,10 @@ public final class AvroSingleFetch<T> {
     private final Function<Exception, IOException> failure;
     private final UnaryOperator<IOException> copy;
 
-    private Fetched<T> held; // guarded by this
-    private Instant refreshAt; // guarded by this: when the held value is fetched again (null: never)
-    private CompletableFuture<T> fetching; // guarded by this: the fetch in flight
-    private IOException failed; // guarded by this: the last fetch's failure
+    private @Nullable Fetched<T> held; // guarded by this
+    private @Nullable Instant refreshAt; // guarded by this: when the held value is fetched again (null: never)
+    private @Nullable CompletableFuture<T> fetching; // guarded by this: the fetch in flight
+    private @Nullable IOException failed; // guarded by this: the last fetch's failure
     private Instant failedUntil = Instant.MIN; // guarded by this
 
     /**
@@ -129,7 +131,7 @@ public final class AvroSingleFetch<T> {
                 }
                 outcome = fetching;
             }
-            T value = fetcher ? fetch(outcome) : await(outcome);
+            @Nullable T value = fetcher ? fetch(outcome) : await(outcome);
             if (value != null) {
                 return value;
             }
@@ -195,7 +197,7 @@ public final class AvroSingleFetch<T> {
                 throw e instanceof InterruptedIOException interrupted ? interrupted : interrupted(e);
             }
             IOException shared = failure.apply(e);
-            T kept = kept();
+            @Nullable T kept = kept();
             if (kept != null) { // the held value is still good: used, and the fetch tried again shortly
                 outcome.complete(kept);
                 return kept;
@@ -228,7 +230,7 @@ public final class AvroSingleFetch<T> {
      * After a fetch failed: the held value if it is good for longer than the held margin, with the next fetch
      * {@link #FAILURE_KEPT} away; otherwise null.
      */
-    private synchronized T kept() {
+    private synchronized @Nullable T kept() {
         Instant now = clock.instant();
         fetching = null;
         if (held == null || held.expiresAt() != null && !now.isBefore(held.expiresAt().minus(heldMargin))) {
@@ -244,7 +246,7 @@ public final class AvroSingleFetch<T> {
         return interrupted;
     }
 
-    private T await(CompletableFuture<T> outcome) throws IOException {
+    private @Nullable T await(CompletableFuture<T> outcome) throws IOException {
         try {
             return outcome.get();
         } catch (InterruptedException e) {

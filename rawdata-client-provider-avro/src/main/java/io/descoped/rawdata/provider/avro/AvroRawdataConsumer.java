@@ -4,6 +4,8 @@ import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.spi.PollingRawdataConsumer;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.Deque;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -23,15 +25,15 @@ final class AvroRawdataConsumer extends PollingRawdataConsumer {
     static final int BATCH = 1000;
 
     private final AvroRawdataClient client;
-    private AvroSegmentReader reader; // guarded by the turn: the segment being read, null between segments
+    private @Nullable AvroSegmentReader reader; // guarded by the turn: the segment being read, null between segments
     private long next = -1; // guarded by the turn: the segment to read next; -1 until the start is found
     private long read; // guarded by the turn: how many messages of the open segment were read
     private long skip; // guarded by the turn: how many to skip when the segment is opened again after a failure
-    private UUID from; // guarded by the turn: where to start, null once started
+    private @Nullable UUID from; // guarded by the turn: where to start, null once started
     private boolean fromInclusive; // guarded by the turn
     private boolean exact; // guarded by the turn: start at the message with the id `from`, found in segment `next`
 
-    AvroRawdataConsumer(AvroRawdataClient client, String topic, AvroCursor start, long pollIntervalMillis) {
+    AvroRawdataConsumer(AvroRawdataClient client, String topic, @Nullable AvroCursor start, long pollIntervalMillis) {
         super(topic, pollIntervalMillis);
         this.client = client;
         if (start == null) {
@@ -68,7 +70,7 @@ final class AvroRawdataConsumer extends PollingRawdataConsumer {
      */
     private void readBatch(Deque<RawdataMessage> buffer) {
         for (int i = 0; i < BATCH; i++) {
-            RawdataMessage message = nextOrResume();
+            @Nullable RawdataMessage message = nextOrResume();
             if (message == null) {
                 reader = null; // the segment is read: nothing to release, the next one is opened when wanted
                 read = 0;
@@ -107,7 +109,7 @@ final class AvroRawdataConsumer extends PollingRawdataConsumer {
      * The next message of the segment. If reading fails (a store error), the reader is dropped and the next fill opens
      * the segment again and skips what was read: a stream that failed halfway through a block cannot go on.
      */
-    private RawdataMessage nextOrResume() {
+    private @Nullable RawdataMessage nextOrResume() {
         try {
             return client.next(reader, topic(), next);
         } catch (RuntimeException e) {

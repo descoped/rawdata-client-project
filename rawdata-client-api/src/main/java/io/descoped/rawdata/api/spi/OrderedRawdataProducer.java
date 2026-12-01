@@ -5,6 +5,8 @@ import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataProducer;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -92,7 +94,7 @@ public abstract class OrderedRawdataProducer implements RawdataProducer {
         UUID greatest = last;
         List<RawdataMessage> stored = new ArrayList<>(batch.length);
         for (RawdataMessage message : batch) {
-            UUID id = message.id();
+            @Nullable UUID id = message.id();
             if (id == null) {
                 id = RawdataIds.next(greatest);
                 stored.add(message.copy().id(id).build());

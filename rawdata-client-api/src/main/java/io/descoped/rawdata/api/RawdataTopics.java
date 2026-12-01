@@ -1,5 +1,7 @@
 package io.descoped.rawdata.api;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -21,7 +23,7 @@ public final class RawdataTopics {
      * @param topic the name, may be null
      * @return true if the name follows the rule
      */
-    public static boolean isValid(String topic) {
+    public static boolean isValid(@Nullable String topic) {
         return topic != null && VALID.matcher(topic).matches();
     }
 

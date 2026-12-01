@@ -120,7 +120,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         String bucket = AvroConfiguration.required(configuration, BUCKET);
         boolean pathStyle = pathStyle(configuration, bucket);
         String encryption = encryption(configuration);
-        String kmsKeyId = AvroConfiguration.optional(configuration, SSE_KMS_KEY_ID, null);
+        String kmsKeyId = AvroConfiguration.optional(configuration, SSE_KMS_KEY_ID);
         if (kmsKeyId != null && !"aws:kms".equals(encryption)) {
             throw new IllegalArgumentException("Configuration '" + SSE_KMS_KEY_ID + "' needs '" + SSE + "' aws:kms");
         }
@@ -138,7 +138,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
         try {
             S3Credentials.Sources sources = new S3Credentials.Sources(environment, "us-east-1", credentialsHttp, Clock.systemUTC());
             String region = region(configuration, environment, sources);
-            credentials = closing(S3Credentials.of(kind, key -> AvroConfiguration.optional(configuration, key, null),
+            credentials = closing(S3Credentials.of(kind, key -> AvroConfiguration.optional(configuration, key),
                     environment, region, credentialsHttp, Clock.systemUTC()), credentialsHttp);
             http = S3Http.of(version, connections, ssl, HTTP_VERSION);
             S3Client.Bucket located = new S3Client.Bucket(endpoint != null ? endpoint : S3Endpoints.regional(region),
@@ -160,7 +160,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
     private static String region(Map<String, String> configuration, AwsEnvironment environment,
                                  S3Credentials.Sources sources) {
         try {
-            return S3Endpoints.region(AvroConfiguration.optional(configuration, REGION, null), environment, sources);
+            return S3Endpoints.region(AvroConfiguration.optional(configuration, REGION), environment, sources);
         } catch (IOException e) {
             throw new RawdataException("Starting the s3 client failed (set '" + REGION + "'): " + e.getMessage(), e);
         }
@@ -198,7 +198,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
     }
 
     private static int connections(Map<String, String> configuration, S3Http.Version version) {
-        String value = AvroConfiguration.optional(configuration, HTTP_CONNECTIONS, null);
+        String value = AvroConfiguration.optional(configuration, HTTP_CONNECTIONS);
         if (value == null) {
             return version == S3Http.Version.HTTP_2 ? 8 : 1;
         }
@@ -220,7 +220,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
     }
 
     private static URI endpoint(Map<String, String> configuration) {
-        String value = AvroConfiguration.optional(configuration, ENDPOINT, null);
+        String value = AvroConfiguration.optional(configuration, ENDPOINT);
         if (value == null) {
             return null;
         }
@@ -247,7 +247,7 @@ public final class S3RawdataClientInitializer implements RawdataClientInitialize
     }
 
     private static String encryption(Map<String, String> configuration) {
-        String value = AvroConfiguration.optional(configuration, SSE, null);
+        String value = AvroConfiguration.optional(configuration, SSE);
         if (value == null || value.equals("AES256") || value.equals("aws:kms")) {
             return value;
         }

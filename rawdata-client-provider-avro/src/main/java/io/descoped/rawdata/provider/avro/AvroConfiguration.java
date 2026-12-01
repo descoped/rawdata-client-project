@@ -2,6 +2,8 @@ package io.descoped.rawdata.provider.avro;
 
 import io.descoped.rawdata.api.RawdataMetadataClient;
 
+import org.jspecify.annotations.Nullable;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
@@ -45,7 +47,7 @@ public final class AvroConfiguration {
      * @throws IllegalArgumentException if the value is missing or blank
      */
     public static String required(Map<String, String> configuration, String key) {
-        String value = configuration.get(key);
+        @Nullable String value = configuration.get(key);
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Missing configuration '" + key + "'");
         }
@@ -57,12 +59,24 @@ public final class AvroConfiguration {
      *
      * @param configuration the configuration
      * @param key           the key
+     * @return the value, trimmed, or null when the key is missing or blank
+     */
+    public static @Nullable String optional(Map<String, String> configuration, String key) {
+        @Nullable String value = configuration.get(key);
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * Returns an optional value, or a default.
+     *
+     * @param configuration the configuration
+     * @param key           the key
      * @param defaultValue  the value when the key is missing or blank
-     * @return the value
+     * @return the value, trimmed, or the default
      */
     public static String optional(Map<String, String> configuration, String key, String defaultValue) {
-        String value = configuration.get(key);
-        return value == null || value.isBlank() ? defaultValue : value.trim();
+        @Nullable String value = optional(configuration, key);
+        return value == null ? defaultValue : value;
     }
 
     /**
@@ -101,7 +115,7 @@ public final class AvroConfiguration {
     }
 
     private static long number(Map<String, String> configuration, String key, long defaultValue) {
-        String value = configuration.get(key);
+        @Nullable String value = configuration.get(key);
         if (value == null) {
             return defaultValue;
         }
@@ -125,7 +139,7 @@ public final class AvroConfiguration {
      * @throws IllegalArgumentException if the value is none of the enum's
      */
     public static <E extends Enum<E>> E enumValue(Map<String, String> configuration, String key, Class<E> type, E defaultValue) {
-        String value = configuration.get(key);
+        @Nullable String value = configuration.get(key);
         if (value == null) {
             return defaultValue;
         }

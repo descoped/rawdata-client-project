@@ -2,6 +2,8 @@ package io.descoped.rawdata.provider.avro;
 
 import io.descoped.rawdata.api.RawdataMetadataClient;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -50,7 +52,7 @@ final class AvroRawdataMetadataClient implements RawdataMetadataClient {
     }
 
     @Override
-    public byte[] get(String key) {
+    public byte @Nullable [] get(String key) {
         String name = name(key);
         client.checkOpen();
         try {

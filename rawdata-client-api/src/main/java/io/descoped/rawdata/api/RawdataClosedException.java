@@ -1,5 +1,7 @@
 package io.descoped.rawdata.api;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Thrown when a client, producer, consumer or metadata client is used after it, or the client it belongs to, was
  * closed.
@@ -30,7 +32,7 @@ public class RawdataClosedException extends RawdataException {
      * @param message the detail message
      * @param cause   the failure
      */
-    public RawdataClosedException(String message, Throwable cause) {
+    public RawdataClosedException(String message, @Nullable Throwable cause) {
         super(message, cause);
     }
 }

@@ -3,6 +3,8 @@ package io.descoped.rawdata.provider.avro;
 import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 
+import org.jspecify.annotations.Nullable;
+
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -63,7 +65,7 @@ final class AvroTakenIds {
         }
         for (long segment = low; segment <= lastSegment; segment++) {
             if (RawdataIds.ORDER.compare(summary(segment).firstId(), id) <= 0) {
-                byte[] digest = idsOf(segment).get(id);
+                byte @Nullable [] digest = idsOf(segment).get(id);
                 if (digest != null) {
                     return Optional.of(digest);
                 }
@@ -84,9 +86,9 @@ final class AvroTakenIds {
      * @return the digest, or empty if the segment does not exist yet or does not hold the id
      */
     Optional<byte[]> findIn(long segment, UUID id) {
-        Map<UUID, byte[]> kept = ids.get(segment);
+        @Nullable Map<UUID, byte[]> kept = ids.get(segment);
         if (kept == null) {
-            AvroSegmentReader reader = client.reader(topic, segment);
+            @Nullable AvroSegmentReader reader = client.reader(topic, segment);
             if (reader == null) {
                 return Optional.empty();
             }
@@ -96,13 +98,13 @@ final class AvroTakenIds {
     }
 
     private Map<UUID, byte[]> idsOf(long segment) {
-        Map<UUID, byte[]> kept = ids.get(segment);
+        @Nullable Map<UUID, byte[]> kept = ids.get(segment);
         return kept != null ? kept : read(client.existing(topic, segment), segment);
     }
 
     private Map<UUID, byte[]> read(AvroSegmentReader reader, long segment) {
         Map<UUID, byte[]> read = new HashMap<>();
-        RawdataMessage message;
+        @Nullable RawdataMessage message;
         while ((message = client.next(reader, topic, segment)) != null) {
             read.putIfAbsent(message.id(), digest(message)); // the first, if a topic from before 3.1.0 has it twice
         }
@@ -125,7 +127,7 @@ final class AvroTakenIds {
             throw new IllegalStateException("Every Java platform has SHA-256", e);
         }
         text(sha, message.position());
-        String orderingGroup = message.orderingGroup();
+        @Nullable String orderingGroup = message.orderingGroup();
         sha.update((byte) (orderingGroup == null ? 0 : 1));
         if (orderingGroup != null) {
             text(sha, orderingGroup);

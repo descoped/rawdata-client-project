@@ -1,5 +1,7 @@
 package io.descoped.rawdata.provider.avro;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.IOException;
 import java.util.Optional;
 import java.util.Set;
@@ -46,7 +48,7 @@ final class AvroCallerStore implements AvroStore {
      * A store call, or a wait of the client, made on the caller's thread.
      */
     @FunctionalInterface
-    interface Call<T, E extends Exception> {
+    interface Call<T extends @Nullable Object, E extends Exception> {
         T call() throws E;
     }
 
@@ -58,7 +60,7 @@ final class AvroCallerStore implements AvroStore {
      * @return what it returns
      * @throws E what it throws
      */
-    static <T, E extends Exception> T call(Call<T, E> call) throws E {
+    static <T extends @Nullable Object, E extends Exception> T call(Call<T, E> call) throws E {
         if (Thread.currentThread() instanceof ClientThread) {
             return call.call();
         }

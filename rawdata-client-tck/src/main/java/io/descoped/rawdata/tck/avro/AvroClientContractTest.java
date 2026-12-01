@@ -109,7 +109,7 @@ public abstract class AvroClientContractTest extends RawdataClientContractTest {
 
     private static List<String> readAll(RawdataConsumer consumer) throws InterruptedException {
         List<String> positions = new ArrayList<>();
-        RawdataMessage message;
+        @Nullable RawdataMessage message;
         while ((message = consumer.receive(1, TimeUnit.SECONDS)) != null) {
             positions.add(message.position());
         }
@@ -139,7 +139,7 @@ public abstract class AvroClientContractTest extends RawdataClientContractTest {
         try (RawdataClient writer = RawdataClient.create(with(AvroUploadWindow.MAX_SECONDS, "1"));
              RawdataConsumer consumer = client.consumer(topic)) {
             writer.producer(topic).publish(message("a"));
-            RawdataMessage received = consumer.receive(30, TimeUnit.SECONDS);
+            @Nullable RawdataMessage received = consumer.receive(30, TimeUnit.SECONDS);
             assertNotNull(received, "the timer uploads the window");
             assertEquals("a", received.position());
         }

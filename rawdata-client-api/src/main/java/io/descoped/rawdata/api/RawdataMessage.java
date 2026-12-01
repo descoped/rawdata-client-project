@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -55,7 +56,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
      * @throws NullPointerException if the message has no id yet
      */
     default long timestamp() {
-        return RawdataIds.timestamp(id());
+        return RawdataIds.timestamp(Objects.requireNonNull(id(), "the message has no id yet"));
     }
 
     /**

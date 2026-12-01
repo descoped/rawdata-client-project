@@ -3,6 +3,8 @@ package io.descoped.rawdata.provider.avro;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.RawdataWriterConflictException;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -96,7 +98,7 @@ final class AvroRecovery {
      */
     private Outcome recover(Path file) throws IOException {
         boolean sealed = file.getFileName().toString().endsWith(AvroTopicWriter.SEALED_SUFFIX);
-        AvroSegments.Leftover leftover = AvroSegments.readLeftover(file);
+        AvroSegments.@Nullable Leftover leftover = AvroSegments.readLeftover(file);
         if (damaged(file, sealed, leftover)) {
             LOG.log(System.Logger.Level.ERROR, "The window " + file + AvroTopicWriter.OF_TOPIC + topic + " that a crash left cannot be "
                     + "read; it is set aside as " + file.getFileName() + AvroTopicWriter.INVALID_SUFFIX);
@@ -141,7 +143,8 @@ final class AvroRecovery {
      *
      * @param leftover what was read of it, or null if its header could not be read
      */
-    private static boolean damaged(Path file, boolean sealed, AvroSegments.Leftover leftover) throws IOException {
+    private static boolean damaged(Path file, boolean sealed, AvroSegments.@Nullable Leftover leftover)
+            throws IOException {
         if (leftover == null) {
             return sealed || longerThanAHeader(file);
         }

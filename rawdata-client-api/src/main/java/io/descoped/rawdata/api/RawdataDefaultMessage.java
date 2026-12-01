@@ -1,5 +1,7 @@
 package io.descoped.rawdata.api;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -14,8 +16,8 @@ import java.util.UUID;
  */
 final class RawdataDefaultMessage implements RawdataMessage {
 
-    private final UUID id;
-    private final String orderingGroup;
+    private final @Nullable UUID id;
+    private final @Nullable String orderingGroup;
     private final long sequenceNumber;
     private final String position;
     private final Map<String, byte[]> data; // own copies, never handed out
@@ -39,7 +41,7 @@ final class RawdataDefaultMessage implements RawdataMessage {
      * which a PostgreSQL text column cannot hold, and an unpaired surrogate, which has no UTF-8 form and which every
      * store but memory would write as {@code ?}, making two different strings one.
      */
-    static String requireStorable(String value, String what) {
+    static @Nullable String requireStorable(@Nullable String value, String what) {
         if (value == null) {
             return null;
         }
@@ -64,12 +66,12 @@ final class RawdataDefaultMessage implements RawdataMessage {
     }
 
     @Override
-    public UUID id() {
+    public @Nullable UUID id() {
         return id;
     }
 
     @Override
-    public String orderingGroup() {
+    public @Nullable String orderingGroup() {
         return orderingGroup;
     }
 
@@ -89,19 +91,19 @@ final class RawdataDefaultMessage implements RawdataMessage {
     }
 
     @Override
-    public byte[] get(String key) {
-        byte[] value = data.get(key);
+    public byte @Nullable [] get(String key) {
+        byte @Nullable [] value = data.get(key);
         return value == null ? null : value.clone();
     }
 
     @Override
     public int length(String key) {
-        byte[] value = data.get(key);
+        byte @Nullable [] value = data.get(key);
         return value == null ? -1 : value.length;
     }
 
     @Override
-    public boolean equals(Object o) {
+    public boolean equals(@Nullable Object o) {
         if (this == o) {
             return true;
         }
@@ -144,10 +146,10 @@ final class RawdataDefaultMessage implements RawdataMessage {
     }
 
     static final class Builder implements RawdataMessage.Builder {
-        private String orderingGroup;
-        private UUID id;
+        private @Nullable String orderingGroup;
+        private @Nullable UUID id;
         private long sequenceNumber;
-        private String position;
+        private @Nullable String position;
         private final Map<String, byte[]> data = new LinkedHashMap<>(); // own copies
 
         Builder() {
@@ -162,24 +164,24 @@ final class RawdataDefaultMessage implements RawdataMessage {
         }
 
         @Override
-        public RawdataMessage.Builder id(UUID id) {
+        public RawdataMessage.Builder id(@Nullable UUID id) {
             this.id = id == null ? null : RawdataIds.requireValid(id);
             return this;
         }
 
         @Override
-        public UUID id() {
+        public @Nullable UUID id() {
             return id;
         }
 
         @Override
-        public RawdataMessage.Builder orderingGroup(String orderingGroup) {
+        public RawdataMessage.Builder orderingGroup(@Nullable String orderingGroup) {
             this.orderingGroup = orderingGroup;
             return this;
         }
 
         @Override
-        public String orderingGroup() {
+        public @Nullable String orderingGroup() {
             return orderingGroup;
         }
 
@@ -204,7 +206,7 @@ final class RawdataDefaultMessage implements RawdataMessage {
         }
 
         @Override
-        public String position() {
+        public @Nullable String position() {
             return position;
         }
 
@@ -229,8 +231,8 @@ final class RawdataDefaultMessage implements RawdataMessage {
         }
 
         @Override
-        public byte[] get(String key) {
-            byte[] value = data.get(key);
+        public byte @Nullable [] get(String key) {
+            byte @Nullable [] value = data.get(key);
             return value == null ? null : value.clone();
         }
 

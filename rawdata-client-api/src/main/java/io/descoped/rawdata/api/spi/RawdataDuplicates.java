@@ -3,6 +3,8 @@ package io.descoped.rawdata.api.spi;
 import io.descoped.rawdata.api.RawdataDuplicateIdException;
 import io.descoped.rawdata.api.RawdataMessage;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -56,7 +58,7 @@ public final class RawdataDuplicates {
     public static Map<UUID, RawdataMessage> distinct(String topic, List<RawdataMessage> messages) {
         Map<UUID, RawdataMessage> distinct = new LinkedHashMap<>();
         for (RawdataMessage message : messages) {
-            RawdataMessage earlier = distinct.putIfAbsent(message.id(), message);
+            @Nullable RawdataMessage earlier = distinct.putIfAbsent(message.id(), message);
             if (earlier != null && !same(earlier, message)) {
                 throw new RawdataDuplicateIdException(topic, message.id());
             }

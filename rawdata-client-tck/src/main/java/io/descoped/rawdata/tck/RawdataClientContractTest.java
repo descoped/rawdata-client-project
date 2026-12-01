@@ -221,7 +221,7 @@ public abstract class RawdataClientContractTest {
 
     private List<String> readAll(RawdataConsumer consumer) throws InterruptedException {
         List<String> positions = new ArrayList<>();
-        RawdataMessage message;
+        @Nullable RawdataMessage message;
         while ((message = consumer.receive(1, TimeUnit.SECONDS)) != null) {
             positions.add(message.position());
         }
@@ -267,7 +267,7 @@ public abstract class RawdataClientContractTest {
             producer.publish(written);
         }
         try (RawdataConsumer consumer = client.consumer(topic)) {
-            RawdataMessage read = consumer.receive(5, TimeUnit.SECONDS);
+            @Nullable RawdataMessage read = consumer.receive(5, TimeUnit.SECONDS);
             assertNotNull(read);
             assertEquals(id, read.id());
             assertEquals("og1", read.orderingGroup());
@@ -296,7 +296,7 @@ public abstract class RawdataClientContractTest {
             producer.publish(written);
         }
         try (RawdataConsumer consumer = client.consumer(topic)) {
-            RawdataMessage read = consumer.receive(5, TimeUnit.SECONDS);
+            @Nullable RawdataMessage read = consumer.receive(5, TimeUnit.SECONDS);
             assertNotNull(read);
             assertEquals(written.position(), read.position());
             assertEquals(written.orderingGroup(), read.orderingGroup());
@@ -332,7 +332,7 @@ public abstract class RawdataClientContractTest {
             producer.publish(RawdataMessage.builder().position("empty").build());
         }
         try (RawdataConsumer consumer = client.consumer(topic)) {
-            RawdataMessage read = consumer.receive(5, TimeUnit.SECONDS);
+            @Nullable RawdataMessage read = consumer.receive(5, TimeUnit.SECONDS);
             assertNotNull(read);
             assertEquals("empty", read.position());
             assertNull(read.orderingGroup());
@@ -482,7 +482,7 @@ public abstract class RawdataClientContractTest {
     public void generatedIdFollowsAGivenId() throws Exception {
         List<String> expected = new ArrayList<>();
         for (int round = 0; round < 20; round++) {
-            RawdataMessage last = client.lastMessage(topic);
+            @Nullable RawdataMessage last = client.lastMessage(topic);
             // a given id just after the topic's last, often in the same millisecond as the generated one that follows
             UUID given = RawdataIds.next(last == null ? RawdataIds.beginningOfTime() : last.id());
             try (RawdataProducer producer = client.producer(topic)) {
@@ -758,8 +758,8 @@ public abstract class RawdataClientContractTest {
             producer.publish(RawdataMessage.builder().position("fresh").build());
         }
         try (RawdataConsumer consumer = client.consumer(topic)) {
-            RawdataMessage message;
-            UUID fresh = null;
+            @Nullable RawdataMessage message;
+            @Nullable UUID fresh = null;
             while ((message = consumer.receive(1, TimeUnit.SECONDS)) != null) {
                 if (message.position().equals("fresh")) {
                     fresh = message.id();
@@ -804,7 +804,7 @@ public abstract class RawdataClientContractTest {
         }
         List<RawdataMessage> read = new ArrayList<>();
         try (RawdataConsumer consumer = client.consumer(topic)) {
-            RawdataMessage message;
+            @Nullable RawdataMessage message;
             while ((message = consumer.receive(1, TimeUnit.SECONDS)) != null) {
                 read.add(message);
             }
@@ -1292,7 +1292,7 @@ public abstract class RawdataClientContractTest {
             }
             try (RawdataClient restarted = RawdataClient.create(afterCrash(crashedConfiguration))) {
                 RawdataProducer next = restarted.producer(topic);
-                RawdataMessage last = restarted.lastMessage(topic);
+                @Nullable RawdataMessage last = restarted.lastMessage(topic);
                 assertNotNull(last, "the returned publishes survived");
                 assertEquals("m4", last.position(), "exact once a producer exists");
                 next.publish(message("after", 5));
@@ -1556,7 +1556,7 @@ public abstract class RawdataClientContractTest {
      */
     @Test
     public void aStoreThatDoesNotExistFails() {
-        Map<String, String> missing = missingStoreConfiguration();
+        @Nullable Map<String, String> missing = missingStoreConfiguration();
         assumeTrue(missing != null, "the provider has no store that can be missing");
         RawdataClient broken;
         try {
@@ -1603,7 +1603,7 @@ public abstract class RawdataClientContractTest {
     public void aPublishThatWaitedForItsTurnWritesNothingOnceItsProducerClosed() throws Exception {
         client.metadata(topic).put("created", new byte[0]);
         try (RawdataProducer first = client.producer(topic)) {
-            PublishHold hold = holdPublishes(client, topic);
+            @Nullable PublishHold hold = holdPublishes(client, topic);
             assumeTrue(hold != null, "the provider's publish waits on nothing a test can hold");
             CompletableFuture<Void> held;
             Thread waitsForItsTurn;
@@ -1644,7 +1644,7 @@ public abstract class RawdataClientContractTest {
     public void closingTheClientDuringAPublishReportsItClosedAndWritesNothing() throws Exception {
         assumeTrue(clientsShareTheStore(), "the provider keeps a store per client");
         client.metadata(topic).put("created", new byte[0]);
-        PublishHold hold = holdPublishes(client, topic);
+        @Nullable PublishHold hold = holdPublishes(client, topic);
         assumeTrue(hold != null, "the provider's publish waits on nothing a test can hold");
         try (hold) {
             RawdataProducer producer = client.producer(topic);
@@ -1770,7 +1770,7 @@ public abstract class RawdataClientContractTest {
         assertTrue(producer.isClosed());
         assertFalse(client.isClosed());
         assertThrows(RawdataClosedException.class, () -> producer.publish(message("a", 1)));
-        CompletableFuture<Void> published = null;
+        @Nullable CompletableFuture<Void> published = null;
         try {
             published = producer.publishAsync(message("a", 1));
         } catch (RawdataClosedException e) {

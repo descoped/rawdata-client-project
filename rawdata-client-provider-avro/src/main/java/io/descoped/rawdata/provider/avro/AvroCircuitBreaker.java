@@ -1,5 +1,7 @@
 package io.descoped.rawdata.provider.avro;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
@@ -34,7 +36,7 @@ final class AvroCircuitBreaker {
     private State state = State.CLOSED; // guarded by this
     private int failures; // guarded by this: uploads failed in a row
     private long openUntil; // guarded by this
-    private Thread trial; // guarded by this: the thread running the half-open trial, or null
+    private @Nullable Thread trial; // guarded by this: the thread running the half-open trial, or null
 
     AvroCircuitBreaker(int threshold, long openSeconds) {
         this(threshold, openSeconds, System::nanoTime);

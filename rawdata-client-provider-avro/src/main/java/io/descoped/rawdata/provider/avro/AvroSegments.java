@@ -14,6 +14,8 @@ import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.io.BinaryDecoder;
 import org.apache.avro.io.DecoderFactory;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -138,8 +140,8 @@ final class AvroSegments {
      */
     static byte[] encode(Collection<RawdataMessage> messages, long segment, UUID previousId, int blockBytes) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        UUID firstId = null;
-        UUID lastId = null;
+        @Nullable UUID firstId = null;
+        @Nullable UUID lastId = null;
         long blockStart;
         long headerEnd;
         long previousBlockStart = 0;
@@ -291,7 +293,7 @@ final class AvroSegments {
     }
 
     private static String meta(DataFileStream<GenericRecord> segment, String key) throws IOException {
-        byte[] value = segment.getMeta(key);
+        byte @Nullable [] value = segment.getMeta(key);
         if (value == null) {
             throw new IOException("The segment's header has no " + key);
         }
@@ -316,7 +318,7 @@ final class AvroSegments {
         BinaryDecoder decoder = DecoderFactory.get().binaryDecoder(block, at[0], (int) size, null);
         GenericDatumReader<GenericRecord> reader = datumReader();
         List<RawdataMessage> messages = new ArrayList<>();
-        GenericRecord read = null;
+        @Nullable GenericRecord read = null;
         try {
             for (long i = 0; i < count; i++) {
                 read = reader.read(read, decoder);
@@ -367,7 +369,7 @@ final class AvroSegments {
      *
      * @return the leftover, or null if not even its header is whole, so nothing was ever appended
      */
-    static Leftover readLeftover(Path file) throws IOException {
+    static @Nullable Leftover readLeftover(Path file) throws IOException {
         try (InputStream in = Files.newInputStream(file)) {
             DataFileStream<GenericRecord> reader;
             try {
@@ -376,15 +378,15 @@ final class AvroSegments {
                 return null;
             }
             try (reader) {
-                byte[] segment = reader.getMeta(META_SEGMENT);
-                byte[] previous = reader.getMeta(META_PREVIOUS_ID);
+                byte @Nullable [] segment = reader.getMeta(META_SEGMENT);
+                byte @Nullable [] previous = reader.getMeta(META_PREVIOUS_ID);
                 if (segment == null || previous == null) {
                     return null;
                 }
                 List<RawdataMessage> messages = new ArrayList<>();
                 boolean complete = true;
                 try {
-                    GenericRecord read = null;
+                    @Nullable GenericRecord read = null;
                     while (reader.hasNext()) {
                         read = reader.next(read);
                         messages.add(toMessage(read));
@@ -442,7 +444,7 @@ final class AvroSegments {
                 .id(fromBytes(((GenericData.Fixed) stored.get(ID_FIELD)).bytes()))
                 .sequenceNumber((Long) stored.get(SEQUENCE_NUMBER))
                 .position(stored.get(POSITION).toString());
-        Object orderingGroup = stored.get(ORDERING_GROUP);
+        @Nullable Object orderingGroup = stored.get(ORDERING_GROUP);
         if (orderingGroup != null) {
             builder.orderingGroup(orderingGroup.toString());
         }

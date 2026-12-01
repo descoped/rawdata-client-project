@@ -51,7 +51,7 @@ public interface RawdataClient extends AutoCloseable {
      */
     static RawdataClient create(Map<String, String> configuration) {
         Objects.requireNonNull(configuration, "configuration");
-        String provider = configuration.get(PROVIDER_KEY);
+        @Nullable String provider = configuration.get(PROVIDER_KEY);
         if (provider == null || provider.isBlank()) {
             throw new IllegalArgumentException("Missing configuration '" + PROVIDER_KEY + "'");
         }

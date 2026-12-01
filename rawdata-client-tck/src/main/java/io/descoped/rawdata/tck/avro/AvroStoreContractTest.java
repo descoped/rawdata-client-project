@@ -265,7 +265,7 @@ public abstract class AvroStoreContractTest {
      */
     @Test
     public void aMissingLocationFails() throws Exception {
-        AvroStore missing = createMissingStore();
+        @Nullable AvroStore missing = createMissingStore();
         assumeTrue(missing != null, "the store has no location that can be missing");
         try (missing) {
             assertThrows(IOException.class, () -> missing.exists(topic, 0));

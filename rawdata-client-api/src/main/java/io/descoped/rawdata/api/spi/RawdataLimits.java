@@ -2,6 +2,8 @@ package io.descoped.rawdata.api.spi;
 
 import io.descoped.rawdata.api.RawdataMessage;
 
+import org.jspecify.annotations.Nullable;
+
 import java.util.Map;
 import java.util.Objects;
 
@@ -105,7 +107,7 @@ public record RawdataLimits(int maxPositionBytes, int maxPublishBytes) {
     }
 
     private static int number(Map<String, String> configuration, String key, int defaultValue) {
-        String value = configuration.get(key);
+        @Nullable String value = configuration.get(key);
         if (value == null) {
             return defaultValue;
         }
@@ -164,7 +166,7 @@ public record RawdataLimits(int maxPositionBytes, int maxPublishBytes) {
      * The length of a string in UTF-8, as {@code getBytes(UTF_8).length} counts it (an unpaired surrogate is one
      * byte, the replacement {@code ?}), without encoding it.
      */
-    static long utf8Length(String value) {
+    static long utf8Length(@Nullable String value) {
         if (value == null) {
             return 0;
         }

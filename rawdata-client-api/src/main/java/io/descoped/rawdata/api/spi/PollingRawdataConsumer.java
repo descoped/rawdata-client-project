@@ -102,7 +102,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
             for (; ; ) {
                 checkOpen();
                 long wakeUpsBefore = wakeUps.get();
-                RawdataMessage message = next();
+                @Nullable RawdataMessage message = next();
                 if (message != null) {
                     return message;
                 }
@@ -122,7 +122,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
         }
     }
 
-    private RawdataMessage next() {
+    private @Nullable RawdataMessage next() {
         if (buffer.isEmpty()) {
             try {
                 fill(buffer);
@@ -192,7 +192,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
                         return;
                     }
                     checkOpen();
-                    RawdataMessage message = next();
+                    @Nullable RawdataMessage message = next();
                     if (message != null) {
                         if (!result.complete(message)) {
                             buffer.addFirst(message); // cancelled or timed out meanwhile: kept for the next receive
@@ -242,7 +242,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
     public final void close() {
         if (closed.compareAndSet(false, true)) {
             closed();
-            CompletableFuture<RawdataMessage> outstanding = pending.getAndSet(null);
+            @Nullable CompletableFuture<RawdataMessage> outstanding = pending.getAndSet(null);
             if (outstanding != null) {
                 outstanding.completeExceptionally(closedException()); // also one whose task never ran
             }
@@ -260,7 +260,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
         return closedException(null);
     }
 
-    private RawdataClosedException closedException(Throwable cause) {
+    private RawdataClosedException closedException(@Nullable Throwable cause) {
         return new RawdataClosedException("consumer of topic " + topic + " is closed", cause);
     }
 

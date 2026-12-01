@@ -9,6 +9,8 @@ import io.descoped.rawdata.api.spi.RawdataDuplicates;
 import org.apache.avro.file.DataFileWriter;
 import org.apache.avro.generic.GenericRecord;
 
+import org.jspecify.annotations.Nullable;
+
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -103,8 +105,8 @@ final class AvroTopicWriter {
     private final ReentrantLock appendLock; // the topic's publish lock in the client
 
     // guarded by appendLock
-    private AvroRawdataClient.Tail tail; // the last segment this writer created or sealed
-    private Window current;
+    private AvroRawdataClient.@Nullable Tail tail; // the last segment this writer created or sealed
+    private @Nullable Window current;
     private final AvroTakenIds takenIds;
 
     // guarded by this
@@ -112,7 +114,7 @@ final class AvroTopicWriter {
     private long uploadedThrough = -1; // the last segment uploaded
     private boolean uploading;
     private int failedInARow; // guarded by this: this topic's uploads that failed in a row, after the store's retries
-    private RuntimeException failure;
+    private @Nullable RuntimeException failure;
     private boolean failureReported;
     private boolean released; // the folder lock
 
@@ -125,13 +127,13 @@ final class AvroTopicWriter {
         UUID lastId;
         int count;
         long blockBytes;
-        UUID firstId;
+        @Nullable UUID firstId;
         long headerBytes; // where the first block starts
         long blockStart; // where the block being filled starts
         long previousBlockStart; // where the block before it starts
         long forcedThrough; // how much of the file is forced to disk
         boolean torn; // a write failed in the middle of a call: only the written blocks may be kept
-        ScheduledFuture<?> timer;
+        @Nullable ScheduledFuture<?> timer;
         final Map<UUID, byte[]> digests = new HashMap<>(); // the window's ids, for the unique-id check (see NOT_SEEN)
 
         Window(Path file, long segment, UUID previousId, FileOutputStream out, DataFileWriter<GenericRecord> writer) {
@@ -192,7 +194,7 @@ final class AvroTopicWriter {
     }
 
     private static FileLock lock(FileChannel channel, Path folder, String topic) {
-        FileLock lock;
+        @Nullable FileLock lock;
         try {
             lock = channel.tryLock();
         } catch (OverlappingFileLockException e) {
@@ -219,7 +221,7 @@ final class AvroTopicWriter {
      */
     void publish(Function<UUID, List<RawdataMessage>> withIds, Map<RawdataMessage, byte[]> given) {
         appendLock.lock();
-        Window writing = null; // the window while the call is written to it
+        @Nullable Window writing = null; // the window while the call is written to it
         try {
             throwIfFailed();
             throwIfUnavailable();
@@ -300,7 +302,7 @@ final class AvroTopicWriter {
      * waiting window may already be seen if its segment was uploaded just now: then the segment's digest counts.
      */
     private Optional<byte[]> takenDigest(UUID id, Window window) {
-        byte[] digest = window.digests.get(id);
+        byte @Nullable [] digest = window.digests.get(id);
         if (digest != null) {
             return Optional.of(digest); // the open window is never seen
         }
@@ -333,7 +335,7 @@ final class AvroTopicWriter {
      * Marks a window that a call failed to write: part of the call may be in Avro's block buffer or the file. Nothing
      * more is written to it, and only its blocks written before are kept.
      */
-    private static void tear(Window window) {
+    private static void tear(@Nullable Window window) {
         if (window != null) {
             window.torn = true;
         }
@@ -642,13 +644,13 @@ final class AvroTopicWriter {
      * one fails.
      */
     private void drain() {
-        Sealed next;
+        @Nullable Sealed next;
         while ((next = nextToUpload()) != null && uploadOne(next)) {
             // the next window
         }
     }
 
-    private synchronized Sealed nextToUpload() {
+    private synchronized @Nullable Sealed nextToUpload() {
         if (pending.isEmpty() || failure != null) {
             uploading = false;
             notifyAll();
@@ -868,12 +870,12 @@ final class AvroTopicWriter {
         return new RawdataException(what + FAILED + ": " + e.getMessage(), e);
     }
 
-    private synchronized RuntimeException failureOrNull() {
+    private synchronized @Nullable RuntimeException failureOrNull() {
         return failure;
     }
 
     private void throwIfFailed() {
-        RuntimeException cause;
+        @Nullable RuntimeException cause;
         synchronized (this) {
             cause = failure;
             if (cause != null) {

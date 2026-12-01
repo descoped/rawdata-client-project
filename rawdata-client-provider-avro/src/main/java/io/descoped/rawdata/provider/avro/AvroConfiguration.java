@@ -47,7 +47,7 @@ public final class AvroConfiguration {
      * @throws IllegalArgumentException if the value is missing or blank
      */
     public static String required(Map<String, String> configuration, String key) {
-        String value = configuration.get(key);
+        @Nullable String value = configuration.get(key);
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Missing configuration '" + key + "'");
         }
@@ -63,7 +63,7 @@ public final class AvroConfiguration {
      * @return the value
      */
     public static @Nullable String optional(Map<String, String> configuration, String key, @Nullable String defaultValue) {
-        String value = configuration.get(key);
+        @Nullable String value = configuration.get(key);
         return value == null || value.isBlank() ? defaultValue : value.trim();
     }
 
@@ -103,7 +103,7 @@ public final class AvroConfiguration {
     }
 
     private static long number(Map<String, String> configuration, String key, long defaultValue) {
-        String value = configuration.get(key);
+        @Nullable String value = configuration.get(key);
         if (value == null) {
             return defaultValue;
         }
@@ -127,7 +127,7 @@ public final class AvroConfiguration {
      * @throws IllegalArgumentException if the value is none of the enum's
      */
     public static <E extends Enum<E>> E enumValue(Map<String, String> configuration, String key, Class<E> type, E defaultValue) {
-        String value = configuration.get(key);
+        @Nullable String value = configuration.get(key);
         if (value == null) {
             return defaultValue;
         }

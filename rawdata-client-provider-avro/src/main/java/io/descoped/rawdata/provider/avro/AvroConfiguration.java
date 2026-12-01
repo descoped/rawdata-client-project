@@ -59,12 +59,24 @@ public final class AvroConfiguration {
      *
      * @param configuration the configuration
      * @param key           the key
-     * @param defaultValue  the value when the key is missing or blank
-     * @return the value
+     * @return the value, trimmed, or null when the key is missing or blank
      */
-    public static @Nullable String optional(Map<String, String> configuration, String key, @Nullable String defaultValue) {
+    public static @Nullable String optional(Map<String, String> configuration, String key) {
         @Nullable String value = configuration.get(key);
-        return value == null || value.isBlank() ? defaultValue : value.trim();
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * Returns an optional value, or a default.
+     *
+     * @param configuration the configuration
+     * @param key           the key
+     * @param defaultValue  the value when the key is missing or blank
+     * @return the value, trimmed, or the default
+     */
+    public static String optional(Map<String, String> configuration, String key, String defaultValue) {
+        @Nullable String value = optional(configuration, key);
+        return value == null ? defaultValue : value;
     }
 
     /**

@@ -47,7 +47,7 @@ this repository.
   module's compile and runtime tree has one version of each library (enforcer `dependencyConvergence`; test and
   provided scope, which applications never get, are excluded). When two libraries bring different versions, the module
   that first needs it declares it at the newest version (a property in the root POM) and excludes it from the others:
-  slf4j-api from HikariCP and Avro, Jackson and commons-codec from Avro. Build and test locally on JDK
+  slf4j-api from HikariCP and Avro, Jackson and commons-codec from Avro, JSpecify from JUnit. Build and test locally on JDK
   17, as CI does: a newer javac gives fewer warnings, and warnings fail the build.
 - **JPMS.** Every module is a named module, with a `module-info` (the gcs exception ended when gcs dropped Google's
   client libraries, 2026-11-18). Applications can put every module and its dependencies on the module path, or

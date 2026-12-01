@@ -195,7 +195,9 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
                     @Nullable RawdataMessage message = next();
                     if (message != null) {
                         if (!result.complete(message)) {
-                            buffer.addFirst(message); // done meanwhile (cancelled, timed out, the caller's): kept
+                            // the future was cancelled, timed out or completed by the caller meanwhile:
+                            // the message is kept for the next receive
+                            buffer.addFirst(message);
                         }
                         return;
                     }

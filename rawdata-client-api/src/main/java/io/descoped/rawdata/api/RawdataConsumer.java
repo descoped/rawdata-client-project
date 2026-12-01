@@ -15,8 +15,8 @@ import java.util.concurrent.TimeUnit;
  * at a time.
  * <p>
  * Reading is pulled by the caller: nothing is delivered until the caller asks, so a caller takes only as much as it
- * can handle. {@link #receive(int, TimeUnit)} takes one message; {@link #receiveUpTo(int, Duration)} takes a batch of
- * a size the caller chooses.
+ * can handle. {@link #receive(Duration)} takes one message; {@link #receiveUpTo(int, Duration)} takes a batch of a
+ * size the caller chooses.
  */
 public interface RawdataConsumer extends AutoCloseable {
 
@@ -38,6 +38,29 @@ public interface RawdataConsumer extends AutoCloseable {
      * @throws RawdataClosedException if the consumer or its client is closed, also while waiting
      */
     @Nullable RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException;
+
+    /**
+     * Receives the next message after the current position, waiting up to the timeout for one to be published, as
+     * {@link #receive(int, TimeUnit)} does. A timeout longer than {@link Integer#MAX_VALUE} milliseconds (about 24.8
+     * days) waits that long.
+     *
+     * @param timeout how long to wait; zero returns at once
+     * @return the next message, or null if none arrived before the timeout
+     * @throws IllegalArgumentException if the timeout is negative
+     * @throws InterruptedException     if the thread is interrupted while waiting
+     * @throws RawdataClosedException   if the consumer or its client is closed, also while waiting
+     */
+    default @Nullable RawdataMessage receive(Duration timeout) throws InterruptedException, RawdataClosedException {
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isNegative()) {
+            throw new IllegalArgumentException("timeout must not be negative: " + timeout);
+        }
+        if (timeout.compareTo(Duration.ofNanos(Integer.MAX_VALUE)) <= 0) { // up to about 2.1 seconds: to the nanosecond
+            return receive((int) timeout.toNanos(), TimeUnit.NANOSECONDS);
+        }
+        long millis = timeout.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0 ? Integer.MAX_VALUE : timeout.toMillis();
+        return receive((int) millis, TimeUnit.MILLISECONDS);
+    }
 
     /**
      * Receives up to a number of messages: waits up to the timeout for the first, then takes the messages that are
@@ -62,8 +85,7 @@ public interface RawdataConsumer extends AutoCloseable {
             throw new IllegalArgumentException("timeout must not be negative: " + timeout);
         }
         List<RawdataMessage> messages = new ArrayList<>(Math.min(maxMessages, 1024));
-        long millis = timeout.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0 ? Integer.MAX_VALUE : timeout.toMillis();
-        @Nullable RawdataMessage message = receive((int) millis, TimeUnit.MILLISECONDS);
+        @Nullable RawdataMessage message = receive(timeout);
         while (message != null) {
             messages.add(message);
             if (messages.size() == maxMessages) {

@@ -101,7 +101,7 @@ not null.
 | Nullable | When it is null |
 |---|---|
 | `RawdataClient.lastMessage(topic)` | the topic is empty |
-| `RawdataConsumer.receive(timeout, unit)` | nothing arrived before the timeout |
+| `RawdataConsumer.receive(timeout)` | nothing arrived before the timeout |
 | `RawdataMessage.get(key)`, `RawdataMetadataClient.get(key)` | there is no such key |
 | `RawdataMessage.id()` | a message you built without an id, before it is published; a message read from a topic always has one |
 | `RawdataMessage.orderingGroup()` | none was set |
@@ -110,7 +110,7 @@ not null.
 ```kotlin
 import io.descoped.rawdata.api.RawdataClient
 import io.descoped.rawdata.api.RawdataMessage
-import java.util.concurrent.TimeUnit
+import java.time.Duration
 
 RawdataClient.create(mapOf(RawdataClient.PROVIDER_KEY to "memory")).use { client ->
     client.producer("invoices").use { producer ->
@@ -124,7 +124,7 @@ RawdataClient.create(mapOf(RawdataClient.PROVIDER_KEY to "memory")).use { client
     println(client.lastMessage("invoices")?.position()) // null for an empty topic
 
     client.consumer("invoices").use { consumer ->
-        val message = consumer.receive(1, TimeUnit.SECONDS) ?: return@use // nothing arrived
+        val message = consumer.receive(Duration.ofSeconds(1)) ?: return@use // nothing arrived
         val xml: ByteArray? = message["xml"]
         println(xml?.decodeToString())
     }
@@ -275,7 +275,7 @@ throw `RawdataException` if the topic cannot be taken for writing.
 
 ### How a receive waits
 
-A consumer never pushes. `receive(timeout, unit)` returns at once if a message is there, and otherwise waits:
+A consumer never pushes. `receive(timeout)` returns at once if a message is there, and otherwise waits:
 
 - `memory` waits on a condition that each publish to the topic and each seek signals, so a receive wakes as soon as
   a message is published, or reads at once at the position a seek moved it to.
@@ -546,7 +546,8 @@ extends `AutoCloseable`; one thread at a time.
 | Member | |
 |---|---|
 | `String topic()` | |
-| `RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException` | the next message, or null on timeout |
+| `RawdataMessage receive(Duration timeout) throws InterruptedException` | the next message, or null on timeout; a negative timeout is refused, one past about 24.8 days waits that long |
+| `RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException` | the same, with the timeout as a number and a unit |
 | `List<RawdataMessage> receiveUpTo(int maxMessages, Duration timeout) throws InterruptedException` | a batch, possibly empty |
 | `CompletableFuture<RawdataMessage> receiveAsync()` | one outstanding at a time; a future cancelled, timed out or completed by the caller takes no message |
 | `void seek(long timestamp)` | to the first message at or after the time |

@@ -2,6 +2,10 @@
 
 ## 3.2.0
 
+- api: `RawdataConsumer.receive(Duration timeout)`, so every timeout and range in the API can be a `Duration`
+  (`receiveUpTo` and `cursorOf` already took one). `receive(int, TimeUnit)` stays; the new method is a default that
+  calls it, so every provider has it. A negative timeout is refused with `IllegalArgumentException`, as
+  `receiveUpTo` refuses one; a timeout past `Integer.MAX_VALUE` milliseconds waits that long. The TCK checks it.
 - api: `RawdataConsumer.receiveAsync()` returns `CompletableFuture<RawdataMessage>` instead of
   `CompletableFuture<? extends RawdataMessage>`, so Java code can hold it as `CompletableFuture<RawdataMessage>` and
   Kotlin sees no `out` projection. A future the caller completes itself takes no message, as a cancelled or timed-out

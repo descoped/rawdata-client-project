@@ -46,6 +46,7 @@ public interface RawdataConsumer extends AutoCloseable {
      *
      * @param timeout how long to wait; zero returns at once
      * @return the next message, or null if none arrived before the timeout
+     * @throws NullPointerException     if the timeout is null
      * @throws IllegalArgumentException if the timeout is negative
      * @throws InterruptedException     if the thread is interrupted while waiting
      * @throws RawdataClosedException   if the consumer or its client is closed, also while waiting
@@ -72,6 +73,7 @@ public interface RawdataConsumer extends AutoCloseable {
      * @param maxMessages the most messages to return, 1 or more
      * @param timeout     how long to wait for the first message; zero returns at once
      * @return the messages, in order; empty if none arrived before the timeout
+     * @throws NullPointerException     if the timeout is null
      * @throws IllegalArgumentException if maxMessages is less than 1 or the timeout is negative
      * @throws InterruptedException     if the thread is interrupted while waiting
      * @throws RawdataClosedException   if the consumer or its client is closed

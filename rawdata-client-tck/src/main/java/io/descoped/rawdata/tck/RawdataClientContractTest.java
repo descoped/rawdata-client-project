@@ -457,7 +457,8 @@ public abstract class RawdataClientContractTest {
             @Nullable RawdataMessage second = consumer.receive(Duration.ofSeconds(5));
             assertNotNull(second);
             assertEquals("b", second.position());
-            assertThrows(IllegalArgumentException.class, () -> consumer.receive(Duration.ofMillis(-1)));
+            Duration negative = Duration.ofMillis(-1);
+            assertThrows(IllegalArgumentException.class, () -> consumer.receive(negative));
         }
     }
 

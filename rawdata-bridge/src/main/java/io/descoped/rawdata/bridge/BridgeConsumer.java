@@ -130,7 +130,7 @@ final class BridgeConsumer implements RawdataConsumer {
     }
 
     @Override
-    public CompletableFuture<? extends RawdataMessage> receiveAsync() {
+    public CompletableFuture<RawdataMessage> receiveAsync() {
         checkOpen();
         CompletableFuture<RawdataMessage> result = new CompletableFuture<>();
         try {

@@ -83,16 +83,16 @@ public interface RawdataConsumer extends AutoCloseable {
 
     /**
      * Receives the next message after the current position when it is available. The position moves to the message
-     * before the future completes. At most one receive may be outstanding at a time. A future that is cancelled, or
-     * times out ({@link CompletableFuture#orTimeout}), takes no message: the next receive gets it, and the receive
-     * stops waiting. The receive runs on a thread of the client until the future is done. The future may complete
-     * while the consumer's turn is held: a dependent that is not async must not wait for another receive of this
-     * consumer.
+     * before the future completes. At most one receive may be outstanding at a time. A future that is cancelled, times
+     * out ({@link CompletableFuture#orTimeout}) or is completed by the caller takes no message: the next receive gets
+     * it, and the receive stops waiting. The receive runs on a thread of the client until the future is done. The
+     * future may complete while the consumer's turn is held: a dependent that is not async must not wait for another
+     * receive of this consumer.
      *
      * @return a future of the next message; it completes exceptionally with {@link RawdataClosedException} if the
      * consumer is closed before a message arrives
      */
-    CompletableFuture<? extends RawdataMessage> receiveAsync();
+    CompletableFuture<RawdataMessage> receiveAsync();
 
     /**
      * Moves the position so that the next message received is the first one whose id has a time at or after a time.

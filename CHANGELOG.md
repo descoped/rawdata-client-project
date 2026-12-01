@@ -2,6 +2,11 @@
 
 ## 3.2.0
 
+- api: `RawdataConsumer.receiveAsync()` returns `CompletableFuture<RawdataMessage>` instead of
+  `CompletableFuture<? extends RawdataMessage>`, so Java code can hold it as `CompletableFuture<RawdataMessage>` and
+  Kotlin sees no `out` projection. A future the caller completes itself takes no message, as a cancelled or timed-out
+  one does: the next receive gets it, in every provider (the TCK checks it). The erased signature is the same, so
+  compiled callers run unchanged.
 - api: which values may be null is marked with JSpecify annotations, so Kotlin sees nullable types where the API
   returns or takes null (`lastMessage`, `receive`, `get`, a message's id and ordering group, a consumer's starting
   point) and non-null types everywhere else. Every exported package (`api`, `api.spi`, the Avro engine and the TCK) is

@@ -48,6 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -419,7 +420,7 @@ public abstract class RawdataClientContractTest {
         publish("a");
         try (RawdataConsumer consumer = client.consumer(topic)) {
             assertEquals("a", consumer.receive(30, TimeUnit.SECONDS).position());
-            CompletableFuture<? extends RawdataMessage> pending = consumer.receiveAsync(); // at the end: waits
+            CompletableFuture<RawdataMessage> pending = consumer.receiveAsync(); // at the end: waits
             consumer.seek(0);
             assertEquals("a", pending.get(30, TimeUnit.SECONDS).position(), "read at the new position");
         }
@@ -832,7 +833,7 @@ public abstract class RawdataClientContractTest {
     @Test
     public void asynchronousPublishAndReceive() throws Exception {
         try (RawdataProducer producer = client.producer(topic); RawdataConsumer consumer = client.consumer(topic)) {
-            CompletableFuture<? extends RawdataMessage> received = consumer.receiveAsync();
+            CompletableFuture<RawdataMessage> received = consumer.receiveAsync();
             producer.publishAsync(message("a", 5)).get(30, TimeUnit.SECONDS);
             assertEquals("a", received.get(30, TimeUnit.SECONDS).position());
             producer.publishAsync(List.of(message("b", 1), message("c", 1))).get(30, TimeUnit.SECONDS);
@@ -842,16 +843,20 @@ public abstract class RawdataClientContractTest {
     }
 
     /**
-     * An asynchronous receive that is cancelled, or times out, before a message comes takes no message: the
-     * consumer's next receives get every message, in order.
+     * An asynchronous receive that is cancelled, times out, or is completed by the caller before a message comes takes
+     * no message: the consumer's next receives get every message, in order.
      *
      * @throws Exception on failure
      */
     @Test
-    public void aCancelledOrTimedOutAsynchronousReceiveLosesNoMessage() throws Exception {
+    public void aCancelledTimedOutOrCompletedAsynchronousReceiveLosesNoMessage() throws Exception {
         try (RawdataConsumer consumer = client.consumer(topic)) {
             consumer.receiveAsync().cancel(false);
-            CompletableFuture<? extends RawdataMessage> timedOut = consumer.receiveAsync().orTimeout(50, TimeUnit.MILLISECONDS);
+            RawdataMessage callers = RawdataMessage.builder().position("the caller's").build();
+            CompletableFuture<RawdataMessage> completed = consumer.receiveAsync();
+            assertTrue(completed.complete(callers), "the caller completes its own future");
+            assertSame(callers, completed.get(), "the caller's dependents see the caller's message");
+            CompletableFuture<RawdataMessage> timedOut = consumer.receiveAsync().orTimeout(50, TimeUnit.MILLISECONDS);
             ExecutionException expired = assertThrows(ExecutionException.class, () -> timedOut.get(30, TimeUnit.SECONDS));
             assertInstanceOf(TimeoutException.class, expired.getCause());
             publish("a", "b");
@@ -1410,7 +1415,7 @@ public abstract class RawdataClientContractTest {
     public void aConsumerOfAnotherClientSeesWhatIsPublished() throws Exception {
         assumeTrue(clientsShareTheStore(), "the provider keeps a store per client");
         try (RawdataClient reader = RawdataClient.create(configuration()); RawdataConsumer consumer = reader.consumer(topic)) {
-            CompletableFuture<? extends RawdataMessage> received = consumer.receiveAsync();
+            CompletableFuture<RawdataMessage> received = consumer.receiveAsync();
             client.producer(topic).publish(message("a"));
             assertEquals("a", received.get(30, TimeUnit.SECONDS).position());
             assertEquals("a", reader.lastMessage(topic).position());
@@ -1866,7 +1871,7 @@ public abstract class RawdataClientContractTest {
     @Test
     public void closingTheConsumerFailsAPendingReceiveAsync() throws Exception {
         RawdataConsumer consumer = client.consumer(topic);
-        CompletableFuture<? extends RawdataMessage> pending = consumer.receiveAsync();
+        CompletableFuture<RawdataMessage> pending = consumer.receiveAsync();
         consumer.close();
         assertClosed(pending);
     }
@@ -1881,7 +1886,7 @@ public abstract class RawdataClientContractTest {
     public void closingTheClientFailsAsynchronousCalls() throws Exception {
         RawdataConsumer consumer = client.consumer(topic);
         RawdataProducer producer = client.producer(topic);
-        CompletableFuture<? extends RawdataMessage> pending = consumer.receiveAsync();
+        CompletableFuture<RawdataMessage> pending = consumer.receiveAsync();
         client.close();
         assertClosed(pending);
         RawdataMessage message = message("a", 1);

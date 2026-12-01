@@ -88,13 +88,13 @@ class DiscardProviderTest {
     @Test
     void closingTheConsumerOrTheClientFailsPendingReceiveAsync() throws Exception {
         RawdataConsumer consumer = client.consumer("the-topic");
-        CompletableFuture<? extends RawdataMessage> first = consumer.receiveAsync();
+        CompletableFuture<RawdataMessage> first = consumer.receiveAsync();
         consumer.close();
         ExecutionException failure = assertThrows(ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS));
         assertTrue(failure.getCause() instanceof RawdataClosedException);
 
         RawdataConsumer other = client.consumer("the-topic");
-        CompletableFuture<? extends RawdataMessage> second = other.receiveAsync();
+        CompletableFuture<RawdataMessage> second = other.receiveAsync();
         client.close();
         failure = assertThrows(ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS));
         assertTrue(failure.getCause() instanceof RawdataClosedException);

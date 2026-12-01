@@ -187,8 +187,8 @@ see [one writer per topic](../contract.md#one-writer-per-topic).
 ### Consumer
 
 A `RawdataConsumer` reads one topic from a starting point and is pulled by `receive`, `receiveUpTo`, `receiveAsync`
-and moved by `seek`, as [consumer](../concepts.md#consumer) explains; a `receiveAsync` future that is cancelled or
-times out takes no message. The signatures are in the [reference](#rawdataconsumer).
+and moved by `seek`, as [consumer](../concepts.md#consumer) explains; a `receiveAsync` future that is cancelled,
+times out or is completed by the caller takes no message. The signatures are in the [reference](#rawdataconsumer).
 
 ### Cursor
 
@@ -548,7 +548,7 @@ extends `AutoCloseable`; one thread at a time.
 | `String topic()` | |
 | `RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException` | the next message, or null on timeout |
 | `List<RawdataMessage> receiveUpTo(int maxMessages, Duration timeout) throws InterruptedException` | a batch, possibly empty |
-| `CompletableFuture<? extends RawdataMessage> receiveAsync()` | one outstanding at a time |
+| `CompletableFuture<RawdataMessage> receiveAsync()` | one outstanding at a time; a future cancelled, timed out or completed by the caller takes no message |
 | `void seek(long timestamp)` | to the first message at or after the time |
 | `boolean isClosed()`, `void close()` | closing wakes a waiting receive |
 

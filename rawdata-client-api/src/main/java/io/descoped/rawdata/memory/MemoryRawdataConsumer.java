@@ -52,8 +52,8 @@ final class MemoryRawdataConsumer implements RawdataConsumer {
 
     /**
      * Takes the message after the position, if there is one, and moves the position past it. Given a future, the
-     * position moves only if the future takes the message: one cancelled or timed out meanwhile leaves it for the
-     * next receive.
+     * position moves only if the future takes the message: one cancelled, timed out or completed by the caller
+     * meanwhile leaves it for the next receive.
      */
     private RawdataMessage take(CompletableFuture<RawdataMessage> into) throws InterruptedException {
         turn.lock();
@@ -73,10 +73,10 @@ final class MemoryRawdataConsumer implements RawdataConsumer {
     /**
      * {@inheritDoc}
      * <p>
-     * The future is completed while this consumer's turn is held, so a message for a future that was cancelled or
-     * timed out meanwhile stays for the next receive. A dependent that is not async runs then too: give long work to
-     * an async dependent, and never wait in one for another receive of this consumer. A cancelled or timed-out
-     * receive stops waiting at once and frees its thread; closing the consumer fails it.
+     * The future is completed while this consumer's turn is held, so a message for a future that was cancelled, timed
+     * out or completed by the caller meanwhile stays for the next receive. A dependent that is not async runs then too:
+     * give long work to an async dependent, and never wait in one for another receive of this consumer. A cancelled or
+     * timed-out receive stops waiting at once and frees its thread; closing the consumer fails it.
      */
     @Override
     public CompletableFuture<RawdataMessage> receiveAsync() {

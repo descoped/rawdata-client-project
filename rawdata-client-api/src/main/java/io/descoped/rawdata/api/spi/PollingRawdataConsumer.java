@@ -157,11 +157,11 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
     /**
      * {@inheritDoc}
      * <p>
-     * The future is completed while this consumer's turn is held, so a message taken for a future that was cancelled
-     * or timed out meanwhile goes back to the head of the buffer, and the next receive gets it. A dependent that is
-     * not async runs then too, before the next receive of this consumer: give long work to an async dependent, and
-     * never wait in one for another receive of this consumer (that receive needs the turn). A cancelled or timed-out
-     * receive stops waiting at once and frees its thread; closing the consumer fails it.
+     * The future is completed while this consumer's turn is held, so a message taken for a future that was cancelled,
+     * timed out or completed by the caller meanwhile goes back to the head of the buffer, and the next receive gets it.
+     * A dependent that is not async runs then too, before the next receive of this consumer: give long work to an async
+     * dependent, and never wait in one for another receive of this consumer (that receive needs the turn). A cancelled
+     * or timed-out receive stops waiting at once and frees its thread; closing the consumer fails it.
      */
     @Override
     public final CompletableFuture<RawdataMessage> receiveAsync() {
@@ -195,7 +195,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
                     @Nullable RawdataMessage message = next();
                     if (message != null) {
                         if (!result.complete(message)) {
-                            buffer.addFirst(message); // cancelled or timed out meanwhile: kept for the next receive
+                            buffer.addFirst(message); // done meanwhile (cancelled, timed out, the caller's): kept
                         }
                         return;
                     }

@@ -198,7 +198,7 @@ It is for one thread at a time, and at most one `receiveAsync` may be outstandin
 
 | Call | Does |
 |---|---|
-| `receive(timeout, unit)` | the next message, waiting up to the timeout; null if none came |
+| `receive(timeout)` | the next message, waiting up to the timeout (a `Duration`, or an `int` and a `TimeUnit`); null if none came |
 | `receiveUpTo(max, timeout)` | waits up to the timeout for the first message, then takes what is there at once, up to `max` |
 | `receiveAsync()` | a future of the next message, completed on the client's threads; cancelled, timed out or completed by the caller, it takes no message |
 | `seek(timestamp)` | moves the position to the first message whose id time is at or after the timestamp |

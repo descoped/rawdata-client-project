@@ -435,6 +435,30 @@ public abstract class RawdataClientContractTest {
     public void receiveReturnsNullOnTimeout() throws Exception {
         try (RawdataConsumer consumer = client.consumer(topic)) {
             assertNull(consumer.receive(100, TimeUnit.MILLISECONDS));
+            assertNull(consumer.receive(Duration.ofMillis(100)));
+            assertNull(consumer.receive(Duration.ZERO), "zero returns at once");
+        }
+    }
+
+    /**
+     * {@code receive(Duration)} takes a timeout as long as a {@link Duration} can be, without overflowing, and refuses a
+     * negative one.
+     *
+     * @throws Exception on failure
+     */
+    @Test
+    public void receiveTakesADuration() throws Exception {
+        publish("a", "b");
+        awaitPublished(client, topic);
+        try (RawdataConsumer consumer = client.consumer(topic)) {
+            @Nullable RawdataMessage first = consumer.receive(Duration.ofSeconds(Long.MAX_VALUE, 999_999_999));
+            assertNotNull(first);
+            assertEquals("a", first.position());
+            @Nullable RawdataMessage second = consumer.receive(Duration.ofSeconds(5));
+            assertNotNull(second);
+            assertEquals("b", second.position());
+            Duration negative = Duration.ofMillis(-1);
+            assertThrows(IllegalArgumentException.class, () -> consumer.receive(negative));
         }
     }
 

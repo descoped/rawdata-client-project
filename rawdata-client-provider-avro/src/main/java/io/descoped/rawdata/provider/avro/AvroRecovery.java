@@ -43,6 +43,7 @@ final class AvroRecovery {
         this.topic = topic;
         this.folder = folder;
         this.syncInterval = syncInterval;
+        this.tail = client.tail(topic); // created and run at once by the writer: the topic's end before recovery
     }
 
     /**
@@ -53,7 +54,6 @@ final class AvroRecovery {
      * @throws RawdataWriterConflictException if a leftover does not follow the topic's end
      */
     AvroRawdataClient.Tail recover() throws IOException {
-        tail = client.tail(topic);
         try (Stream<Path> files = Files.list(folder)) {
             for (Path file : files.filter(file -> file.getFileName().toString().endsWith(AvroTopicWriter.RESEAL_SUFFIX)).toList()) {
                 Files.delete(file); // a reseal cut short: the window it was made from is still there

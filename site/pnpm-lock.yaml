@@ -190,7 +190,7 @@ importers:
         version: 1.1.5
       '@krantho/schema':
         specifier: ^1.1.4
-        version: 1.1.4(zod@4.6.7)
+        version: 1.1.5(zod@4.6.7)
       '@krantho/seo':
         specifier: ^1.1.4
         version: 1.1.4(react@19.3.1)
@@ -614,6 +614,9 @@ packages:
   '@krantho/core@1.1.4':
     resolution: {integrity: sha512-NDrmQVhw/Hj7Iny1Spf5i7hktkymMynLZWbaGe/oWBt08b3RG/TJtCAKAc+DNSfD8C8obpAQuB2aob+s5RjM/A==}
 
+  '@krantho/core@1.1.5':
+    resolution: {integrity: sha512-3LWglKDje5WT5mowQxCOqsKScYBaWO8Ygme0LIaAH0Pz11IBCc++RGXcMZRLJw7FV+YHaf0n27eSiZnMpEnszw==}
+
   '@krantho/persistence-fs@1.1.4':
     resolution: {integrity: sha512-bq1G5MP+pNW5e/hu9GqeuxljvXIxxGcO10Y67qWoQgUtkzT0a/eF1y9jdgB4YDlR7/FC2NHpWfC+msfkvH/htw==}
 
@@ -623,13 +626,24 @@ packages:
   '@krantho/persistence@1.1.4':
     resolution: {integrity: sha512-R4O+5Sn44yYkXG7Rs7H9l1fk/MNhlU3i7itrk4feJb30tENCSmsNoilfQSyc4La2bExIzYP/gt9MIpZQmPiTAg==}
 
+  '@krantho/persistence@1.1.5':
+    resolution: {integrity: sha512-UkYbEjOyhSYZxEsTFwXmWYjtCGFm+Af1a4N1NW6Zp4qn8sjAUKWDHjzeDOnC2HdSFq3z0FnAqjyOBocppMeYlg==}
+
   '@krantho/schema@1.1.4':
     resolution: {integrity: sha512-WRIcF5Uek4kfP1zwDuK+jsP54+OpwblIpy19fpfQHnIk70e/GAIg0JoHnKN8eNa3eEqG+e9I1UiBJAasjPgVzA==}
     peerDependencies:
       zod: ^4.4.3
 
+  '@krantho/schema@1.1.5':
+    resolution: {integrity: sha512-iAnMmVL8AZ0Z6mpWKTzeufONPvrS3MoQsp8WAgWupxT/cn7bF1bH8dSzNi3MAMkyG7wUBkHmE9hk2tXLcoQ0bw==}
+    peerDependencies:
+      zod: ^4.4.3
+
   '@krantho/seo-shared@1.1.4':
     resolution: {integrity: sha512-9o+uGdTXNyVf15Cpmv131WNRIcEwakCRbReJ0FFvFgIQn5PSDekqiwvZU/h0LoQcdyqzb61nr5ceu8/OpXU9wQ==}
+
+  '@krantho/seo-shared@1.1.5':
+    resolution: {integrity: sha512-BRZppGaIUgJ/mteNobqHaKX4qqvz/vZE9tNehAcdnLPwMdkTd3JFCxVr3Zy203qSz++37knJZXR2Bht6SC9fDg==}
 
   '@krantho/seo@1.1.4':
     resolution: {integrity: sha512-8nzh2yy2wUEMTqWxoEC8m7QDqPWxvsmE+S1e/a+fRu1QcZSzLHM4R6nRCZmTkhxBPhmeDJMzztTHQxPv4KgmJg==}
@@ -1396,6 +1410,11 @@ packages:
     engines: {node: '>= 20'}
     hasBin: true
 
+  marked@18.4.0:
+    resolution: {integrity: sha512-evbvoaiBPFO2lk2kSkIbrwjPMuX/HjKyefPdZbtwccsJWY91xlLF/SzB5hRsAOwStztmKC09i+IGsUcTYMt//A==}
+    engines: {node: '>= 20'}
+    hasBin: true
+
   mdast-util-to-hast@13.2.2:
     resolution: {integrity: sha512-l2pnmOuqs+SGLVpTVXnRLQu5v1AzvDe181404fbXzzqObVxrAnnVxapAP27pUwzLBL/ABIkgUhGlPVU7QSvIFg==}
 
@@ -1910,6 +1929,11 @@ snapshots:
       gray-matter: 4.0.3
       marked: 18.3.0
 
+  '@krantho/core@1.1.5':
+    dependencies:
+      gray-matter: 4.0.3
+      marked: 18.4.0
+
   '@krantho/persistence-fs@1.1.4':
     dependencies:
       '@krantho/core': 1.1.4
@@ -1930,6 +1954,12 @@ snapshots:
       '@krantho/seo-shared': 1.1.4
       yaml: 2.9.1
 
+  '@krantho/persistence@1.1.5':
+    dependencies:
+      '@krantho/core': 1.1.5
+      '@krantho/seo-shared': 1.1.5
+      yaml: 2.9.1
+
   '@krantho/schema@1.1.4(zod@4.6.7)':
     dependencies:
       '@krantho/core': 1.1.4
@@ -1938,7 +1968,17 @@ snapshots:
       gray-matter: 4.0.3
       zod: 4.6.7
 
+  '@krantho/schema@1.1.5(zod@4.6.7)':
+    dependencies:
+      '@krantho/core': 1.1.5
+      '@krantho/persistence': 1.1.5
+      '@krantho/seo-shared': 1.1.5
+      gray-matter: 4.0.3
+      zod: 4.6.7
+
   '@krantho/seo-shared@1.1.4': {}
+
+  '@krantho/seo-shared@1.1.5': {}
 
   '@krantho/seo@1.1.4(react@19.3.1)':
     dependencies:
@@ -2648,6 +2688,8 @@ snapshots:
   marked@16.4.2: {}
 
   marked@18.3.0: {}
+
+  marked@18.4.0: {}
 
   mdast-util-to-hast@13.2.2:
     dependencies:

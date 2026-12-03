@@ -75,8 +75,11 @@ next=3.2.1-SNAPSHOT        # the development version after it
 
 It asks for the release version (`$version`), the tag (`v$version`) and the next development version
 (`$next`). It builds and tests, commits the release version, tags it, commits the next SNAPSHOT and pushes
-both commits and the tag to `master` (a protected `master` needs a bypass for the owner). The tag push runs CI on the
-tag. Then `./mvnw release:clean` removes the files it leaves (`release.properties`, `pom.xml.releaseBackup`).
+both commits and the tag to `master` (a protected `master` needs a bypass for the owner). This is the release's only
+test run. Its commits carry `[skip ci]`, and CI doesn't run on tags, so the pushes start no workflow; the Release
+workflow and the publish workflows build without tests. The next SNAPSHOT goes to maven.descoped.io with the next
+push to `master`. Then `./mvnw release:clean` removes the files it leaves (`release.properties`,
+`pom.xml.releaseBackup`).
 
 Without prompts (from a Claude Code session, which cannot answer them):
 `./mvnw -B release:prepare -DreleaseVersion="$version" -DdevelopmentVersion="$next"`.
@@ -143,8 +146,7 @@ with `npm trust github <package> --repo descoped/rawdata-client-project --file c
 --env npm --allow-publish`.
 
 The Go module has no registry: a release is the tag `clients/go/v<version>` in this repository, and `go get` reads
-the module from it. The Go workflow, from the tag `v<version>`, runs the tests on the code as tagged, sets the
-module's `Version`, pins the release's runtime checksums in `checksums.go`, checks that the pinned runtime downloads
+the module from it. The Go workflow, from the tag `v<version>`, sets the module's `Version`, pins the release's runtime checksums in `checksums.go`, checks that the pinned runtime downloads
 and starts, commits that on top of the tag with master's `.github/workflows` (GitHub refuses the job's token a ref
 whose workflow files differ from master's), pushes only the tag `clients/go/v<version>` and asks the Go module proxy
 for it; master is not changed. The runtimes it downloads are the

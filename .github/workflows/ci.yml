@@ -2,14 +2,14 @@ name: CI
 
 # One job on JDK 17, the baseline: every build compiles with `release 17`, so the bytecode does not depend on the
 # JDK, and 17 is the oldest runtime users have. Every run: build, tests and Javadoc of every module, and the JPMS
-# smoke test. Pushes to master and release tags, and pull requests from this repository, add coverage and
-# the SonarCloud analysis (not gating; pull requests from forks get no token). CI publishes nothing to Maven Central:
-# releases are signed and uploaded by hand (see RELEASING.md). After a green build, a push to master, or a run
-# by hand on a branch, publishes SNAPSHOTs to maven.descoped.io (job snapshot), never a release.
+# smoke test. Pushes to master and pull requests from this repository add coverage and the SonarCloud analysis (not
+# gating; pull requests from forks get no token). A release runs no CI: release:prepare has built and tested it, and
+# its commits carry [skip ci]. CI publishes nothing to Maven Central: the Release workflow does (see RELEASING.md).
+# After a green build, a push to master, or a run by hand on a branch, publishes SNAPSHOTs to maven.descoped.io (job
+# snapshot), never a release.
 on:
   push:
     branches: [master]
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
     paths-ignore:
       - '**/*.md'
       - 'LICENSE'

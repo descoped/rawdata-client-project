@@ -80,7 +80,7 @@ jobs:
         if: inputs.dry_run
         run: ./mvnw --batch-mode --no-transfer-progress versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
 
-      # The tag was built and tested by release:prepare and by CI on the tag. The signing key and the Portal token
+      # The tag was built and tested by release:prepare; nothing tests it again. The signing key and the Portal token
       # exist only in this step: the key in a keyring under RUNNER_TEMP, the token in settings.xml, which sends it only
       # to the Portal (repositoryOrigins, credentialScope strict). A dry run gets no token, so it can never upload,
       # whatever happens to skipUpload. The build is reproducible: the jars are the bytes a rebuild of the tag gives.

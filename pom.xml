@@ -368,6 +368,9 @@
                     <configuration>
                         <tagNameFormat>v@{project.version}</tagNameFormat>
                         <autoVersionSubmodules>true</autoVersionSubmodules>
+                        <!-- release:prepare builds and tests the release; that is its one test run. [skip ci] keeps
+                             GitHub from starting the workflows again for its two commits. -->
+                        <scmCommentPrefix>[maven-release-plugin] [skip ci]</scmCommentPrefix>
                     </configuration>
                 </plugin>
             </plugins>

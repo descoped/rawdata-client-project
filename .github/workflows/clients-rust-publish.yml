@@ -7,8 +7,9 @@ name: Publish the Rust client
 #
 # It sets the crate's version to the tag's, pins the SHA-256 of each platform's runtime from the release's .sha256
 # files into src/checksums.rs (the crate downloads only a runtime with that SHA-256), and publishes with a
-# short-lived token from crates.io's trusted publishing (OIDC): no secret. crates.io must list this repository and
-# workflow as a trusted publisher of rawdata-client.
+# short-lived token from crates.io's trusted publishing (OIDC), which needs this repository, workflow and environment
+# listed as a trusted publisher of rawdata-client. The first publish, before the crate exists, takes the environment
+# secret CRATES_IO_TOKEN instead (RELEASING.md).
 on:
   workflow_dispatch:
     inputs:

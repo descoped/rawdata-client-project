@@ -21,7 +21,22 @@
       "matchFileNames": [
         "site/**"
       ],
-      "automerge": true
+      "automerge": true,
+      "minimumReleaseAge": "1 day",
+      "internalChecksFilter": "strict"
+    },
+    {
+      "description": "pnpm refuses a package younger than a day (its minimumReleaseAge), except those in site/pnpm-workspace.yaml's minimumReleaseAgeExclude: Descoped's own krantho, used the day it comes out",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchFileNames": [
+        "site/**"
+      ],
+      "matchPackageNames": [
+        "@krantho/**"
+      ],
+      "minimumReleaseAge": null
     },
     {
       "description": "The language clients' dependencies (clients/): each client's CI (clients-<language>.yml) is the gate",

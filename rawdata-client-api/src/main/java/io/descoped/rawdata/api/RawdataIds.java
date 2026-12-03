@@ -21,8 +21,6 @@ import java.util.concurrent.ThreadLocalRandom;
  * Ids sort by time, in the order of {@link #ORDER}, which compares the 16 bytes as unsigned numbers, as PostgreSQL
  * does. {@link UUID#compareTo} compares signed longs and must not be used to order ids.
  */
-// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
-@SuppressWarnings("exports")
 public final class RawdataIds {
 
     /**
@@ -49,6 +47,7 @@ public final class RawdataIds {
      * @param id the id
      * @return true for a UUIDv7; false for any other UUID or null
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public static boolean isValid(@Nullable UUID id) {
         return id != null && id.version() == 7 && id.variant() == 2;
     }

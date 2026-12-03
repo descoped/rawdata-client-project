@@ -13,8 +13,6 @@ import java.util.Map;
  * read as dynamic-configuration's getters read them: numbers strictly, enums case-insensitive with {@code -} as
  * {@code _}; a default covers a missing key, never a malformed value; every error names the key.
  */
-// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
-@SuppressWarnings("exports")
 public final class AvroConfiguration {
 
     /**
@@ -63,6 +61,7 @@ public final class AvroConfiguration {
      * @param key           the key
      * @return the value, trimmed, or null when the key is missing or blank
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public static @Nullable String optional(Map<String, String> configuration, String key) {
         @Nullable String value = configuration.get(key);
         return value == null || value.isBlank() ? null : value.trim();

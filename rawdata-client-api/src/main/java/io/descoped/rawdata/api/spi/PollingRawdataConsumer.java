@@ -26,8 +26,6 @@ import java.util.concurrent.locks.ReentrantLock;
  * nothing waits for the poll interval, or until {@link #wake()}: a publish through the same client, a seek, or a
  * close. The wait does not hold the turn, and a wake-up that comes while the receive reads is not lost.
  */
-// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
-@SuppressWarnings("exports")
 public abstract class PollingRawdataConsumer implements RawdataConsumer {
 
     private final String topic;
@@ -95,6 +93,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
         return topic;
     }
 
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     @Override
     public final @Nullable RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException {
         checkOpen();

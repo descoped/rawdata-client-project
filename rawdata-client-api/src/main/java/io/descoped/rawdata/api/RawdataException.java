@@ -7,8 +7,6 @@ import org.jspecify.annotations.Nullable;
  * or of the operation. Invalid arguments are reported with {@link IllegalArgumentException} or
  * {@link NullPointerException} instead.
  */
-// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
-@SuppressWarnings("exports")
 public class RawdataException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
@@ -28,6 +26,7 @@ public class RawdataException extends RuntimeException {
      * @param message the detail message
      * @param cause   the cause
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public RawdataException(String message, @Nullable Throwable cause) {
         super(message, cause);
     }

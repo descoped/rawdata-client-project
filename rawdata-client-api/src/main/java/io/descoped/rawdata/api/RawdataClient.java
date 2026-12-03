@@ -30,8 +30,6 @@ import java.util.UUID;
  *     <li>Messages and metadata values are copied in and out; nothing a caller holds is shared with the store.</li>
  * </ul>
  */
-// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
-@SuppressWarnings("exports")
 public interface RawdataClient extends AutoCloseable {
 
     /**
@@ -97,6 +95,7 @@ public interface RawdataClient extends AutoCloseable {
      * @return a consumer on the topic
      * @throws IllegalArgumentException if the cursor was not created by this client's provider
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     RawdataConsumer consumer(String topic, @Nullable RawdataCursor cursor);
 
     /**
@@ -106,6 +105,7 @@ public interface RawdataClient extends AutoCloseable {
      * @param initialPosition the id to start after; null for the beginning
      * @return a consumer on the topic
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     default RawdataConsumer consumer(String topic, @Nullable UUID initialPosition) {
         return consumer(topic, initialPosition == null ? null : cursorOf(topic, initialPosition, false));
     }
@@ -118,6 +118,7 @@ public interface RawdataClient extends AutoCloseable {
      * @param inclusive       whether the message with that id is read first
      * @return a consumer on the topic
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     default RawdataConsumer consumer(String topic, @Nullable UUID initialPosition, boolean inclusive) {
         return consumer(topic, initialPosition == null ? null : cursorOf(topic, initialPosition, inclusive));
     }
@@ -133,6 +134,7 @@ public interface RawdataClient extends AutoCloseable {
      * @throws RawdataNoSuchPositionException if the position is not found in the range
      * @throws IllegalArgumentException       if the tolerance is negative
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     default RawdataConsumer consumer(String topic, @Nullable String initialPosition, long approxTimestamp, Duration tolerance) {
         return consumer(topic, initialPosition == null ? null : cursorOf(topic, initialPosition, false, approxTimestamp, tolerance));
     }
@@ -149,6 +151,7 @@ public interface RawdataClient extends AutoCloseable {
      * @throws RawdataNoSuchPositionException if the position is not found in the range
      * @throws IllegalArgumentException       if the tolerance is negative
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     default RawdataConsumer consumer(String topic, @Nullable String initialPosition, boolean inclusive, long approxTimestamp, Duration tolerance) {
         return consumer(topic, initialPosition == null ? null : cursorOf(topic, initialPosition, inclusive, approxTimestamp, tolerance));
     }
@@ -190,6 +193,7 @@ public interface RawdataClient extends AutoCloseable {
      * @param topic the topic
      * @return the last message, or null if the topic is empty
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     @Nullable RawdataMessage lastMessage(String topic);
 
     /**

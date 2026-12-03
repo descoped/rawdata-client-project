@@ -10,7 +10,6 @@
     </parent>
 
     <artifactId>rawdata-client-provider-postgres</artifactId>
-    <packaging>jar</packaging>
 
     <name>Rawdata Client Provider PostgreSQL</name>
     <description>RawdataClient provider that stores topics in PostgreSQL.</description>

@@ -10,7 +10,6 @@
     </parent>
 
     <artifactId>rawdata-client-api</artifactId>
-    <packaging>jar</packaging>
 
     <name>Rawdata Client API</name>
     <description>The RawdataClient API, its provider service, and the memory and discard providers.</description>

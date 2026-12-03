@@ -110,20 +110,15 @@
             <releases>
                 <enabled>false</enabled>
             </releases>
-            <snapshots>
-                <enabled>true</enabled>
-            </snapshots>
         </repository>
     </repositories>
 
     <profiles>
         <!-- Releases to Maven Central through the Central Portal, by central-publishing-maven-plugin. Only releases:
              the enforcer fails a SNAPSHOT version before anything is uploaded. SNAPSHOTs go to maven.descoped.io
-             only (published by CI).
-             Release (Ove approves each one): ./mvnw release:prepare release:perform
-             Server `central` in ~/.m2/settings.xml holds the Portal user token and, for Maven 3.10, lists
-             https://central.sonatype.com in repositoryOrigins. Releases are uploaded with autoPublish=false and
-             published by hand in the Portal. -->
+             only (published by CI). Nothing is public until Ove presses Publish in the Portal. The defaults
+             publishingServerId `central` (the server in ~/.m2/settings.xml) and waitUntil validated are not written
+             here. The steps: RELEASING.md. -->
         <profile>
             <id>central</id>
             <build>
@@ -180,13 +175,15 @@
                         <version>0.12.0</version>
                         <extensions>true</extensions>
                         <configuration>
-                            <publishingServerId>central</publishingServerId>
-                            <autoPublish>false</autoPublish>
-                            <waitUntil>validated</waitUntil>
-                            <!-- MD5 and SHA-1 only, the checksums Central requires: SHA-256 and SHA-512 add two files
-                                 per artifact to the namespace's monthly file count. -->
+                            <!-- MD5 and SHA-1 only, the checksums Central requires: the default (all) adds SHA-256
+                                 and SHA-512, two more files per artifact on the namespace's monthly file count. -->
                             <checksums>required</checksums>
-                            <!-- The copy tool is a program, distributed as a zip on GitHub releases. -->
+                            <!-- false is the default, written on purpose: a release is published only when Ove
+                                 presses Publish in the Portal, and no plugin update may change that unnoticed. -->
+                            <autoPublish>false</autoPublish>
+                            <!-- The copy tool and the bridge are programs, zips on the GitHub release; the coverage
+                                 module is build only. maven.deploy.skip does not keep a module off Central: this
+                                 plugin ignores it. -->
                             <excludeArtifacts>
                                 <excludeArtifact>rawdata-copy-util</excludeArtifact>
                                 <excludeArtifact>rawdata-bridge</excludeArtifact>
@@ -210,7 +207,6 @@
                         <executions>
                             <execution>
                                 <id>sign-artifacts</id>
-                                <phase>verify</phase>
                                 <goals>
                                     <goal>sign</goal>
                                 </goals>
@@ -361,6 +357,7 @@
                     <version>2.25.3</version>
                 </plugin>
 
+                <!-- release:prepare only: release:perform is never used (RELEASING.md). -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-release-plugin</artifactId>
@@ -368,8 +365,6 @@
                     <configuration>
                         <tagNameFormat>v@{project.version}</tagNameFormat>
                         <autoVersionSubmodules>true</autoVersionSubmodules>
-                        <releaseProfiles>central,sign</releaseProfiles>
-                        <goals>deploy</goals>
                     </configuration>
                 </plugin>
             </plugins>
@@ -391,9 +386,11 @@
                                 <requireJavaVersion>
                                     <version>${java.version}</version>
                                 </requireJavaVersion>
-                                <!-- Sonatype's central-publishing-maven-plugin does not support Maven 4. -->
+                                <!-- central-publishing-maven-plugin does not work on Maven 4 (Central's
+                                     documentation). The upper bound 4.0.0-alpha also refuses Maven 4's alphas, betas
+                                     and release candidates, which [,4) lets through. -->
                                 <requireMavenVersion>
-                                    <version>[3.6.3,4)</version>
+                                    <version>[3.6.3,4.0.0-alpha)</version>
                                 </requireMavenVersion>
                                 <!-- Predictable dependencies for applications: one version of each library in the
                                      compile and runtime trees. Where two libraries bring different versions, the

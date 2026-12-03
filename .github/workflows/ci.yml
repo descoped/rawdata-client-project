@@ -118,6 +118,8 @@ jobs:
           distribution: temurin
           cache: maven
 
+      # Another branch publishes X.Y.Z-<branch>-SNAPSHOT, so it never replaces master's. The branch name comes in
+      # through env and is never interpolated into the script.
       - name: Branch version
         if: github.ref != 'refs/heads/master'
         env:
@@ -187,6 +189,9 @@ jobs:
             </servers>
           </settings>
           XML
+          # The target is named here and applies to SNAPSHOTs only: a release version has no repository and fails.
+          # credentialScope strict sends the token only to the CodeArtifact origin; deployAtEnd uploads nothing
+          # unless every module built; -DskipITs keeps integration tests from running while credentials exist.
           ./mvnw --batch-mode --no-transfer-progress -Dmaven.repository.credentialScope=strict \
             -DaltSnapshotDeploymentRepository="descoped-snapshots::$url" -DdeployAtEnd=true \
             -DskipTests -DskipITs source:jar-no-fork deploy

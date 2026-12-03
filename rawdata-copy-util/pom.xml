@@ -10,7 +10,6 @@
     </parent>
 
     <artifactId>rawdata-copy-util</artifactId>
-    <packaging>jar</packaging>
 
     <name>Rawdata Copy Utility</name>
     <description>rawdata-copy, a command-line tool that copies topics from one rawdata provider to another, with every

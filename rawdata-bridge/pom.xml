@@ -10,7 +10,6 @@
     </parent>
 
     <artifactId>rawdata-bridge</artifactId>
-    <packaging>jar</packaging>
 
     <name>Rawdata Bridge</name>
     <description>rawdata-bridge, a process that runs a rawdata client for a host in another language (Rust, Go, Python,

@@ -10,7 +10,6 @@
     </parent>
 
     <artifactId>rawdata-client-tck</artifactId>
-    <packaging>jar</packaging>
 
     <name>Rawdata Client TCK</name>
     <description>The contract tests every RawdataClient provider must pass, as JUnit tests to extend.</description>

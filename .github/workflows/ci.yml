@@ -77,6 +77,19 @@ jobs:
       - name: JPMS smoke test
         run: src/it/jpms/run.sh
 
+      # The tests' output goes to files (Surefire's redirectTestOutputToFile, the bridge processes' logs), not to the
+      # build log: keep them when the build fails.
+      - name: Keep the test reports of a failed build
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: test-reports
+          path: |
+            **/target/surefire-reports/
+            **/target/bridge-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
       # Analysis only: a SonarCloud outage or token problem must not fail the build, so this step does not gate.
       # On a pull request the scanner reads the pull request number, branch and base from GitHub Actions itself.
       - name: SonarCloud

@@ -89,12 +89,14 @@ this repository.
   decision, 2026-11-17, to revisit when the JDK offers something better than `Flow`).
 - **Always the latest stable version** of every library, plugin, action and engine (PostgreSQL 18). Pre-releases
   (milestones, RCs, alphas) only on request. Old and outdated code and configuration is removed, not carried along.
-- **Releases only with the owner's go-ahead.** A release (`release:prepare`/`release:perform`, an upload to the
-  Central Portal) is made by the owner or on his explicit word.
-- **Publishing.** Releases go only to Maven Central, SNAPSHOTs only to `https://maven.descoped.io/`. The language
-  clients go only to their registries (crates.io, PyPI, npm; Go by the tag `clients/go/v<version>`, which only
-  its workflow pushes), each by its `clients-<language>-publish.yml`, run by the owner after the GitHub release. The copy tool is
-  not on Central; its zip goes on the GitHub release. How it is done: [releasing](../RELEASING.md).
+- **Releases only with the owner's go-ahead.** A release (`release:prepare` and the deploy of the tag, an upload to
+  the Central Portal) is made by the owner or on his explicit word.
+- **Publishing.** Releases only by the owner, to Maven Central; SNAPSHOTs only from CI to
+  `https://maven.descoped.io/`. Never add `<distributionManagement>`, and no AWS account ID or CodeArtifact endpoint
+  in any public file (POM, workflow, deployed POM, CI log). The language clients go only to their registries
+  (crates.io, PyPI, npm; Go by the tag `clients/go/v<version>`, which only its workflow pushes), each by its
+  `clients-<language>-publish.yml`, run by the owner after the GitHub release. The copy tool and the bridge are not on
+  Central; their zips go on the GitHub release. How it is done: [releasing](../RELEASING.md).
 - **SonarCloud**: one project, `descoped_rawdata-client-project`, for the whole reactor.
 
 ## Testing

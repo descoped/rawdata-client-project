@@ -10,7 +10,6 @@
     </parent>
 
     <artifactId>rawdata-client-provider-filesystem</artifactId>
-    <packaging>jar</packaging>
 
     <name>Rawdata Client Provider Filesystem</name>
     <description>The filesystem RawdataClient provider: topics as Avro files in a local folder, on the Avro engine.</description>

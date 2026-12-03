@@ -10,7 +10,6 @@
     </parent>
 
     <artifactId>rawdata-client-provider-avro</artifactId>
-    <packaging>jar</packaging>
 
     <name>Rawdata Client Provider Avro Engine</name>
     <description>The Avro engine of the file and object store providers (filesystem, gcs, s3): topics as Avro files, one per upload window, in an AvroStore.</description>

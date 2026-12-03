@@ -10,7 +10,6 @@
     </parent>
 
     <artifactId>rawdata-client-provider-gcs</artifactId>
-    <packaging>jar</packaging>
 
     <name>Rawdata Client Provider GCS</name>
     <description>The gcs RawdataClient provider: topics as Avro files in a Google Cloud Storage bucket, through the GCS JSON API on the JDK's HTTP client.</description>

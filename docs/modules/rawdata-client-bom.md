@@ -147,7 +147,7 @@ What it holds, and what that means for you:
 | the repository `https://maven.descoped.io/`, SNAPSHOTs only | yes: Maven reads it from the parent; see [Dependencies](../dependencies.md#the-rules) |
 | dependency versions as properties (`slf4j.version`, …) | no: properties are not imported, and they only fix the versions the modules were built with |
 | `maven.compiler.release` 17, `-Xlint:all -Werror`, Javadoc doclint | no: build settings of this repository |
-| the enforcer (Java 17, Maven `[3.6.3,4)`, `dependencyConvergence`) | no |
+| the enforcer (Java 17, Maven `[3.6.3,4.0.0-alpha)`, `dependencyConvergence`) | no |
 | plugin versions, profiles `central`, `sign`, `coverage`, `sonar` | no |
 
 Import the BOM; do not use `rawdata-client-project` as your own parent. It is made to build this repository: it would

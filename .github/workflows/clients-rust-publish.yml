@@ -6,9 +6,9 @@ name: Publish the Rust client
 #   gh workflow run clients-rust-publish.yml -f version=3.2.0
 #
 # It sets the crate's version to the tag's, pins the SHA-256 of each platform's runtime from the release's .sha256
-# files into src/checksums.rs (the crate downloads only a runtime with that SHA-256), and publishes with the
-# organization secret CRATES_IO_TOKEN (RELEASING.md). Without it, the workflow uses crates.io's trusted publishing
-# (OIDC), which needs this repository, workflow and environment as a trusted publisher of rawdata-client.
+# files into src/checksums.rs (the crate downloads only a runtime with that SHA-256), and publishes with crates.io's
+# trusted publishing (OIDC): this repository, this workflow and the environment crates-io are a trusted publisher of
+# rawdata-client on crates.io, so no token is needed.
 on:
   workflow_dispatch:
     inputs:
@@ -79,16 +79,10 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - run: cargo package --locked --allow-dirty
-      # The organization's crates.io token; without it, trusted publishing (OIDC)
-      - name: Token or trusted publishing
-        id: token
-        env:
-          TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
-        run: if [ -n "$TOKEN" ]; then echo "set=true" >> "$GITHUB_OUTPUT"; else echo "set=false" >> "$GITHUB_OUTPUT"; fi
+      # A short-lived token from crates.io's trusted publishing, for this run only
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9  # v1.0.6
-        if: steps.token.outputs.set != 'true'
         id: auth
       - name: Publish
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN || steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked --allow-dirty

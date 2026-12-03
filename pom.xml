@@ -304,6 +304,12 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>3.6.1</version>
+                    <configuration>
+                        <!-- What the tests print (the logs of tests that make failures on purpose) goes to
+                             target/surefire-reports/<test>-output.txt, so the build's output shows the results only.
+                             CI keeps the reports of a failed build as an artifact. -->
+                        <redirectTestOutputToFile>true</redirectTestOutputToFile>
+                    </configuration>
                 </plugin>
 
                 <plugin>

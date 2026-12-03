@@ -46,6 +46,9 @@ All modules share one version, and so do the clients. The tag is the version wit
   use the client: a sentence on what the release brings, the highlights and why they matter, what to do when
   upgrading from the last version, and the main fixes in a line each. Leave out internals (review ids, test names,
   class names a user never sees); the commits and the docs hold the detail.
+- The docs' install examples name the release: `src/release/set-doc-versions.sh <version>` sets it in them, and
+  lists any other doc that still names the last release, to check by hand. Commit them with the CHANGELOG section,
+  so that the tag, the site and the client packages (whose READMEs are in the tag) show the version they install.
 - The checks that CI can't make are done, for example a copy against a real cloud bucket with real credentials.
 - The organization secrets the `Release` workflow uses reach this repository: `GPG_SIGNING_KEY` and `GPG_PASSPHRASE`
   (a signing subkey of the owner's key, whose public key with the subkey and the owner's user ID, the email verified
@@ -132,10 +135,10 @@ gh workflow run clients-go-publish.yml -f version="${version:?}"
 ```
 
 Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`), which lets it run only from
-`master` or a `v*` tag; the owner's word for the release is its approval. The organization secrets
-`PYPI_API_TOKEN`, `GPG_SIGNING_KEY`, `GPG_PASSPHRASE`, `CENTRAL_TOKEN_USER` and
-`CENTRAL_TOKEN_PASSWORD` are not limited to environments: any workflow of this repository that names them can read
-them, so only the release and publish workflows name them.
+`master` or a `v*` tag; the owner's word for the release is its approval. The organization secrets `PYPI_API_TOKEN`,
+`GPG_SIGNING_KEY`, `GPG_PASSPHRASE`, `CENTRAL_TOKEN_USER` and `CENTRAL_TOKEN_PASSWORD` are not limited to
+environments: any workflow of this repository that names them can read them, so only the release and publish
+workflows name them.
 
 The Rust workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the
 version under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into

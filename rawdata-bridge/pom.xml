@@ -96,6 +96,10 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <useModulePath>false</useModulePath>
+                    <systemPropertyVariables>
+                        <!-- Bridges.through: each bridge process logs to a file of its own here -->
+                        <rawdata.bridge.test-logs>${project.build.directory}/bridge-logs</rawdata.bridge.test-logs>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
         </plugins>

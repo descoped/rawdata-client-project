@@ -356,8 +356,8 @@ The full API is on docs.rs; every public item:
 ## Publishing
 
 `.github/workflows/clients-rust-publish.yml`, run by the owner after the GitHub release of a version: it sets the
-crate's version to the tag's, pins the runtimes' SHA-256 from the release, and publishes with crates.io's trusted
-publishing. See [releasing](../../RELEASING.md).
+crate's version to the tag's, pins the runtimes' SHA-256 from the release, and publishes it to crates.io. See
+[releasing](../../RELEASING.md).
 
 ## See also
 

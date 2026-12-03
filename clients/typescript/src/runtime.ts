@@ -1,6 +1,6 @@
 /**
  * Where the bridge's runtime is: given, in `RAWDATA_BRIDGE_RUNTIME`, or in this platform's runtime package
- * (`rawdata-client-runtime-<platform>`, an optional dependency npm installs for the platform it runs on).
+ * (`@descoped/rawdata-client-runtime-<platform>`, an optional dependency npm installs for the platform it runs on).
  */
 
 import { existsSync } from "node:fs";
@@ -28,7 +28,7 @@ export function check(runtime: string): string {
 
 /** The name of this platform's runtime package. */
 export function runtimePackage(): string {
-  return `rawdata-client-runtime-${process.platform}-${process.arch}`;
+  return `@descoped/rawdata-client-runtime-${process.platform}-${process.arch}`;
 }
 
 /** The runtime to use: the one given, `RAWDATA_BRIDGE_RUNTIME`, or the one of this platform's runtime package. */

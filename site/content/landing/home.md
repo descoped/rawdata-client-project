@@ -117,7 +117,7 @@ No dependencies.
 
 ### TypeScript
 
-`npm install rawdata-client`. Promises on Node.js; npm installs the runtime for your platform. No dependencies.
+`npm install @descoped/rawdata-client`. Promises on Node.js; npm installs the runtime for your platform. No dependencies.
 [TypeScript](/docs/modules/rawdata-client-typescript/)
 
 ### Go

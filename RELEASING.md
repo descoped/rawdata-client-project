@@ -31,7 +31,7 @@ A release is these things, in this order:
 
 3. **The language clients**, from the same tag, once the GitHub release has the runtimes: the Rust crate
    `rawdata-client` on crates.io (`clients-rust-publish.yml`), the Python package `rawdata-client` on PyPI
-   (`clients-python-publish.yml`), the npm package `rawdata-client` with its runtime packages
+   (`clients-python-publish.yml`), the npm package `@descoped/rawdata-client` with its runtime packages
    (`clients-typescript-publish.yml`) and the Go module, by its tag `clients/go/v<version>` (`clients-go-publish.yml`). Each is run by the owner, by hand, for that release.
 
 All modules share one version, and so do the clients. The tag is the version with a `v`: `v3.2.0`.
@@ -147,28 +147,46 @@ gh workflow run clients-typescript-publish.yml -f version="${version:?}"
 gh workflow run clients-go-publish.yml -f version="${version:?}"
 ```
 
-The workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the version
-under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into
-`src/checksums.rs`, and publishes with crates.io's trusted publishing (OIDC, no secret). Once, before the first
-publish: on crates.io, add this repository and `clients-rust-publish.yml` (environment `crates-io`) as a trusted
-publisher of `rawdata-client`, and create the environment `crates-io` in the repository's settings.
+Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`): it waits for the owner's
+approval, and runs only from `master` or a `v*` tag.
+
+The Rust workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the
+version under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into
+`src/checksums.rs`, and publishes the crate `rawdata-client`. crates.io adds a trusted publisher only to a crate that
+exists, so the first publish takes a token:
+
+1. On crates.io, create an API token with the scope `publish-new`, and store it as the secret `CRATES_IO_TOKEN` of
+   the environment `crates-io`.
+2. Run the workflow; it publishes with the token.
+3. On crates.io, in the crate's settings, add this repository, `clients-rust-publish.yml` and the environment
+   `crates-io` as a trusted publisher. Then delete the secret and the token: every later publish uses trusted
+   publishing (OIDC).
 
 The Python workflow sets the package's version to the tag's, builds a wheel per platform with that platform's runtime
-from the release inside (checked against its `.sha256`), a wheel without a runtime and the sdist, and publishes them
-with PyPI's trusted publishing. Once, before the first publish: on PyPI, add this repository and
-`clients-python-publish.yml` (environment `pypi`) as a trusted publisher of `rawdata-client`, and create the
-environment `pypi`.
+from the release inside (checked against its `.sha256`), a wheel without a runtime and the sdist, and publishes
+`rawdata-client` with PyPI's trusted publishing. Once, before the first publish: on PyPI, add a pending publisher
+(PyPI takes one before the project exists) for `rawdata-client`: this repository, `clients-python-publish.yml` and
+the environment `pypi`.
 
-The TypeScript workflow publishes `rawdata-client-runtime-linux-x64`, `-linux-arm64`, `-darwin-arm64` and
+The TypeScript workflow publishes `@descoped/rawdata-client-runtime-linux-x64`, `-linux-arm64`, `-darwin-arm64` and
 `-win32-x64`, each with its platform's runtime from the release (checked against its `.sha256`), then
-`rawdata-client` at the tag's version, naming them as optional dependencies, all with npm's trusted publishing and
-provenance. Once, before the first publish: on npm, add this repository and `clients-typescript-publish.yml`
-(environment `npm`) as a trusted publisher of each of the five packages (a package must exist to get one: publish
-each once by hand, or ask npm), and create the environment `npm`.
+`@descoped/rawdata-client` at the tag's version, naming them as optional dependencies, all with provenance. The
+packages belong to the npm organization `descoped`. npm adds a trusted publisher only to a package that exists, so the
+first publish takes a token:
 
-The Go workflow, from the tag `v<version>`, sets the module's `Version`, pins the release's runtime checksums in
-`checksums.go`, runs the tests, commits that on top of the tag, pushes only the tag `clients/go/v<version>` and asks
-the Go module proxy for it; master is not changed. Once, before the first publish: create the environment `go`.
+1. On npm, the organization `descoped` exists, with the owner as a member who may publish.
+2. Create a granular access token that may publish in the scope `@descoped`, and store it as the secret `NPM_TOKEN`
+   of the environment `npm`.
+3. Run the workflow; it publishes the five packages with the token.
+4. For each of the five, add this repository, `clients-typescript-publish.yml` and the environment `npm` as its
+   trusted publisher (`npm trust github …`, or the package's settings). Then delete the secret and the token: every
+   later publish uses trusted publishing (OIDC).
+
+The Go module has no registry: a release is the tag `clients/go/v<version>` in this repository, and `go get` reads
+the module from it. The Go workflow, from the tag `v<version>`, sets the module's `Version`, pins the release's
+runtime checksums in `checksums.go`, runs the tests, commits that on top of the tag, pushes only the tag
+`clients/go/v<version>` and asks the Go module proxy for it; master is not changed. The runtimes it downloads are the
+GitHub release's assets.
 
 ## If something goes wrong
 

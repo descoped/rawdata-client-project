@@ -56,7 +56,7 @@
   the bridge's input (a queue of 64 MiB written by a goroutine of its own), receives lose nothing when their context
   ends, and a handle opened for a call that gave up is closed. The runtime is downloaded on first use and checked against the SHA-256 pinned
   in the module. Its tests run the conformance scenario against the bridge built from the same commit.
-- TypeScript client (new, `clients/typescript`, npm package `rawdata-client`): the rawdata client for Node.js 22+
+- TypeScript client (new, `clients/typescript`, npm package `@descoped/rawdata-client`): the rawdata client for Node.js 22+
   on the bridge, with no dependencies (a protocol codec of its own, checked against protobufjs). The same API as the
   other clients, promise based, with `await using`, `for await`, and an `AbortSignal` on every call; receives lose
   nothing when aborted, and a handle opened for a call that gave up is closed. The runtime comes in a package per platform, an optional dependency. Its tests run the

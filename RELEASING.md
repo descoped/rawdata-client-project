@@ -56,26 +56,34 @@ All modules share one version, and so do the clients. The tag is the version wit
 
 ## The steps
 
+The commands below take the versions from two shell variables, so a step copied at a later release never repeats this
+one; set them first, for this release (the next one is `3.2.0`):
+
+```sh
+version=3.2.0              # the release
+next=3.2.1-SNAPSHOT        # the development version after it
+```
+
 ### 1. Prepare: version, tag
 
 ```sh
 ./mvnw release:prepare
 ```
 
-It asks for the release version (`3.2.0`), the tag (`v3.2.0`) and the next development version
-(`3.2.1-SNAPSHOT`). It builds and tests, commits the release version, tags it, commits the next SNAPSHOT and pushes
+It asks for the release version (`$version`), the tag (`v$version`) and the next development version
+(`$next`). It builds and tests, commits the release version, tags it, commits the next SNAPSHOT and pushes
 both commits and the tag to `master` (a protected `master` needs a bypass for the owner). The tag push runs CI on the
 tag. Then `./mvnw release:clean` removes the files it leaves (`release.properties`, `pom.xml.releaseBackup`).
 
 Without prompts (from a Claude Code session, which cannot answer them):
-`./mvnw -B release:prepare -DreleaseVersion=3.2.0 -DdevelopmentVersion=3.2.1-SNAPSHOT`.
+`./mvnw -B release:prepare -DreleaseVersion="$version" -DdevelopmentVersion="$next"`.
 
 ### 2. Sign and upload to Central
 
 ```sh
 java -version                     # 17, as CI and the Release workflow build
-clone=$(mktemp -d)/rawdata-client-project-v3.2.0
-git clone --quiet --branch v3.2.0 . "$clone"
+clone=$(mktemp -d)/rawdata-client-project-v$version
+git clone --quiet --branch "v$version" . "$clone"
 cd "$clone"
 ./mvnw -P central,sign,secrets deploy
 cd - && rm -rf "$(dirname "$clone")"
@@ -108,32 +116,33 @@ nothing else) and press Publish. Publishing is final: a version on Central can n
 ### 4. Publish the GitHub release
 
 ```sh
-gh workflow run release.yml -f version=3.2.0
+gh workflow run release.yml -f version="$version"
 gh run watch
 ```
 
 The `Release` workflow (`.github/workflows/release.yml`):
 
-1. checks that `3.2.0` is on Maven Central, and stops if it is not yet;
-2. checks out the tag `v3.2.0` and builds the copy tool and the bridge on JDK 17. The build is reproducible, so the
+1. checks that `$version` is on Maven Central, and stops if it is not yet;
+2. checks out the tag `v$version` and builds the copy tool and the bridge on JDK 17. The build is reproducible, so the
    jars in the zips are the bytes on Central;
-3. takes the section `## 3.2.0` of `CHANGELOG.md` as the release notes, and stops if there is none;
+3. takes the section `## $version` of `CHANGELOG.md` as the release notes, and stops if there is none;
 4. builds the bridge's runtimes from the tag on four platforms (`runtimes.yml`, called by the release);
-5. publishes the GitHub release `v3.2.0` with those notes, `rawdata-copy-3.2.0.zip`, `rawdata-bridge-3.2.0.zip`,
-   `rawdata-bridge-runtime-3.2.0-<platform>.tar.gz` (`.zip` for Windows) and their `.sha256` files.
+5. publishes the GitHub release `v$version` with those notes, `rawdata-copy-$version.zip`,
+   `rawdata-bridge-$version.zip`, `rawdata-bridge-runtime-$version-<platform>.tar.gz` (`.zip` for Windows) and their
+   `.sha256` files.
 
 If it stops because the version is not on Central yet, run it again later. The release is then on
-`https://github.com/descoped/rawdata-client-project/releases/tag/v3.2.0`.
+`https://github.com/descoped/rawdata-client-project/releases/tag/v$version`.
 
 ### 5. Publish the language clients
 
 After the GitHub release has the runtimes:
 
 ```sh
-gh workflow run clients-rust-publish.yml -f version=3.2.0
-gh workflow run clients-python-publish.yml -f version=3.2.0
-gh workflow run clients-typescript-publish.yml -f version=3.2.0
-gh workflow run clients-go-publish.yml -f version=3.2.0
+gh workflow run clients-rust-publish.yml -f version="$version"
+gh workflow run clients-python-publish.yml -f version="$version"
+gh workflow run clients-typescript-publish.yml -f version="$version"
+gh workflow run clients-go-publish.yml -f version="$version"
 ```
 
 The workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the version

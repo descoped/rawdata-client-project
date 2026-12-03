@@ -82,7 +82,8 @@ cd - && rm -rf "$(dirname "$clone")"
 ```
 
 A clone in a temporary directory (`mktemp -d`: `$TMPDIR` is unset on most Linux systems), never a git worktree: a
-worktree is registered in this repository and shows up in IntelliJ.
+worktree is registered in this repository and shows up in IntelliJ. Run it from the repository's root, which has the
+tag once `release:prepare` has made it; in another checkout (a rerun later, another machine), `git fetch --tags` first.
 
 Never `release:perform`: for its forked build it writes the settings, with the Portal token in plain text, to a
 temporary `release-settings*.xml`. A deploy from a clone of the tag does the same work and writes no settings file.

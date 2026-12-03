@@ -11,9 +11,12 @@ cd "$(git rev-parse --show-toplevel)"
 
 version=${1:?usage: src/release/set-doc-versions.sh <version>, for example 3.2.2}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "The version must be like 3.2.2, was '$version'" >&2; exit 1; }
-previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*')
+previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*') \
+  || { echo "No release tag v<version> is reachable from HEAD: fetch the tags (git fetch --tags)" >&2; exit 1; }
 previous=${previous#v}
 [[ $previous != "$version" ]] || { echo "$version is the last release already" >&2; exit 1; }
+[[ $(printf '%s\n' "$previous" "$version" | sort -V | tail -1) == "$version" ]] \
+  || { echo "$version is older than the last release, $previous" >&2; exit 1; }
 
 # The docs whose examples install a release
 files=(

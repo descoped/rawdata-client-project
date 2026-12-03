@@ -35,8 +35,13 @@ final class Bridges {
         Arrays.stream(ProcessHandle.current().info().arguments().orElse(new String[0]))
                 .filter(argument -> argument.startsWith("-javaagent:")).forEach(options::add);
         String logs = System.getProperty("rawdata.bridge.test-logs");
-        if (logs != null && !logs.matches(".*\\s.*")) { // the options are split at white space
-            options.add("-Dorg.slf4j.simpleLogger.logFile=" + logFile(Path.of(logs)));
+        if (logs != null) {
+            if (logs.chars().anyMatch(Character::isWhitespace)) { // the options are split at white space
+                System.err.println("The bridge processes log to standard error: their log folder's path has white space, "
+                        + logs);
+            } else {
+                options.add("-Dorg.slf4j.simpleLogger.logFile=" + logFile(Path.of(logs)));
+            }
         }
         if (!options.isEmpty()) {
             configuration.put(BridgeRawdataClient.JAVA_OPTIONS, String.join(" ", options));

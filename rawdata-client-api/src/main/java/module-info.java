@@ -5,8 +5,9 @@
  */
 module io.descoped.rawdata.api {
     requires transitive io.descoped.service.provider.api;
-    // The API's signatures carry its nullness annotations, so an application reads them too
-    requires transitive org.jspecify;
+    // Nullness annotations for Kotlin and null checkers, needed only to compile this module: an application compiles
+    // and runs without JSpecify, and Kotlin reads the annotations from this module's class files
+    requires static org.jspecify;
 
     exports io.descoped.rawdata.api;
     exports io.descoped.rawdata.api.spi;

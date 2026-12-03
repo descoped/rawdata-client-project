@@ -6,6 +6,8 @@
 module io.descoped.rawdata.provider.avro {
     requires transitive io.descoped.rawdata.api;
     requires org.apache.avro;
+    // Nullness annotations, needed only to compile this module
+    requires static org.jspecify;
 
     exports io.descoped.rawdata.provider.avro;
 }

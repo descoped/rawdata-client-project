@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.2.1
+
+### Upgrading from 3.2.0
+
+- **Your build no longer gets JSpecify.** `org.jspecify:jspecify` is now an optional dependency, and the API module
+  no longer requires it transitively, so an application compiles, runs and links (`jlink`) without it. The API's
+  nullness annotations are still in its class files, and Kotlin still reads them.
+- Add JSpecify yourself (`provided` or `compileOnly` is enough) if your code uses its annotations, if you run
+  `jdeps` on the rawdata jars (or pass `--ignore-missing-deps`), or if a Kotlin declaration's inferred type is a
+  nullable API value, such as `fun last(client: RawdataClient) = client.lastMessage(topic)`. Kotlin then reports
+  "type annotation class 'org.jspecify.annotations.Nullable' of the inferred type is inaccessible"; writing the
+  type (`: RawdataMessage?`) fixes it too.
+
 ## 3.2.0
 
 Rawdata Client 3.2.0 brings the client to four more languages, removes the AWS SDK, gives every provider the same

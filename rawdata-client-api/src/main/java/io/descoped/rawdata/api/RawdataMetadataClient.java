@@ -62,6 +62,7 @@ public interface RawdataMetadataClient {
      * @throws IllegalArgumentException if the key has a NUL character or an unpaired surrogate, or is too long for the store
      * @throws RawdataClosedException   if the client is closed
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     byte @Nullable [] get(String key);
 
     /**

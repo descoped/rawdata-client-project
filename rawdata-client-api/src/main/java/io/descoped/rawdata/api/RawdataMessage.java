@@ -47,6 +47,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
      *
      * @return the id, or null for a message that was built without one and not yet published
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     @Nullable UUID id();
 
     /**
@@ -66,6 +67,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
      *
      * @return the ordering group, or null if none was set
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     @Nullable String orderingGroup();
 
     /**
@@ -96,6 +98,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
      * @param key the content key
      * @return a copy of the content, or null if the message has no such key
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     byte @Nullable [] get(String key);
 
     /**
@@ -131,6 +134,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * @param orderingGroup the group, or null for none
          * @return this builder
          */
+        @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
         Builder orderingGroup(@Nullable String orderingGroup);
 
         /**
@@ -138,6 +142,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          *
          * @return the group, or null if none has been set
          */
+        @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
         @Nullable String orderingGroup();
 
         /**
@@ -165,6 +170,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * @return this builder
          * @throws IllegalArgumentException if the id is not a UUIDv7
          */
+        @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
         Builder id(@Nullable UUID id);
 
         /**
@@ -172,6 +178,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          *
          * @return the id, or null if none has been set
          */
+        @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
         @Nullable UUID id();
 
         /**
@@ -187,6 +194,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          *
          * @return the position, or null if none has been set
          */
+        @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
         @Nullable String position();
 
         /**
@@ -231,6 +239,7 @@ public sealed interface RawdataMessage permits RawdataDefaultMessage {
          * @param key the content key
          * @return a copy of the content, or null if no such key was added
          */
+        @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
         byte @Nullable [] get(String key);
 
         /**

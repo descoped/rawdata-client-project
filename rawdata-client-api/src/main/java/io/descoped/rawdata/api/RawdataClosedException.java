@@ -32,6 +32,7 @@ public class RawdataClosedException extends RawdataException {
      * @param message the detail message
      * @param cause   the failure
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public RawdataClosedException(String message, @Nullable Throwable cause) {
         super(message, cause);
     }

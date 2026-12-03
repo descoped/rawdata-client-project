@@ -37,6 +37,7 @@ public interface RawdataConsumer extends AutoCloseable {
      * @throws InterruptedException   if the thread is interrupted while waiting
      * @throws RawdataClosedException if the consumer or its client is closed, also while waiting
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     @Nullable RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException;
 
     /**
@@ -51,6 +52,7 @@ public interface RawdataConsumer extends AutoCloseable {
      * @throws InterruptedException     if the thread is interrupted while waiting
      * @throws RawdataClosedException   if the consumer or its client is closed, also while waiting
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     default @Nullable RawdataMessage receive(Duration timeout) throws InterruptedException, RawdataClosedException {
         Objects.requireNonNull(timeout, "timeout");
         if (timeout.isNegative()) {

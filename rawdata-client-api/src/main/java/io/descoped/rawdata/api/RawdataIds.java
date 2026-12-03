@@ -47,6 +47,7 @@ public final class RawdataIds {
      * @param id the id
      * @return true for a UUIDv7; false for any other UUID or null
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public static boolean isValid(@Nullable UUID id) {
         return id != null && id.version() == 7 && id.variant() == 2;
     }

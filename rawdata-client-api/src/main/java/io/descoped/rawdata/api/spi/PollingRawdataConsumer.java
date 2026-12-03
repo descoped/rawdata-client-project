@@ -93,6 +93,7 @@ public abstract class PollingRawdataConsumer implements RawdataConsumer {
         return topic;
     }
 
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     @Override
     public final @Nullable RawdataMessage receive(int timeout, TimeUnit unit) throws InterruptedException, RawdataClosedException {
         checkOpen();

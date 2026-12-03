@@ -41,6 +41,7 @@ public final class AvroSingleFetch<T> {
      * @param expiresAt when it expires, or null if never
      * @param <T>       the value's type
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public record Fetched<T>(T value, @Nullable Instant expiresAt) {
 
         /**

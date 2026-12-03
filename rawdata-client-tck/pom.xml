@@ -26,6 +26,13 @@
             <artifactId>rawdata-client-api</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- Nullness annotations, needed only to compile this module (requires static); optional, as in the API -->
+        <dependency>
+            <groupId>org.jspecify</groupId>
+            <artifactId>jspecify</artifactId>
+            <version>${jspecify.version}</version>
+            <optional>true</optional>
+        </dependency>
         <!-- For the store TCK, AvroStoreContractTest, run by the providers built on the Avro engine. -->
         <dependency>
             <groupId>io.descoped.rawdata</groupId>
@@ -37,7 +44,7 @@
             <artifactId>junit-jupiter-api</artifactId>
             <version>${junit.version}</version>
             <exclusions>
-                <!-- JSpecify comes from rawdata-client-api, at the newest version -->
+                <!-- JSpecify is declared above, at the newest version -->
                 <exclusion>
                     <groupId>org.jspecify</groupId>
                     <artifactId>jspecify</artifactId>
@@ -49,7 +56,7 @@
             <artifactId>junit-jupiter-params</artifactId>
             <version>${junit.version}</version>
             <exclusions>
-                <!-- JSpecify comes from rawdata-client-api, at the newest version -->
+                <!-- JSpecify is declared above, at the newest version -->
                 <exclusion>
                     <groupId>org.jspecify</groupId>
                     <artifactId>jspecify</artifactId>

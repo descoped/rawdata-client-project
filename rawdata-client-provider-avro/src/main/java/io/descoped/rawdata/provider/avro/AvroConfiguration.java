@@ -61,6 +61,7 @@ public final class AvroConfiguration {
      * @param key           the key
      * @return the value, trimmed, or null when the key is missing or blank
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public static @Nullable String optional(Map<String, String> configuration, String key) {
         @Nullable String value = configuration.get(key);
         return value == null || value.isBlank() ? null : value.trim();

@@ -123,6 +123,7 @@ public final class AvroRawdataClient implements RawdataClient {
         return producer;
     }
 
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     @Override
     public RawdataConsumer consumer(String topic, @Nullable RawdataCursor cursor) {
         String name = checked(topic);
@@ -163,6 +164,7 @@ public final class AvroRawdataClient implements RawdataClient {
         throw new RawdataNoSuchPositionException("Position not found in topic " + name + ": " + position);
     }
 
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     @Override
     public @Nullable RawdataMessage lastMessage(String topic) {
         String name = checked(topic);

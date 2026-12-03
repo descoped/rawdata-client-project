@@ -24,7 +24,7 @@ You always need this module. Your code depends on it alone; the provider that do
 | Version | managed by `rawdata-client-bom` |
 | JPMS module | `io.descoped.rawdata.api` |
 | Exported packages | `io.descoped.rawdata.api`, `io.descoped.rawdata.api.spi` |
-| Dependencies | `io.descoped.spi:service-provider-api` (module `io.descoped.service.provider.api`) and `org.jspecify:jspecify` (module `org.jspecify`, annotations only), both `requires transitive` |
+| Dependencies | `io.descoped.spi:service-provider-api` (module `io.descoped.service.provider.api`) (`requires transitive`), and `org.jspecify:jspecify` (module `org.jspecify`, annotations only), optional and `requires static`: needed only to compile the API, never by an application |
 | Java | 17 or newer |
 
 With the BOM imported (see [rawdata-client-bom: quick start](rawdata-client-bom.md#quick-start)), the dependency is:
@@ -95,8 +95,13 @@ To store the messages for real, add a provider artifact and change the configura
 
 Kotlin calls the API as it is. The API marks which values may be null with [JSpecify](https://jspecify.dev)
 annotations: every exported package is `@NullMarked`, and the few values that may be null are `@Nullable`. Kotlin
-reads them, so a value that may be null has a nullable type and the compiler makes you check it; everything else is
-not null.
+reads them from the API's class files, so a value that may be null has a nullable type and the compiler makes you
+check it; everything else is not null.
+
+JSpecify is an optional dependency of the API, so your build doesn't get it, and Kotlin code needs it only in one
+case: a declaration whose type Kotlin infers from a nullable API value, such as
+`fun last(client: RawdataClient) = client.lastMessage(topic)`. Write the type (`: RawdataMessage?`), or add
+`org.jspecify:jspecify` as `compileOnly`.
 
 | Nullable | When it is null |
 |---|---|

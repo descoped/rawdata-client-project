@@ -63,7 +63,7 @@ final class RuntimeBuilder {
      * The jars and JDK modules every runtime has: the bridge, the API (with the memory and discard providers) and the
      * Avro engine, which the bridge's {@code Flush} uses, with their libraries.
      */
-    static final List<String> BASE_JARS = List.of("rawdata-client-api", "service-provider-api", "jspecify",
+    static final List<String> BASE_JARS = List.of("rawdata-client-api", "service-provider-api",
             "rawdata-client-provider-avro", "avro", "commons-compress", "commons-io", "commons-lang3", "commons-codec",
             "jackson-core", "jackson-databind", "jackson-annotations", "slf4j-api", "slf4j-simple",
             "slf4j-jdk-platform-logging");

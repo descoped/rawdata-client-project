@@ -23,6 +23,7 @@ public final class RawdataTopics {
      * @param topic the name, may be null
      * @return true if the name follows the rule
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public static boolean isValid(@Nullable String topic) {
         return topic != null && VALID.matcher(topic).matches();
     }

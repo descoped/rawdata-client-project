@@ -26,6 +26,7 @@ public class RawdataException extends RuntimeException {
      * @param message the detail message
      * @param cause   the cause
      */
+    @SuppressWarnings("exports") // @Nullable in the signature; JSpecify is not transitive on purpose
     public RawdataException(String message, @Nullable Throwable cause) {
         super(message, cause);
     }

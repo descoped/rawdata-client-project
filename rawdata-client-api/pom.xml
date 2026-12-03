@@ -20,11 +20,13 @@
             <artifactId>service-provider-api</artifactId>
             <version>${service-provider-api.version}</version>
         </dependency>
-        <!-- Which values may be null, for Kotlin and null checkers: annotations only, no dependencies of its own -->
+        <!-- Which values may be null, for Kotlin and null checkers: annotations only, needed only to compile this
+             module (requires static); optional, so applications never get it -->
         <dependency>
             <groupId>org.jspecify</groupId>
             <artifactId>jspecify</artifactId>
             <version>${jspecify.version}</version>
+            <optional>true</optional>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>

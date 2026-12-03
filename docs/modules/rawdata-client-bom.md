@@ -21,7 +21,7 @@ This page also covers `rawdata-client-project`, the parent POM of every module, 
 | groupId | `io.descoped.rawdata` |
 | artifactId | `rawdata-client-bom` |
 | packaging | `pom` (import it with `<type>pom</type>` and `<scope>import</scope>`) |
-| version | the rawdata release, for example `3.1.0`; every module of a release has the same version |
+| version | the rawdata release, for example `3.2.0`; every module of a release has the same version |
 | JPMS module | none: a BOM holds no classes |
 
 ## Quick start
@@ -34,7 +34,7 @@ This page also covers `rawdata-client-project`, the parent POM of every module, 
         <dependency>
             <groupId>io.descoped.rawdata</groupId>
             <artifactId>rawdata-client-bom</artifactId>
-            <version>3.1.0</version>
+            <version>3.2.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -68,7 +68,7 @@ Gradle reads a BOM's `dependencyManagement` as a platform:
 
 ```kotlin
 dependencies {
-    implementation(platform("io.descoped.rawdata:rawdata-client-bom:3.1.0"))
+    implementation(platform("io.descoped.rawdata:rawdata-client-bom:3.2.0"))
     implementation("io.descoped.rawdata:rawdata-client-api")
     runtimeOnly("io.descoped.rawdata:rawdata-client-provider-postgres")
     testImplementation("io.descoped.rawdata:rawdata-client-tck")

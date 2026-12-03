@@ -59,7 +59,7 @@ Create `pom.xml`:
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <rawdata.version>3.1.0</rawdata.version>
+        <rawdata.version>3.2.0</rawdata.version>
     </properties>
 
     <dependencyManagement>

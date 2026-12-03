@@ -90,7 +90,13 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -q -m "Go client $VERSION: its version and the runtimes' checksums" checksums.go version.go
+          # GitHub refuses this job's token a new ref whose workflow files differ from master's (it has no workflows
+          # permission), and master's change after a release; the commit takes master's, which the module never reads
+          git fetch -q --depth=1 origin refs/heads/master
+          git rm -r -q ../../.github/workflows
+          git checkout FETCH_HEAD -- ../../.github/workflows
+          git add checksums.go version.go
+          git commit -q -m "Go client $VERSION: its version and the runtimes' checksums"
           git tag "clients/go/v$VERSION"
           git push origin "refs/tags/clients/go/v$VERSION"
       - name: The Go module proxy

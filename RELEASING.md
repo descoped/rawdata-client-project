@@ -137,9 +137,10 @@ packages belong to the npm organization `descoped`, and the workflow publishes t
 `NPM_TOKEN`, which Descoped's other npm packages use too.
 
 The Go module has no registry: a release is the tag `clients/go/v<version>` in this repository, and `go get` reads
-the module from it. The Go workflow, from the tag `v<version>`, sets the module's `Version`, pins the release's
-runtime checksums in `checksums.go`, runs the tests, commits that on top of the tag, pushes only the tag
-`clients/go/v<version>` and asks the Go module proxy for it; master is not changed. The runtimes it downloads are the
+the module from it. The Go workflow, from the tag `v<version>`, runs the tests on the code as tagged, sets the
+module's `Version`, pins the release's runtime checksums in `checksums.go`, checks that the pinned runtime downloads
+and starts, commits that on top of the tag, pushes only the tag `clients/go/v<version>` and asks the Go module proxy
+for it; master is not changed. The runtimes it downloads are the
 GitHub release's assets.
 
 ## If something goes wrong

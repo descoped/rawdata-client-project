@@ -6,9 +6,10 @@ name: Publish the Go client
 #
 #   gh workflow run clients-go-publish.yml -f version=3.2.0
 #
-# A Go module is published by its tag. From the tag v<version>, this sets Version and pins the release's runtime
-# checksums in checksums.go, checks and tests it, commits that on top of the tag, tags the commit clients/go/v<version>, pushes
-# only that tag, and asks the Go module proxy for it. master is not changed.
+# A Go module is published by its tag. From the tag v<version>, this tests the code as tagged, sets Version and pins
+# the release's runtime checksums in checksums.go, checks that the pinned runtime downloads and starts, commits that on
+# top of the tag, tags the commit clients/go/v<version>, pushes only that tag, and asks the Go module proxy for it.
+# master is not changed.
 on:
   workflow_dispatch:
     inputs:

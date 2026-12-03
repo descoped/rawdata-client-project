@@ -8,9 +8,9 @@ name: Publish the TypeScript client
 # It publishes a package per platform, @descoped/rawdata-client-runtime-<os>-<cpu> with that platform's runtime
 # (checked against the release's SHA-256), then @descoped/rawdata-client, which names them as optional dependencies of
 # the same version, so npm installs the one of the platform it runs on, all in the npm organization descoped and with
-# provenance. It publishes with the organization secret NPM_TOKEN, which Descoped's other npm packages use too; only
-# npm publish sees it. Without it, the workflow uses npm's trusted publishing (OIDC), which needs this repository,
-# workflow and environment as a trusted publisher of each of the five packages.
+# provenance. It publishes with npm's trusted publishing (OIDC), no token: each of the five packages trusts this
+# repository, this workflow and the environment npm, with npm publish allowed. A new package needs that trust before
+# its first release through this workflow.
 on:
   workflow_dispatch:
     inputs:
@@ -55,15 +55,10 @@ jobs:
         with:
           node-version: latest
           registry-url: https://registry.npmjs.org
-      # The organization's npm token; without it, trusted publishing (OIDC)
       - name: A package per platform, with its runtime
         env:
           GH_TOKEN: ${{ github.token }}
-          TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          # The token, if any, goes to npm publish only: a shell variable, not exported to the other commands
-          token="$TOKEN"; unset TOKEN
-          publish() { if [ -n "$token" ]; then NODE_AUTH_TOKEN="$token" npm publish "$@"; else npm publish "$@"; fi; }
           declare -A packages=(
             [linux-x64]='linux x64 glibc'
             [linux-arm64]='linux arm64 glibc'
@@ -100,15 +95,11 @@ jobs:
             if npm view "@descoped/rawdata-client-runtime-$os-$cpu@$VERSION" version > /dev/null 2>&1; then
               echo "@descoped/rawdata-client-runtime-$os-$cpu@$VERSION is published already"  # a re-run after a partial failure
             else
-              (cd "$package" && publish --provenance --access public)
+              (cd "$package" && npm publish --provenance --access public)
             fi
           done
       - name: '@descoped/rawdata-client'
-        env:
-          TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          token="$TOKEN"; unset TOKEN  # for npm publish only, as above
-          publish() { if [ -n "$token" ]; then NODE_AUTH_TOKEN="$token" npm publish "$@"; else npm publish "$@"; fi; }
           npm ci --ignore-scripts --no-audit --no-fund
           node -e '
             const fs = require("node:fs");
@@ -123,5 +114,5 @@ jobs:
           if npm view "@descoped/rawdata-client@$VERSION" version > /dev/null 2>&1; then
             echo "@descoped/rawdata-client@$VERSION is published already"
           else
-            publish --provenance --access public
+            npm publish --provenance --access public
           fi

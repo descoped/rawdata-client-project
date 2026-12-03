@@ -6,9 +6,10 @@ name: Publish the Go client
 #
 #   gh workflow run clients-go-publish.yml -f version=3.2.0
 #
-# A Go module is published by its tag. From the tag v<version>, this sets Version and pins the release's runtime
-# checksums in checksums.go, checks and tests it, commits that on top of the tag, tags the commit clients/go/v<version>, pushes
-# only that tag, and asks the Go module proxy for it. master is not changed.
+# A Go module is published by its tag. From the tag v<version>, this tests the code as tagged, sets Version and pins
+# the release's runtime checksums in checksums.go, checks that the pinned runtime downloads and starts, commits that on
+# top of the tag, tags the commit clients/go/v<version>, pushes only that tag, and asks the Go module proxy for it.
+# master is not changed.
 on:
   workflow_dispatch:
     inputs:
@@ -51,6 +52,10 @@ jobs:
         with:
           go-version: stable
           cache-dependency-path: clients/go/go.sum
+      # The tests run on the code as tagged, a development build that pins no checksum (one test checks that such a
+      # build downloads nothing); the pinned checksums are checked by the download step below.
+      - run: go vet ./...
+      - run: go test -count=1 ./...
       - name: Pin the runtimes' checksums
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,11 +76,12 @@ jobs:
             done
             echo '}'
           } > checksums.go
-          gofmt -l . | (! read -r)
+          # gofmt aligns the map's values; any other file it would change fails the run
+          gofmt -w checksums.go
+          unformatted=$(gofmt -l .)
+          [ -z "$unformatted" ] || { echo "::error::gofmt would change: $unformatted"; exit 1; }
           sed -i "s/^const Version = \".*\"/const Version = \"$VERSION\"/" version.go
           cat checksums.go
-      - run: go vet ./...
-      - run: go test -count=1 ./...
       - name: The pinned runtime downloads, checks and starts
         # Before the tag, which cannot be taken back: Open downloads this version's linux-x64 runtime from the
         # release into an empty cache, checks it against the new checksums.go, and starts the bridge on it.
@@ -84,7 +90,13 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -q -m "Go client $VERSION: its version and the runtimes' checksums" checksums.go version.go
+          # GitHub refuses this job's token a new ref whose workflow files differ from master's (it has no workflows
+          # permission), and master's change after a release; the commit takes master's, which the module never reads
+          git fetch -q --depth=1 origin refs/heads/master
+          git rm -r -q ../../.github/workflows
+          git checkout FETCH_HEAD -- ../../.github/workflows
+          git add checksums.go version.go
+          git commit -q -m "Go client $VERSION: its version and the runtimes' checksums"
           git tag "clients/go/v$VERSION"
           git push origin "refs/tags/clients/go/v$VERSION"
       - name: The Go module proxy

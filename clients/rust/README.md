@@ -40,10 +40,10 @@ In production, put the runtime in the image and set `RAWDATA_BRIDGE_RUNTIME`, so
 application starts:
 
 ```dockerfile
-ARG RAWDATA=https://github.com/descoped/rawdata-client-project/releases/download/v3.2.0/rawdata-bridge-runtime-3.2.0-linux-x64.tar.gz
+ARG RAWDATA=https://github.com/descoped/rawdata-client-project/releases/download/v3.2.1/rawdata-bridge-runtime-3.2.1-linux-x64.tar.gz
 RUN curl -fsSLO "$RAWDATA" && curl -fsSLO "$RAWDATA.sha256" && sha256sum -c "${RAWDATA##*/}.sha256" \
     && tar -xzf "${RAWDATA##*/}" -C /opt && rm "${RAWDATA##*/}"*
-ENV RAWDATA_BRIDGE_RUNTIME=/opt/rawdata-bridge-runtime-3.2.0-linux-x64
+ENV RAWDATA_BRIDGE_RUNTIME=/opt/rawdata-bridge-runtime-3.2.1-linux-x64
 ```
 
 (`linux-arm64` on an arm host.)
@@ -52,7 +52,7 @@ To choose the JDK (vendor, version, security patches) and the providers, build t
 or later:
 
 ```sh
-java -jar rawdata-bridge-3.2.0/rawdata-bridge-3.2.0.jar build-runtime --providers s3 --output rawdata-runtime
+java -jar rawdata-bridge-3.2.1/rawdata-bridge-3.2.1.jar build-runtime --providers s3 --output rawdata-runtime
 ```
 
 ## Features

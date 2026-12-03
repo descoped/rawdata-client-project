@@ -31,7 +31,7 @@ environment variable `RAWDATA_BRIDGE_RUNTIME`, then the one in the wheel. To cho
 security patches) and the providers, build a runtime with any JDK 17 or later and set `RAWDATA_BRIDGE_RUNTIME`:
 
 ```sh
-java -jar rawdata-bridge-3.2.0/rawdata-bridge-3.2.0.jar build-runtime --providers s3 --output rawdata-runtime
+java -jar rawdata-bridge-3.2.1/rawdata-bridge-3.2.1.jar build-runtime --providers s3 --output rawdata-runtime
 ```
 
 ## Documentation

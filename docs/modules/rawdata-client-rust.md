@@ -164,7 +164,7 @@ download times out after 30 seconds to connect, 60 seconds to the response and 3
 512 MiB. It is logged at info on the target `rawdata_client`.
 
 `ClientBuilder::command` starts the bridge with any command instead, such as
-`["java", "-jar", "rawdata-bridge-3.2.0/rawdata-bridge-3.2.0.jar"]`; the runtime, `max_heap` and `java_option` are
+`["java", "-jar", "rawdata-bridge-3.2.1/rawdata-bridge-3.2.1.jar"]`; the runtime, `max_heap` and `java_option` are
 then not used.
 
 In production, put the runtime in the image and set `RAWDATA_BRIDGE_RUNTIME`, so nothing is downloaded when the

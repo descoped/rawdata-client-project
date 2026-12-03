@@ -6,8 +6,9 @@ name: Publish the Python client
 #   gh workflow run clients-python-publish.yml -f version=3.2.0
 #
 # It builds a wheel per platform with that platform's runtime inside (checked against the release's SHA-256), a
-# wheel without one for other platforms (RAWDATA_BRIDGE_RUNTIME), and the sdist, and publishes them with PyPI's trusted
-# publishing (OIDC): no secret. PyPI must list this repository and workflow as a trusted publisher of rawdata-client.
+# wheel without one for other platforms (RAWDATA_BRIDGE_RUNTIME), and the sdist, and publishes them with the
+# organization secret PYPI_API_TOKEN, which Descoped's other Python packages use too. Without it, PyPI's trusted
+# publishing (OIDC), which needs this repository, workflow and environment as a trusted publisher of rawdata-client.
 on:
   workflow_dispatch:
     inputs:
@@ -97,5 +98,7 @@ jobs:
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
+          # Without the token (empty), the action uses trusted publishing
+          password: ${{ secrets.PYPI_API_TOKEN }}
           # A rerun after a partial upload publishes only the files not on PyPI yet
           skip-existing: true

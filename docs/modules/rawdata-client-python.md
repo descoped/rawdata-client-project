@@ -350,7 +350,7 @@ and call `client.flush(topic)` before reading.
 
 `.github/workflows/clients-python-publish.yml`, run by the owner after the GitHub release of a version: it builds a
 wheel per platform with the release's runtime inside (checked against its SHA-256), a wheel without one and the sdist,
-and publishes them with PyPI's trusted publishing. See [releasing](../../RELEASING.md).
+and publishes them to PyPI. See [releasing](../../RELEASING.md).
 
 ## See also
 

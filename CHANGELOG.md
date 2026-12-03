@@ -16,6 +16,8 @@
   point) and non-null types everywhere else. Every exported package (`api`, `api.spi`, the Avro engine and the TCK) is
   `@NullMarked`. `rawdata-client-api` depends on `org.jspecify:jspecify` 1.0.1 (annotations only, no dependencies)
   and `requires transitive org.jspecify`; the bridge's runtimes include it. Nothing changes for Java callers.
+- api: `io.descoped.spi:service-provider-api` 3.1.1 (was 3.0.1), which applications get through the API. Its API is
+  unchanged; its packages are `@NullMarked` too, and it depends on JSpecify only as an optional dependency.
 - Documentation: every module page checked against the code and brought up to date. The four language clients have
   full pages (install, quick start, concepts, how the client works, configuration, errors, failure modes, testing,
   reference), the bridge page shows how a language client uses the bridge, and a new page, "Other languages"

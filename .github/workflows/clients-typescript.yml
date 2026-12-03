@@ -63,7 +63,7 @@ jobs:
           ./mvnw --batch-mode --no-transfer-progress -pl rawdata-bridge -am package -DskipTests
           java -jar "$(ls rawdata-bridge/target/rawdata-bridge-*.jar | head -1)" build-runtime --providers filesystem --output "$RUNNER_TEMP/runtime"
           echo "RAWDATA_BRIDGE_RUNTIME=$RUNNER_TEMP/runtime" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci --ignore-scripts --no-audit --no-fund

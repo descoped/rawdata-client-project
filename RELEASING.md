@@ -116,7 +116,7 @@ gh workflow run clients-go-publish.yml -f version="${version:?}"
 
 Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`), which lets it run only from
 `master` or a `v*` tag; the owner's word for the release is its approval. The organization secrets
-`CRATES_IO_TOKEN`, `PYPI_API_TOKEN`, `NPM_TOKEN`, `GPG_SIGNING_KEY`, `GPG_PASSPHRASE`, `CENTRAL_TOKEN_USER` and
+`CRATES_IO_TOKEN`, `PYPI_API_TOKEN`, `GPG_SIGNING_KEY`, `GPG_PASSPHRASE`, `CENTRAL_TOKEN_USER` and
 `CENTRAL_TOKEN_PASSWORD` are not limited to environments: any workflow of this repository that names them can read
 them, so only the release and publish workflows name them.
 
@@ -133,8 +133,11 @@ token's scope must be the whole account: PyPI creates the project at its first u
 The TypeScript workflow publishes `@descoped/rawdata-client-runtime-linux-x64`, `-linux-arm64`, `-darwin-arm64` and
 `-win32-x64`, each with its platform's runtime from the release (checked against its `.sha256`), then
 `@descoped/rawdata-client` at the tag's version, naming them as optional dependencies, all with provenance. The
-packages belong to the npm organization `descoped`, and the workflow publishes them with the organization secret
-`NPM_TOKEN`, which Descoped's other npm packages use too.
+packages belong to the npm organization `descoped`, and the workflow publishes them with npm's trusted publishing,
+no token: each package trusts this repository's `clients-typescript-publish.yml` in the environment `npm`, with
+`npm publish` allowed. A new package (a new platform) needs that trust before its first release; the owner adds it
+with `npm trust github <package> --repo descoped/rawdata-client-project --file clients-typescript-publish.yml
+--env npm --allow-publish`.
 
 The Go module has no registry: a release is the tag `clients/go/v<version>` in this repository, and `go get` reads
 the module from it. The Go workflow, from the tag `v<version>`, runs the tests on the code as tagged, sets the

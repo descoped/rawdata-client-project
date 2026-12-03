@@ -142,7 +142,8 @@ with `npm trust github <package> --repo descoped/rawdata-client-project --file c
 The Go module has no registry: a release is the tag `clients/go/v<version>` in this repository, and `go get` reads
 the module from it. The Go workflow, from the tag `v<version>`, runs the tests on the code as tagged, sets the
 module's `Version`, pins the release's runtime checksums in `checksums.go`, checks that the pinned runtime downloads
-and starts, commits that on top of the tag, pushes only the tag `clients/go/v<version>` and asks the Go module proxy
+and starts, commits that on top of the tag with master's `.github/workflows` (GitHub refuses the job's token a ref
+whose workflow files differ from master's), pushes only the tag `clients/go/v<version>` and asks the Go module proxy
 for it; master is not changed. The runtimes it downloads are the
 GitHub release's assets.
 

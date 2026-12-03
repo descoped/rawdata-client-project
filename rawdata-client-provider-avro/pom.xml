@@ -46,6 +46,13 @@
             <artifactId>rawdata-client-api</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- Nullness annotations, needed only to compile this module (requires static); optional, as in the API -->
+        <dependency>
+            <groupId>org.jspecify</groupId>
+            <artifactId>jspecify</artifactId>
+            <version>${jspecify.version}</version>
+            <optional>true</optional>
+        </dependency>
         <dependency>
             <groupId>org.apache.avro</groupId>
             <artifactId>avro</artifactId>

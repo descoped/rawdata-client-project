@@ -29,6 +29,8 @@ import java.util.function.UnaryOperator;
  *
  * @param <T> the value
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public final class AvroSingleFetch<T> {
 
     /** How long a failed fetch is the answer for every caller, before one fetches again. */

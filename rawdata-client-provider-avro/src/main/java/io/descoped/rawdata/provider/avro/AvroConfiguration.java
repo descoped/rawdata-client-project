@@ -13,6 +13,8 @@ import java.util.Map;
  * read as dynamic-configuration's getters read them: numbers strictly, enums case-insensitive with {@code -} as
  * {@code _}; a default covers a missing key, never a malformed value; every error names the key.
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public final class AvroConfiguration {
 
     /**

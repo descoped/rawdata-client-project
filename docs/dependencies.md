@@ -43,7 +43,7 @@ not the newer. So:
 | `slf4j-api` | postgres, avro | HikariCP, Avro |
 | `jackson-core`, `jackson-databind` | avro (and gcs and s3, which use it) | Avro |
 | `commons-codec` | avro | Avro (through commons-compress) |
-| `jspecify` | api | JUnit (`junit-jupiter-api` and `-params`, in the TCK) |
+| `jspecify` | api, avro, tck: optional, so applications never get it | JUnit (`junit-jupiter-api` and `-params`, in the TCK) |
 
 To see what a module resolves: `./mvnw dependency:tree -pl <module>`.
 

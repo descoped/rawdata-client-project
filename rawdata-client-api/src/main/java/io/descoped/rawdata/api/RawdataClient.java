@@ -30,6 +30,8 @@ import java.util.UUID;
  *     <li>Messages and metadata values are copied in and out; nothing a caller holds is shared with the store.</li>
  * </ul>
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public interface RawdataClient extends AutoCloseable {
 
     /**

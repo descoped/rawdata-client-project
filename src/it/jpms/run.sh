@@ -35,15 +35,19 @@ newest() { grep -v '^$' | awk -F/ '{ key = $0; sub("/[^/]*/[^/]*$", "", key); pr
   jar_of rawdata-client-provider-postgres; entries rawdata-client-provider-postgres
   jar_of rawdata-client-provider-gcs; entries rawdata-client-provider-gcs
   jar_of rawdata-client-provider-s3; entries rawdata-client-provider-s3
-} | grep -v '/rawdata-client-[a-z-]*/target/classes$' | newest > "$WORK/modules.txt"
+} | grep -v '/rawdata-client-[a-z-]*/target/classes$' | newest > "$WORK/all.txt"
+# JSpecify is an optional dependency, needed only to compile the modules: an application never gets it, so the app
+# compiles and runs without it. jdeps checks the modules themselves and needs it.
+grep -v '/org/jspecify/' "$WORK/all.txt" > "$WORK/modules.txt"
+JSPECIFY="$(grep '/org/jspecify/' "$WORK/all.txt")"
 MODULES="$(paste -sd: "$WORK/modules.txt")"
-echo "   $(wc -l < "$WORK/modules.txt" | tr -d ' ') jars"
+echo "   $(wc -l < "$WORK/modules.txt" | tr -d ' ') jars, and JSpecify for jdeps"
 
 echo "== jdeps"
-jdeps --multi-release 17 --module-path "$MODULES" --check io.descoped.rawdata.api,io.descoped.rawdata.provider.avro,io.descoped.rawdata.provider.filesystem,io.descoped.rawdata.provider.postgres,io.descoped.rawdata.provider.gcs,io.descoped.rawdata.provider.s3 \
+jdeps --multi-release 17 --module-path "$MODULES:$JSPECIFY" --check io.descoped.rawdata.api,io.descoped.rawdata.provider.avro,io.descoped.rawdata.provider.filesystem,io.descoped.rawdata.provider.postgres,io.descoped.rawdata.provider.gcs,io.descoped.rawdata.provider.s3 \
   > "$WORK/jdeps.txt" 2>&1 || { cat "$WORK/jdeps.txt"; exit 1; }
 # The bridge is a program, not one of the providers the application finds: checked on a module path of its own.
-jdeps --multi-release 17 --module-path "$MODULES:$(jar_of rawdata-bridge)" --check io.descoped.rawdata.bridge \
+jdeps --multi-release 17 --module-path "$MODULES:$JSPECIFY:$(jar_of rawdata-bridge)" --check io.descoped.rawdata.bridge \
   >> "$WORK/jdeps.txt" 2>&1 || { cat "$WORK/jdeps.txt"; exit 1; }
 if grep -q -E 'unused|missing' "$WORK/jdeps.txt"; then
   cat "$WORK/jdeps.txt"

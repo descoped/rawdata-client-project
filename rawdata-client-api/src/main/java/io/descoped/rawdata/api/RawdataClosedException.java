@@ -6,6 +6,8 @@ import org.jspecify.annotations.Nullable;
  * Thrown when a client, producer, consumer or metadata client is used after it, or the client it belongs to, was
  * closed.
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public class RawdataClosedException extends RawdataException {
 
     private static final long serialVersionUID = 1L;

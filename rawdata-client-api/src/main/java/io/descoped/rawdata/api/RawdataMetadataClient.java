@@ -14,6 +14,8 @@ import java.util.Set;
  * methods that take a key check it with {@link #requireValidKey(String)}. A key is at most {@value #MAX_KEY_BYTES} bytes in UTF-8 in
  * every provider; a longer key is refused with {@link IllegalArgumentException} before the store is used.
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public interface RawdataMetadataClient {
 
     /**

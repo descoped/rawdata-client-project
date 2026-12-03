@@ -23,6 +23,8 @@ import java.util.UUID;
  * provider refuses a call over the limits when it is published, with {@link IllegalArgumentException}, and writes
  * nothing of it.
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public sealed interface RawdataMessage permits RawdataDefaultMessage {
 
     /**

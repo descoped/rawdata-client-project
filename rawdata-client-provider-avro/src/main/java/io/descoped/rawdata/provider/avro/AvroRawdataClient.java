@@ -50,6 +50,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * Providers built on this engine, such as {@code filesystem} and {@code gcs}, create it with their store; it owns the
  * store and closes it on {@link #close()}.
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public final class AvroRawdataClient implements RawdataClient {
 
     private static final AtomicInteger THREADS = new AtomicInteger();

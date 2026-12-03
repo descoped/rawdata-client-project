@@ -18,6 +18,8 @@ import java.util.concurrent.TimeUnit;
  * can handle. {@link #receive(Duration)} takes one message; {@link #receiveUpTo(int, Duration)} takes a batch of a
  * size the caller chooses.
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public interface RawdataConsumer extends AutoCloseable {
 
     /**

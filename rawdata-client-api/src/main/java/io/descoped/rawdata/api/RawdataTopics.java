@@ -10,6 +10,8 @@ import java.util.regex.Pattern;
  * {@code _ . -}, starting with a letter or digit. A topic name becomes part of a table row, a file path or an object
  * name in the providers, so nothing else is accepted: no {@code /}, no whitespace, no {@code ..} on its own.
  */
+// "exports": @Nullable in a signature, and JSpecify is not transitive on purpose; users never need it.
+@SuppressWarnings("exports")
 public final class RawdataTopics {
 
     private static final Pattern VALID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}");

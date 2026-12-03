@@ -6,10 +6,9 @@ name: Publish the Rust client
 #   gh workflow run clients-rust-publish.yml -f version=3.2.0
 #
 # It sets the crate's version to the tag's, pins the SHA-256 of each platform's runtime from the release's .sha256
-# files into src/checksums.rs (the crate downloads only a runtime with that SHA-256), and publishes with a
-# short-lived token from crates.io's trusted publishing (OIDC), which needs this repository, workflow and environment
-# listed as a trusted publisher of rawdata-client. The first publish, before the crate exists, takes the environment
-# secret CRATES_IO_TOKEN instead (RELEASING.md).
+# files into src/checksums.rs (the crate downloads only a runtime with that SHA-256), and publishes with the
+# organization secret CRATES_IO_TOKEN (RELEASING.md). Without it, the workflow uses crates.io's trusted publishing
+# (OIDC), which needs this repository, workflow and environment as a trusted publisher of rawdata-client.
 on:
   workflow_dispatch:
     inputs:
@@ -80,9 +79,7 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - run: cargo package --locked --allow-dirty
-      # The first publish takes a crates.io API token, the environment secret CRATES_IO_TOKEN: crates.io adds a
-      # trusted publisher only to a crate that exists. Every later one uses trusted publishing (OIDC), the secret
-      # deleted.
+      # The organization's crates.io token; without it, trusted publishing (OIDC)
       - name: Token or trusted publishing
         id: token
         env:

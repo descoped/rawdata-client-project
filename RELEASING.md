@@ -148,21 +148,14 @@ gh workflow run clients-go-publish.yml -f version="${version:?}"
 ```
 
 Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`): it waits for the owner's
-approval, and runs only from `master` or a `v*` tag. The organization secrets `PYPI_API_TOKEN` and `NPM_TOKEN` are
-not limited to those environments: any workflow of this repository that names them can read them, so only the
-publish workflows name them.
+approval, and runs only from `master` or a `v*` tag. The organization secrets `CRATES_IO_TOKEN`, `PYPI_API_TOKEN` and
+`NPM_TOKEN` are not limited to those environments: any workflow of this repository that names them can read them,
+so only the publish workflows name them.
 
 The Rust workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the
 version under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into
-`src/checksums.rs`, and publishes the crate `rawdata-client`. crates.io adds a trusted publisher only to a crate that
-exists, so the first publish takes a token:
-
-1. On crates.io, create an API token with the scope `publish-new`, and store it as the secret `CRATES_IO_TOKEN` of
-   the environment `crates-io`.
-2. Run the workflow; it publishes with the token.
-3. On crates.io, in the crate's settings, add this repository, `clients-rust-publish.yml` and the environment
-   `crates-io` as a trusted publisher. Then delete the secret and the token: every later publish uses trusted
-   publishing (OIDC).
+`src/checksums.rs`, and publishes the crate `rawdata-client` with the organization secret `CRATES_IO_TOKEN`, a
+crates.io API token with the scopes `publish-new` and `publish-update`.
 
 The Python workflow sets the package's version to the tag's, builds a wheel per platform with that platform's runtime
 from the release inside (checked against its `.sha256`), a wheel without a runtime and the sdist, and publishes

@@ -133,14 +133,15 @@ gh workflow run clients-go-publish.yml -f version="${version:?}"
 
 Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`), which lets it run only from
 `master` or a `v*` tag; the owner's word for the release is its approval. The organization secrets
-`CRATES_IO_TOKEN`, `PYPI_API_TOKEN`, `GPG_SIGNING_KEY`, `GPG_PASSPHRASE`, `CENTRAL_TOKEN_USER` and
+`PYPI_API_TOKEN`, `GPG_SIGNING_KEY`, `GPG_PASSPHRASE`, `CENTRAL_TOKEN_USER` and
 `CENTRAL_TOKEN_PASSWORD` are not limited to environments: any workflow of this repository that names them can read
 them, so only the release and publish workflows name them.
 
 The Rust workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the
 version under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into
-`src/checksums.rs`, and publishes the crate `rawdata-client` with the organization secret `CRATES_IO_TOKEN`, a
-crates.io API token with the scopes `publish-new` and `publish-update`.
+`src/checksums.rs`, and publishes the crate `rawdata-client` with crates.io's trusted publishing: the crate's
+settings on crates.io name this repository, `clients-rust-publish.yml` and the environment `crates-io` as its trusted
+publisher, and the run gets a short-lived token through OIDC. No crates.io token is stored.
 
 The Python workflow sets the package's version to the tag's, builds a wheel per platform with that platform's runtime
 from the release inside (checked against its `.sha256`), a wheel without a runtime and the sdist, and publishes

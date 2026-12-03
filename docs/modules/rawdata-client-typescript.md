@@ -428,7 +428,7 @@ has `topic`, `keys(options?): Promise<string[]>`, `get(key, options?): Promise<U
 
 `.github/workflows/clients-typescript-publish.yml`, run by the owner after the GitHub release of a version: it
 publishes the four runtime packages with the release's runtimes (checked against their SHA-256), then
-`rawdata-client` naming them as optional dependencies, with npm's trusted publishing and provenance. See
+`rawdata-client` naming them as optional dependencies, with provenance. See
 [releasing](../../RELEASING.md).
 
 ## See also

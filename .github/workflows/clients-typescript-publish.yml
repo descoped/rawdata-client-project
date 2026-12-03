@@ -7,10 +7,10 @@ name: Publish the TypeScript client
 #
 # It publishes a package per platform, @descoped/rawdata-client-runtime-<os>-<cpu> with that platform's runtime
 # (checked against the release's SHA-256), then @descoped/rawdata-client, which names them as optional dependencies of
-# the same version, so npm installs the one of the platform it runs on. npm's trusted publishing (OIDC), with
-# provenance, which needs this repository, workflow and environment listed as a trusted publisher of each of the five
-# packages, all in the npm organization descoped. The first publish, before the packages exist, takes the environment
-# secret NPM_TOKEN instead (RELEASING.md); only npm publish sees it.
+# the same version, so npm installs the one of the platform it runs on, all in the npm organization descoped and with
+# provenance. It publishes with the organization secret NPM_TOKEN, which Descoped's other npm packages use too; only
+# npm publish sees it. Without it, the workflow uses npm's trusted publishing (OIDC), which needs this repository,
+# workflow and environment as a trusted publisher of each of the five packages.
 on:
   workflow_dispatch:
     inputs:
@@ -55,8 +55,7 @@ jobs:
         with:
           node-version: latest
           registry-url: https://registry.npmjs.org
-      # The first publish of each package takes an npm token, the environment secret NPM_TOKEN: npm adds a trusted
-      # publisher only to a package that exists. Every later one uses trusted publishing (OIDC), the secret deleted.
+      # The organization's npm token; without it, trusted publishing (OIDC)
       - name: A package per platform, with its runtime
         env:
           GH_TOKEN: ${{ github.token }}

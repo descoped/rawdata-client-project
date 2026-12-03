@@ -148,7 +148,9 @@ gh workflow run clients-go-publish.yml -f version="${version:?}"
 ```
 
 Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`): it waits for the owner's
-approval, and runs only from `master` or a `v*` tag.
+approval, and runs only from `master` or a `v*` tag. The organization secrets `PYPI_API_TOKEN` and `NPM_TOKEN` are
+not limited to those environments: any workflow of this repository that names them can read them, so only the
+publish workflows name them.
 
 The Rust workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the
 version under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into
@@ -164,23 +166,14 @@ exists, so the first publish takes a token:
 
 The Python workflow sets the package's version to the tag's, builds a wheel per platform with that platform's runtime
 from the release inside (checked against its `.sha256`), a wheel without a runtime and the sdist, and publishes
-`rawdata-client` with PyPI's trusted publishing. Once, before the first publish: on PyPI, add a pending publisher
-(PyPI takes one before the project exists) for `rawdata-client`: this repository, `clients-python-publish.yml` and
-the environment `pypi`.
+`rawdata-client` with the organization secret `PYPI_API_TOKEN`, which Descoped's other Python packages use too. The
+token's scope must be the whole account: PyPI creates the project at its first upload.
 
 The TypeScript workflow publishes `@descoped/rawdata-client-runtime-linux-x64`, `-linux-arm64`, `-darwin-arm64` and
 `-win32-x64`, each with its platform's runtime from the release (checked against its `.sha256`), then
 `@descoped/rawdata-client` at the tag's version, naming them as optional dependencies, all with provenance. The
-packages belong to the npm organization `descoped`. npm adds a trusted publisher only to a package that exists, so the
-first publish takes a token:
-
-1. On npm, the organization `descoped` exists, with the owner as a member who may publish.
-2. Create a granular access token that may publish in the scope `@descoped`, and store it as the secret `NPM_TOKEN`
-   of the environment `npm`.
-3. Run the workflow; it publishes the five packages with the token.
-4. For each of the five, add this repository, `clients-typescript-publish.yml` and the environment `npm` as its
-   trusted publisher (`npm trust github …`, or the package's settings). Then delete the secret and the token: every
-   later publish uses trusted publishing (OIDC).
+packages belong to the npm organization `descoped`, and the workflow publishes them with the organization secret
+`NPM_TOKEN`, which Descoped's other npm packages use too.
 
 The Go module has no registry: a release is the tag `clients/go/v<version>` in this repository, and `go get` reads
 the module from it. The Go workflow, from the tag `v<version>`, sets the module's `Version`, pins the release's

@@ -1,14 +1,14 @@
-# rawdata-client
+# @descoped/rawdata-client
 
 The rawdata client for TypeScript and Node.js 22 or later: topics of raw data messages ordered by UUIDv7 id, with
 binary content and per-topic metadata, on S3, Google Cloud Storage, a file system or PostgreSQL.
 
 The client runs the [rawdata bridge](https://rdc.descoped.io/docs/modules/rawdata-bridge/), a Java process, on a runtime of
-its own: npm installs the one for your platform (`rawdata-client-runtime-<platform>`, an optional dependency) for
+its own: npm installs the one for your platform (`@descoped/rawdata-client-runtime-<platform>`, an optional dependency) for
 linux-x64, linux-arm64, darwin-arm64 and win32-x64. No Java to install. The package itself has no dependencies.
 
 ```ts
-import { Client } from "rawdata-client";
+import { Client } from "@descoped/rawdata-client";
 
 await using client = await Client.open("filesystem", {
   config: { "filesystem.storage-folder": "/var/lib/app/topics", "local-temp-folder": "/var/lib/app/buffer" },

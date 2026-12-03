@@ -1,14 +1,15 @@
 name: Publish the TypeScript client
 
-# Publishes rawdata-client <version> to npm, from the tag v<version>, after its GitHub release (release.yml) carries
-# the bridge's runtimes. Run by the owner, by hand, only with his go for that release (see RELEASING.md):
+# Publishes @descoped/rawdata-client <version> to npm, from the tag v<version>, after its GitHub release (release.yml)
+# carries the bridge's runtimes. Run by the owner, by hand, only with his go for that release (see RELEASING.md):
 #
 #   gh workflow run clients-typescript-publish.yml -f version=3.2.0
 #
-# It publishes a package per platform, rawdata-client-runtime-<os>-<cpu> with that platform's runtime (checked against
-# the release's SHA-256), then rawdata-client, which names them as optional dependencies of the same version, so npm
-# installs the one of the platform it runs on. npm's trusted publishing (OIDC), with provenance: no token. npm must
-# list this repository and workflow as a trusted publisher of each of the five packages.
+# It publishes a package per platform, @descoped/rawdata-client-runtime-<os>-<cpu> with that platform's runtime
+# (checked against the release's SHA-256), then @descoped/rawdata-client, which names them as optional dependencies of
+# the same version, so npm installs the one of the platform it runs on. npm's trusted publishing (OIDC), with
+# provenance: no token. npm must list this repository and workflow as a trusted publisher of each of the five
+# packages, all in the npm organization descoped.
 on:
   workflow_dispatch:
     inputs:
@@ -53,10 +54,14 @@ jobs:
         with:
           node-version: latest
           registry-url: https://registry.npmjs.org
+      # The first publish of each package takes an npm token, the environment secret NPM_TOKEN: npm adds a trusted
+      # publisher only to a package that exists. Every later one uses trusted publishing (OIDC), the secret deleted.
       - name: A package per platform, with its runtime
         env:
           GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          [ -n "$NODE_AUTH_TOKEN" ] || unset NODE_AUTH_TOKEN  # without a token, npm uses trusted publishing
           declare -A packages=(
             [linux-x64]='linux x64 glibc'
             [linux-arm64]='linux arm64 glibc'
@@ -78,9 +83,9 @@ jobs:
             OS="$os" CPU="$cpu" LIBC="$libc" PACKAGE="$package" node -e '
               const { OS, CPU, LIBC, PACKAGE, VERSION } = process.env;
               const manifest = {
-                name: `rawdata-client-runtime-${OS}-${CPU}`,
+                name: `@descoped/rawdata-client-runtime-${OS}-${CPU}`,
                 version: VERSION,
-                description: `The rawdata bridge and its Java runtime for ${OS}-${CPU}, for the package rawdata-client`,
+                description: `The rawdata bridge and its Java runtime for ${OS}-${CPU}, for the package @descoped/rawdata-client`,
                 license: "Apache-2.0",
                 repository: { type: "git", url: "git+https://github.com/descoped/rawdata-client-project.git", directory: "clients/typescript" },
                 os: [OS],
@@ -90,14 +95,17 @@ jobs:
               };
               require("node:fs").writeFileSync(`${PACKAGE}/package.json`, JSON.stringify(manifest, null, 2) + "\n");
             '
-            if npm view "rawdata-client-runtime-$os-$cpu@$VERSION" version > /dev/null 2>&1; then
-              echo "rawdata-client-runtime-$os-$cpu@$VERSION is published already"  # a re-run after a partial failure
+            if npm view "@descoped/rawdata-client-runtime-$os-$cpu@$VERSION" version > /dev/null 2>&1; then
+              echo "@descoped/rawdata-client-runtime-$os-$cpu@$VERSION is published already"  # a re-run after a partial failure
             else
               (cd "$package" && npm publish --provenance --access public)
             fi
           done
-      - name: rawdata-client
+      - name: '@descoped/rawdata-client'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          [ -n "$NODE_AUTH_TOKEN" ] || unset NODE_AUTH_TOKEN  # without a token, npm uses trusted publishing
           npm ci --ignore-scripts --no-audit --no-fund
           node -e '
             const fs = require("node:fs");
@@ -105,12 +113,12 @@ jobs:
             const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
             manifest.version = VERSION;
             manifest.optionalDependencies = Object.fromEntries(
-              ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"].map((p) => [`rawdata-client-runtime-${p}`, VERSION]));
+              ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64"].map((p) => [`@descoped/rawdata-client-runtime-${p}`, VERSION]));
             fs.writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n");
           '
           npm run build
-          if npm view "rawdata-client@$VERSION" version > /dev/null 2>&1; then
-            echo "rawdata-client@$VERSION is published already"
+          if npm view "@descoped/rawdata-client@$VERSION" version > /dev/null 2>&1; then
+            echo "@descoped/rawdata-client@$VERSION is published already"
           else
             npm publish --provenance --access public
           fi

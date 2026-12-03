@@ -1,5 +1,5 @@
 {
-  "name": "rawdata-client",
+  "name": "@descoped/rawdata-client",
   "version": "3.2.0",
   "description": "Rawdata client for TypeScript and Node.js: ordered streams of raw data on S3, GCS, a file system or PostgreSQL, through the rawdata bridge",
   "license": "Apache-2.0",

@@ -38,8 +38,8 @@ on a Java runtime of its own: each GitHub release has one prebuilt for `linux-x6
 
 | | Rust | Python | TypeScript | Go |
 |---|---|---|---|---|
-| Package | crate `rawdata-client`, used as `rawdata_client` | `rawdata-client` on PyPI, imported as `rawdata_client` | `rawdata-client` on npm, ES modules | module `github.com/descoped/rawdata-client-project/clients/go/v3`, package `rawdata` |
-| Install | `cargo add rawdata-client` | `pip install rawdata-client` | `npm install rawdata-client` | `go get github.com/descoped/rawdata-client-project/clients/go/v3` |
+| Package | crate `rawdata-client`, used as `rawdata_client` | `rawdata-client` on PyPI, imported as `rawdata_client` | `@descoped/rawdata-client` on npm, ES modules | module `github.com/descoped/rawdata-client-project/clients/go/v3`, package `rawdata` |
+| Install | `cargo add rawdata-client` | `pip install rawdata-client` | `npm install @descoped/rawdata-client` | `go get github.com/descoped/rawdata-client-project/clients/go/v3` |
 | Toolchain | Rust 1.96, edition 2024 | Python 3.11 or later, also free-threaded | Node.js 22 or later | Go 1.26 |
 | Dependencies | `prost` and `log`, more with features | none | none | the standard library only |
 | Runtime | downloaded on first use (feature `download`, on by default), checked against the SHA-256 pinned in the crate, kept in the user's cache folder | inside the platform wheel | a runtime package per platform, an optional dependency npm installs for its platform | downloaded on first use, checked against the SHA-256 pinned in the module, kept in the user's cache folder |
@@ -120,7 +120,7 @@ with Client.open("filesystem", config) as client:
 In an ES module:
 
 ```ts
-import { Client } from "rawdata-client";
+import { Client } from "@descoped/rawdata-client";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

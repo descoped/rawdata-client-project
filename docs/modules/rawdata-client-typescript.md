@@ -7,7 +7,7 @@ section: "Clients"
 
 # rawdata-client for TypeScript
 
-The npm package `rawdata-client` (`clients/typescript`) is the rawdata client for TypeScript and Node.js: topics of
+The npm package `@descoped/rawdata-client` (`clients/typescript`) is the rawdata client for TypeScript and Node.js: topics of
 raw data messages ordered by UUIDv7 id, with binary content and per-topic metadata, on a file system, Google Cloud
 Storage, S3 or PostgreSQL. It starts the [bridge](rawdata-bridge.md), a Java process, as a child process and talks to
 it with the bridge's protocol, through a codec of its own: the package has **no dependencies**. The bridge runs the
@@ -15,9 +15,9 @@ same Java library and providers as a Java application, so the client behaves as 
 
 | | |
 |---|---|
-| Package | `rawdata-client` on npm, the version of the reactor; ES modules (`"type": "module"`) with type declarations |
+| Package | `@descoped/rawdata-client` on npm, the version of the reactor; ES modules (`"type": "module"`) with type declarations |
 | Node.js | 22 or later (`engines`) |
-| Runtimes | `rawdata-client-runtime-linux-x64`, `-linux-arm64` (glibc), `-darwin-arm64`, `-win32-x64`: optional dependencies, of which npm installs the one of its platform; each holds the bridge and a Java runtime with every provider |
+| Runtimes | `@descoped/rawdata-client-runtime-linux-x64`, `-linux-arm64` (glibc), `-darwin-arm64`, `-win32-x64`: optional dependencies, of which npm installs the one of its platform; each holds the bridge and a Java runtime with every provider |
 | Source | [`clients/typescript/src`](../../clients/typescript/src) |
 
 ## Contents
@@ -37,7 +37,7 @@ same Java library and providers as a Java application, so the client behaves as 
 ## Install
 
 ```sh
-npm install rawdata-client
+npm install @descoped/rawdata-client
 ```
 
 npm also installs the runtime package of the platform it runs on. No Java has to be installed. On another platform,
@@ -48,7 +48,7 @@ or to choose the JDK and the providers, see [the runtime](#the-runtime).
 In an ES module (top-level `await`), with the filesystem provider:
 
 ```ts
-import { Client } from "rawdata-client";
+import { Client } from "@descoped/rawdata-client";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -157,7 +157,7 @@ Unless `command` is given, `Client.open` takes the runtime folder from, in this 
 
 1. its `runtime` option;
 2. the environment variable `RAWDATA_BRIDGE_RUNTIME` (exported as `RUNTIME_ENV`);
-3. the package `rawdata-client-runtime-<process.platform>-<process.arch>`, resolved from this package.
+3. the package `@descoped/rawdata-client-runtime-<process.platform>-<process.arch>`, resolved from this package.
 
 A folder is a runtime if it has `bin/java` (`bin/java.exe` on Windows) and `bridge/rawdata-bridge.jar`; otherwise
 `open` fails with `RuntimeNotFoundError`. The client starts it as `<runtime>/bin/java -Xmx<maxHeap>
@@ -273,7 +273,7 @@ client's own.
 a `TypeError`. An aborted call rejects with its signal's reason, not a `RawdataError`.
 
 ```ts
-import { WriterConflictError } from "rawdata-client";
+import { WriterConflictError } from "@descoped/rawdata-client";
 
 try {
   await producer.publish([{ position: "p" }]);
@@ -289,7 +289,7 @@ try {
 
 ### No runtime
 
-`RuntimeNotFoundError: No bridge runtime: the package rawdata-client-runtime-<platform>-<arch> is not installed`: the
+`RuntimeNotFoundError: No bridge runtime: the package @descoped/rawdata-client-runtime-<platform>-<arch> is not installed`: the
 platform has no runtime package (one exists for linux-x64 and linux-arm64 with glibc, darwin-arm64 and win32-x64), or
 it was installed with `--omit=optional`. Build a runtime with
 [`build-runtime`](rawdata-bridge.md#build-one-step-by-step) and set `RAWDATA_BRIDGE_RUNTIME`.
@@ -348,7 +348,7 @@ closes. Messages are visible when `publish` resolves.
 ```ts
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Client } from "rawdata-client";
+import { Client } from "@descoped/rawdata-client";
 
 test("publishes an event", async () => {
   await using client = await Client.open("memory", { maxHeap: "64m" });
@@ -363,7 +363,7 @@ as the conformance tests do.
 
 ## Reference
 
-Everything is exported from `rawdata-client` ([`src/index.ts`](../../clients/typescript/src/index.ts)). Every method
+Everything is exported from `@descoped/rawdata-client` ([`src/index.ts`](../../clients/typescript/src/index.ts)). Every method
 that takes `options` takes a `CallOptions` (`{ signal?: AbortSignal }`) as its last argument.
 
 ### `Client`

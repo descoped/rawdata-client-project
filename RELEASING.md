@@ -204,3 +204,6 @@ GitHub release's assets.
   already: it uploads the assets again and replaces the notes. It reads the CHANGELOG from the tag, so if the tag has
   no section for the version, create the release by hand: `gh release create v<version>` with the notes and the zip
   built from the tag.
+- **The npm or PyPI publish workflow fails partway**: fix the cause and rerun it; it skips what is already published
+  (npm: each package version `npm view` finds; PyPI: each file, `skip-existing`). For PyPI, "Re-run failed jobs"
+  publishes the wheels built in the failed run; a new run builds them again.

@@ -71,7 +71,10 @@ jobs:
             done
             echo '}'
           } > checksums.go
-          gofmt -l . | (! read -r)
+          # gofmt aligns the map's values; any other file it would change fails the run
+          gofmt -w checksums.go
+          unformatted=$(gofmt -l .)
+          [ -z "$unformatted" ] || { echo "::error::gofmt would change: $unformatted"; exit 1; }
           sed -i "s/^const Version = \".*\"/const Version = \"$VERSION\"/" version.go
           cat checksums.go
       - run: go vet ./...

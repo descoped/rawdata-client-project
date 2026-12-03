@@ -20,19 +20,20 @@ token bound to the endpoint's origin; the account and the endpoint are masked in
 
 A release is these things, in this order:
 
-1. **Maven Central**: every module except the copy tool and the bridge, with sources, Javadoc and GPG signatures. Signed and
-   uploaded from the owner's machine; CI never publishes to Central.
+1. **Maven Central**: every module except the copy tool and the bridge, with sources, Javadoc and GPG signatures.
+   The `Release` workflow signs them with the release signing subkey, uploads them and lets the Portal publish them.
 2. **The GitHub release** for the tag `v<version>`, for example `v3.2.0`: the CHANGELOG section as its notes, and
    the copy tool, `rawdata-copy-<version>.zip`, and the bridge, `rawdata-bridge-<version>.zip`, each with its SHA-256,
    and the bridge's runtimes per platform, `rawdata-bridge-runtime-<version>-<platform>.tar.gz` (`.zip` for Windows), each
    with its SHA-256.
-   They are programs, not libraries, and are left out of the Central bundle (`excludeArtifacts`). The `Release` workflow publishes it once the version is on
-   Central.
+   They are programs, not libraries, and are left out of the Central bundle (`excludeArtifacts`). The `Release`
+   workflow publishes it once the version is on Central.
 
 3. **The language clients**, from the same tag, once the GitHub release has the runtimes: the Rust crate
    `rawdata-client` on crates.io (`clients-rust-publish.yml`), the Python package `rawdata-client` on PyPI
    (`clients-python-publish.yml`), the npm package `@descoped/rawdata-client` with its runtime packages
-   (`clients-typescript-publish.yml`) and the Go module, by its tag `clients/go/v<version>` (`clients-go-publish.yml`). Each is run by the owner, by hand, for that release.
+   (`clients-typescript-publish.yml`) and the Go module, by its tag `clients/go/v<version>` (`clients-go-publish.yml`),
+   each started for that release once the GitHub release is out.
 
 All modules share one version, and so do the clients. The tag is the version with a `v`: `v3.2.0`.
 
@@ -42,24 +43,22 @@ All modules share one version, and so do the clients. The tag is the version wit
 - `CHANGELOG.md` has a section `## <version>` with the release's changes; the GitHub release takes its notes from
   it.
 - The checks that CI can't make are done, for example a copy against a real cloud bucket with real credentials.
-- `~/.m2/settings.xml` has the server `central` with the Central Portal token and
-  `<repositoryOrigins><repositoryOrigin>https://central.sonatype.com</repositoryOrigin></repositoryOrigins>`. Maven
-  3.10 only sends a server's credentials to the hosts it knows for that id. The owner's `secrets` profile
-  (`-P secrets`) loads the token.
+- The organization secrets the `Release` workflow uses reach this repository: `GPG_SIGNING_KEY` and `GPG_PASSPHRASE`
+  (a signing subkey of the owner's key, whose public key with the subkey and the owner's user ID, the email verified
+  there, is on `keys.openpgp.org`),
+  `CENTRAL_TOKEN_USER` and `CENTRAL_TOKEN_PASSWORD` (the Central Portal token). A dry run checks them without
+  uploading, from master: `gh workflow run release.yml --ref master -f version=<version> -f dry_run=true`.
 - The Portal's Usage Center (Publishing Settings) has room this month: a release costs 9 of the namespace's releases
   (the parent, the BOM, the API, the TCK, the Avro engine and the four providers) and 120 of its files (each jar
   module: the jar, sources, Javadoc and POM, each with a signature, an MD5 and a SHA-1, 16 files; each `pom` module
   4). Read the namespace's row under "Usage by Namespace": it has the namespace's raised limits, while the overview
   cards above it show the organisation's standard ones.
-- GPG signs with its default key, and the key's public part is on a key server Central checks
-  (`keys.openpgp.org` or `keyserver.ubuntu.com`).
 
 ## The steps
 
 The commands below take the versions from two shell variables, so a step copied at a later release never repeats this
-one; set them first, for this release, and again in any new shell before a later step (step 3 waits for the Portal,
-so steps 4 and 5 often run in another terminal; there the commands stop on an unset variable instead of passing an
-empty version):
+one; set them first, for this release, and again in any new shell before a later step (there the commands stop on an
+unset variable instead of passing an empty version):
 
 ```sh
 version=3.2.0              # the release
@@ -80,42 +79,7 @@ tag. Then `./mvnw release:clean` removes the files it leaves (`release.propertie
 Without prompts (from a Claude Code session, which cannot answer them):
 `./mvnw -B release:prepare -DreleaseVersion="$version" -DdevelopmentVersion="$next"`.
 
-### 2. Sign and upload to Central
-
-```sh
-java -version                     # 17, as CI and the Release workflow build
-clone=$(mktemp -d)/rawdata-client-project-v$version
-git clone --quiet --branch "v$version" . "$clone"
-cd "$clone"
-./mvnw -P central,sign,secrets deploy
-cd - && rm -rf "$(dirname "$clone")"
-```
-
-A clone in a temporary directory (`mktemp -d`: `$TMPDIR` is unset on most Linux systems), never a git worktree: a
-worktree is registered in this repository and shows up in IntelliJ. Run it from the repository's root, which has the
-tag once `release:prepare` has made it; in another checkout (a rerun later, another machine), `git fetch --tags` first.
-
-Never `release:perform`: for its forked build it writes the settings, with the Portal token in plain text, to a
-temporary `release-settings*.xml`. A deploy from a clone of the tag does the same work and writes no settings file.
-`release:prepare` writes such a file too, but it runs without `-P secrets`, so `~/.mavenrc` decrypts no token and the
-file holds only the unresolved `${env.…}` references.
-
-Run it on JDK 17: the build is reproducible (`project.build.outputTimestamp`), and another JDK writes another
-`Build-Jdk-Spec` into the jars, so they, and the copy tool's and the bridge's jars that the `Release` workflow builds on
-JDK 17, would no longer be the bytes on Central.
-
-It builds the tag with the profiles `central` and `sign`: every artifact is signed with the GPG key (gpg-agent asks
-for the passphrase), and the bundle is uploaded to the Central Portal. It is not published: the upload waits until
-the Portal has validated it. The log ends with the deployment id and `has been validated`.
-
-### 3. Publish on Central
-
-In the Central Portal, under Deployments, check the deployment (120 files: for each jar module the jar, sources,
-Javadoc and POM with their signatures and their MD5 and SHA-1 checksums, for the parent and the BOM their POM;
-nothing else) and press Publish. Publishing is final: a version on Central can never be changed or removed. It is on
-`repo1.maven.org` once it is synced, usually within a minute, at most about half an hour.
-
-### 4. Publish the GitHub release
+### 2. Maven Central and the GitHub release
 
 ```sh
 gh workflow run release.yml -f version="${version:?}"
@@ -124,19 +88,22 @@ gh run watch
 
 The `Release` workflow (`.github/workflows/release.yml`):
 
-1. checks that `$version` is on Maven Central, and stops if it is not yet;
-2. checks out the tag `v$version` and builds the copy tool and the bridge on JDK 17. The build is reproducible, so the
-   jars in the zips are the bytes on Central;
-3. takes the section `## $version` of `CHANGELOG.md` as the release notes, and stops if there is none;
-4. builds the bridge's runtimes from the tag on four platforms (`runtimes.yml`, called by the release);
-5. publishes the GitHub release `v$version` with those notes, `rawdata-copy-$version.zip`,
-   `rawdata-bridge-$version.zip`, `rawdata-bridge-runtime-$version-<platform>.tar.gz` (`.zip` for Windows) and their
-   `.sha256` files.
+1. checks out the tag `v$version` and builds it on JDK 17 with the profiles `central` and `sign`: every artifact is
+   signed with the release signing subkey, and the bundle (120 files: for each jar module the jar, sources, Javadoc
+   and POM with their signatures and their MD5 and SHA-1 checksums, for the parent and the BOM their POM) is uploaded
+   to the Central Portal, which validates and publishes it (`autoPublish`); the job waits until it is published.
+   Publishing is final: a version on Central can never be changed or removed. A version already on Central is not
+   uploaded again;
+2. waits until `$version` is on `repo1.maven.org` (the sync takes minutes, at most about half an hour);
+3. builds the copy tool and the bridge from the tag on JDK 17 (the build is reproducible, so the jars in the zips are
+   the bytes on Central) and the bridge's runtimes on four platforms (`runtimes.yml`);
+4. publishes the GitHub release `v$version` with the section `## $version` of `CHANGELOG.md` as its notes,
+   `rawdata-copy-$version.zip`, `rawdata-bridge-$version.zip`, `rawdata-bridge-runtime-$version-<platform>.tar.gz`
+   (`.zip` for Windows) and their `.sha256` files.
 
-If it stops because the version is not on Central yet, run it again later. The release is then on
-`https://github.com/descoped/rawdata-client-project/releases/tag/v$version`.
+The release is then on `https://github.com/descoped/rawdata-client-project/releases/tag/v$version`.
 
-### 5. Publish the language clients
+### 3. Publish the language clients
 
 After the GitHub release has the runtimes:
 
@@ -147,10 +114,11 @@ gh workflow run clients-typescript-publish.yml -f version="${version:?}"
 gh workflow run clients-go-publish.yml -f version="${version:?}"
 ```
 
-Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`): it waits for the owner's
-approval, and runs only from `master` or a `v*` tag. The organization secrets `CRATES_IO_TOKEN`, `PYPI_API_TOKEN` and
-`NPM_TOKEN` are not limited to those environments: any workflow of this repository that names them can read them,
-so only the publish workflows name them.
+Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`), which lets it run only from
+`master` or a `v*` tag; the owner's word for the release is its approval. The organization secrets
+`CRATES_IO_TOKEN`, `PYPI_API_TOKEN`, `NPM_TOKEN`, `GPG_SIGNING_KEY`, `GPG_PASSPHRASE`, `CENTRAL_TOKEN_USER` and
+`CENTRAL_TOKEN_PASSWORD` are not limited to environments: any workflow of this repository that names them can read
+them, so only the release and publish workflows name them.
 
 The Rust workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the
 version under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into
@@ -177,19 +145,21 @@ GitHub release's assets.
 ## If something goes wrong
 
 - **`release:prepare` fails before it pushes**: `./mvnw release:rollback`, fix, and prepare again.
-- **The deploy fails, or the Portal rejects the deployment**: never just run it again; every upload may count
+- **The upload fails, or the Portal rejects the deployment**: never just run it again; every upload may count
   against the monthly file count. First look in the Portal under Deployments: is there a deployment for the version,
-  and in what state? Find the cause and fix it. Drop a failed deployment, then run step 2 once more; the tag was
-  tested by `release:prepare`, so it can skip the tests (`-DskipTests`). A deployment that is only validated is
-  published or dropped, never uploaded again.
-- **The upload fails with `401`**: the token was not sent. Check the `central` server and its `repositoryOrigins` in
-  `settings.xml`, that the run had `-P secrets`, and that the token is still valid.
+  and in what state? Find the cause and fix it, drop a failed deployment, then run the workflow again. A `401` means
+  the Portal token in `CENTRAL_TOKEN_USER` and `CENTRAL_TOKEN_PASSWORD` was not sent or is no longer valid; a
+  signature Central rejects, that `keys.openpgp.org` does not serve the subkey (or the owner's user ID).
 - **A tag was pushed but nothing is published**: fix forward, or delete the tag and revert the release commits, only
   while nothing for the version is on Central.
-- **The `Release` workflow fails**: fix the cause and run it again. A rerun updates a release that was created
-  already: it uploads the assets again and replaces the notes. It reads the CHANGELOG from the tag, so if the tag has
-  no section for the version, create the release by hand: `gh release create v<version>` with the notes and the zip
-  built from the tag.
+- **The Maven Central job times out** (the Portal had not published the deployment within the hour): never run it
+  again before looking in the Portal under Deployments. A deployment still publishing finishes by itself; once the
+  version is on Central, a rerun skips the upload and goes on to the GitHub release. A second upload would count
+  against the monthly file count.
+- **The GitHub release fails**: fix the cause and run the workflow again; it skips Central once the version is
+  there. A rerun updates a release that was created already: it uploads the assets again and replaces the notes. It
+  reads the CHANGELOG from the tag, so if the tag has no section for the version, create the release by hand:
+  `gh release create v<version>` with the notes and the zip built from the tag.
 - **The npm or PyPI publish workflow fails partway**: fix the cause and rerun it; it skips what is already published
   (npm: each package version `npm view` finds; PyPI: each file, `skip-existing`). For PyPI, "Re-run failed jobs"
   publishes the wheels built in the failed run; a new run builds them again.

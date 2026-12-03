@@ -44,9 +44,10 @@ All modules share one version, and so do the clients. The tag is the version wit
   it.
 - The checks that CI can't make are done, for example a copy against a real cloud bucket with real credentials.
 - The organization secrets the `Release` workflow uses reach this repository: `GPG_SIGNING_KEY` and `GPG_PASSPHRASE`
-  (a signing subkey of the owner's key, whose public key with the subkey is on `keys.openpgp.org`),
+  (a signing subkey of the owner's key, whose public key with the subkey and the owner's user ID, the email verified
+  there, is on `keys.openpgp.org`),
   `CENTRAL_TOKEN_USER` and `CENTRAL_TOKEN_PASSWORD` (the Central Portal token). A dry run checks them without
-  uploading: `gh workflow run release.yml -f version=<version> -f dry_run=true`.
+  uploading, from master: `gh workflow run release.yml --ref master -f version=<version> -f dry_run=true`.
 - The Portal's Usage Center (Publishing Settings) has room this month: a release costs 9 of the namespace's releases
   (the parent, the BOM, the API, the TCK, the Avro engine and the four providers) and 120 of its files (each jar
   module: the jar, sources, Javadoc and POM, each with a signature, an MD5 and a SHA-1, 16 files; each `pom` module
@@ -151,6 +152,10 @@ GitHub release's assets.
   signature Central rejects, that `keys.openpgp.org` does not serve the subkey (or the owner's user ID).
 - **A tag was pushed but nothing is published**: fix forward, or delete the tag and revert the release commits, only
   while nothing for the version is on Central.
+- **The Maven Central job times out** (the Portal had not published the deployment within the hour): never run it
+  again before looking in the Portal under Deployments. A deployment still publishing finishes by itself; once the
+  version is on Central, a rerun skips the upload and goes on to the GitHub release. A second upload would count
+  against the monthly file count.
 - **The GitHub release fails**: fix the cause and run the workflow again; it skips Central once the version is
   there. A rerun updates a release that was created already: it uploads the assets again and replaces the notes. It
   reads the CHANGELOG from the tag, so if the tag has no section for the version, create the release by hand:

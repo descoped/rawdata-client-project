@@ -48,6 +48,10 @@ jobs:
             echo "::error::version must be like 3.2.0, was '$VERSION'"
             exit 1
           fi
+          if [ "$DRY_RUN" = true ] && [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::error::a dry run builds master: run it with --ref master, not $GITHUB_REF"
+            exit 1
+          fi
 
       - name: Is it on Maven Central already
         id: published
@@ -77,15 +81,15 @@ jobs:
 
       # The tag was built and tested by release:prepare and by CI on the tag. The signing key and the Portal token
       # exist only in this step: the key in a keyring under RUNNER_TEMP, the token in settings.xml, which sends it only
-      # to the Portal (repositoryOrigins, credentialScope strict). The build is reproducible: the jars are the bytes
-      # a rebuild of the tag gives.
+      # to the Portal (repositoryOrigins, credentialScope strict). A dry run gets no token, so it can never upload,
+      # whatever happens to skipUpload. The build is reproducible: the jars are the bytes a rebuild of the tag gives.
       - name: Sign and upload
         if: steps.published.outputs.yes != 'true'
         env:
           GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-          CENTRAL_TOKEN_USER: ${{ secrets.CENTRAL_TOKEN_USER }}
-          CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          CENTRAL_TOKEN_USER: ${{ !inputs.dry_run && secrets.CENTRAL_TOKEN_USER || '' }}
+          CENTRAL_TOKEN_PASSWORD: ${{ !inputs.dry_run && secrets.CENTRAL_TOKEN_PASSWORD || '' }}
         run: |
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
           mkdir -m 700 "$GNUPGHOME"

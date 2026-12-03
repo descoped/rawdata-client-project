@@ -178,11 +178,12 @@
                                  and SHA-512, two more files per artifact on the namespace's monthly file count. -->
                             <checksums>required</checksums>
                             <!-- The Portal publishes the deployment once it is validated, and the deploy waits until
-                                 it is published (at most an hour), so the Release workflow goes on to the GitHub
-                                 release: a release is started on Ove's word, with nothing to press. -->
+                                 it is published (Central takes 10 to 60 minutes; at most two hours here), so the
+                                 Release workflow goes on to the GitHub release: a release is started on Ove's word,
+                                 with nothing to press. -->
                             <autoPublish>true</autoPublish>
                             <waitUntil>published</waitUntil>
-                            <waitMaxTime>3600</waitMaxTime>
+                            <waitMaxTime>7200</waitMaxTime>
                             <!-- The copy tool and the bridge are programs, zips on the GitHub release; the coverage
                                  module is build only. maven.deploy.skip does not keep a module off Central: this
                                  plugin ignores it. -->

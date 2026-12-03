@@ -2,6 +2,9 @@
 
 ## 3.2.1
 
+Rawdata Client 3.2.1 stops passing JSpecify on to your application. The API's nullness annotations work as before,
+but your build no longer needs the JSpecify jar.
+
 ### Upgrading from 3.2.0
 
 - **Your build no longer gets JSpecify.** `org.jspecify:jspecify` is now an optional dependency, and the API module

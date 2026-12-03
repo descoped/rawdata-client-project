@@ -96,3 +96,6 @@ jobs:
           name: python-dist
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          # A rerun after a partial upload publishes only the files not on PyPI yet
+          skip-existing: true

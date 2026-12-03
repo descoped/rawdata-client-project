@@ -93,7 +93,8 @@ The `Release` workflow (`.github/workflows/release.yml`):
 1. checks out the tag `v$version` and builds it on JDK 17 with the profiles `central` and `sign`: every artifact is
    signed with the release signing subkey, and the bundle (120 files: for each jar module the jar, sources, Javadoc
    and POM with their signatures and their MD5 and SHA-1 checksums, for the parent and the BOM their POM) is uploaded
-   to the Central Portal, which validates and publishes it (`autoPublish`); the job waits until it is published.
+   to the Central Portal, which validates and publishes it (`autoPublish`); the job waits until it is published, at
+   most two hours.
    Publishing is final: a version on Central can never be changed or removed. A version already on Central is not
    uploaded again;
 2. waits until `$version` is on `repo1.maven.org` (the sync takes minutes, at most about half an hour);
@@ -159,7 +160,7 @@ GitHub release's assets.
   signature Central rejects, that `keys.openpgp.org` does not serve the subkey (or the owner's user ID).
 - **A tag was pushed but nothing is published**: fix forward, or delete the tag and revert the release commits, only
   while nothing for the version is on Central.
-- **The Maven Central job times out** (the Portal had not published the deployment within the hour): never run it
+- **The Maven Central job times out** (the Portal had not published the deployment within two hours): never run it
   again before looking in the Portal under Deployments. A deployment still publishing finishes by itself; once the
   version is on Central, a rerun skips the upload and goes on to the GitHub release. A second upload would count
   against the monthly file count.

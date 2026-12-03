@@ -37,7 +37,8 @@ jobs:
   central:
     name: Maven Central
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Longer than the central profile's waitMaxTime (two hours) plus the build
+    timeout-minutes: 150
     env:
       VERSION: ${{ inputs.version }}
       DRY_RUN: ${{ inputs.dry_run }}

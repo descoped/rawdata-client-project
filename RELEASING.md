@@ -39,7 +39,9 @@ All modules share one version, and so do the clients. The tag is the version wit
 
 ## Before a release
 
-- `master` is green: CI, the smoke test and SonarCloud.
+- `master` is green: CI, the smoke test, SonarCloud, Bridge runtimes and the four client workflows
+  (`gh run list --branch master --limit 10`). The release runs no tests after `release:prepare`, and the client
+  publishes rely on master's client runs.
 - `CHANGELOG.md` has a section `## <version>`, which becomes the GitHub release's notes. Write it for the people who
   use the client: a sentence on what the release brings, the highlights and why they matter, what to do when
   upgrading from the last version, and the main fixes in a line each. Leave out internals (review ids, test names,

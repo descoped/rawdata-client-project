@@ -40,8 +40,10 @@ All modules share one version, and so do the clients. The tag is the version wit
 ## Before a release
 
 - `master` is green: CI, the smoke test and SonarCloud.
-- `CHANGELOG.md` has a section `## <version>` with the release's changes; the GitHub release takes its notes from
-  it.
+- `CHANGELOG.md` has a section `## <version>`, which becomes the GitHub release's notes. Write it for the people who
+  use the client: a sentence on what the release brings, the highlights and why they matter, what to do when
+  upgrading from the last version, and the main fixes in a line each. Leave out internals (review ids, test names,
+  class names a user never sees); the commits and the docs hold the detail.
 - The checks that CI can't make are done, for example a copy against a real cloud bucket with real credentials.
 - The organization secrets the `Release` workflow uses reach this repository: `GPG_SIGNING_KEY` and `GPG_PASSPHRASE`
   (a signing subkey of the owner's key, whose public key with the subkey and the owner's user ID, the email verified

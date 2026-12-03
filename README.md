@@ -109,8 +109,9 @@ against real stores are in [building and testing](docs/building-and-testing.md#t
 
 ## Release and deploy
 
-- Releases are made **only by the owner**, or on his explicit word, with `release:prepare` and a deploy of the tag,
-  signed with his GPG key. CI publishes nothing to Maven Central.
+- Releases are made **only by the owner**, or on his explicit word: `release:prepare` tags the version, and the
+  `Release` workflow signs it and publishes it to Maven Central. The language clients are published after it, to
+  crates.io, PyPI, npm and the Go module proxy.
 - The libraries (API, TCK, providers, BOM) go to Maven Central through the Central Portal, with sources, Javadoc
   and signatures. All modules share one version, and the tag is the version with a `v`, for example `v3.0.0`.
 - **No SNAPSHOT goes to Maven Central.** SNAPSHOTs of master, and of a branch when run by hand
@@ -129,9 +130,9 @@ against real stores are in [building and testing](docs/building-and-testing.md#t
 
   The id is `descoped-snapshots-public`, not `descoped-snapshots`: a server with that id holds the publishing token,
   and Maven would send it to this URL.
-- After Central, the `Release` workflow publishes the GitHub release for the tag, with the CHANGELOG section as its
-  notes, the copy tool, `rawdata-copy-<version>.zip` (the jar and `lib/`), and the bridge,
-  `rawdata-bridge-<version>.zip`, which are not on Central and not in the BOM. See [releasing](RELEASING.md).
+- After Central, the `Release` workflow publishes the GitHub release for the tag, with the copy tool
+  (`rawdata-copy-<version>.zip`, the jar and `lib/`), the bridge (`rawdata-bridge-<version>.zip`) and a prebuilt
+  bridge runtime per platform; none of them is on Central or in the BOM. See [releasing](RELEASING.md).
 
 ## Repository layout
 

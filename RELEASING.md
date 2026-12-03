@@ -57,7 +57,9 @@ All modules share one version, and so do the clients. The tag is the version wit
 ## The steps
 
 The commands below take the versions from two shell variables, so a step copied at a later release never repeats this
-one; set them first, for this release (the next one is `3.2.0`):
+one; set them first, for this release, and again in any new shell before a later step (step 3 waits for the Portal,
+so steps 4 and 5 often run in another terminal; there the commands stop on an unset variable instead of passing an
+empty version):
 
 ```sh
 version=3.2.0              # the release
@@ -116,7 +118,7 @@ nothing else) and press Publish. Publishing is final: a version on Central can n
 ### 4. Publish the GitHub release
 
 ```sh
-gh workflow run release.yml -f version="$version"
+gh workflow run release.yml -f version="${version:?}"
 gh run watch
 ```
 
@@ -139,10 +141,10 @@ If it stops because the version is not on Central yet, run it again later. The r
 After the GitHub release has the runtimes:
 
 ```sh
-gh workflow run clients-rust-publish.yml -f version="$version"
-gh workflow run clients-python-publish.yml -f version="$version"
-gh workflow run clients-typescript-publish.yml -f version="$version"
-gh workflow run clients-go-publish.yml -f version="$version"
+gh workflow run clients-rust-publish.yml -f version="${version:?}"
+gh workflow run clients-python-publish.yml -f version="${version:?}"
+gh workflow run clients-typescript-publish.yml -f version="${version:?}"
+gh workflow run clients-go-publish.yml -f version="${version:?}"
 ```
 
 The workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the version

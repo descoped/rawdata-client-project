@@ -26,8 +26,8 @@ A release is these things, in this order:
    the copy tool, `rawdata-copy-<version>.zip`, and the bridge, `rawdata-bridge-<version>.zip`, each with its SHA-256,
    and the bridge's runtimes per platform, `rawdata-bridge-runtime-<version>-<platform>.tar.gz` (`.zip` for Windows), each
    with its SHA-256.
-   They are programs, not libraries, and are left out of the Central bundle (`excludeArtifacts`). The `Release`
-   workflow publishes it once the version is on Central.
+   They are programs, not libraries, and are left out of the Central bundle (`excludeArtifacts`). A second run of
+   the `Release` workflow (step `github-release`) publishes it once the version is on Central.
 
 3. **The language clients**, from the same tag, once the GitHub release has the runtimes: the Rust crate
    `rawdata-client` on crates.io (`clients-rust-publish.yml`), the Python package `rawdata-client` on PyPI
@@ -39,7 +39,9 @@ All modules share one version, and so do the clients. The tag is the version wit
 
 ## Before a release
 
-- `master` is green: CI, the smoke test and SonarCloud.
+- `master` is green: CI, the smoke test, SonarCloud, Bridge runtimes and the four client workflows
+  (`gh run list --branch master --limit 10`). The release runs no tests after `release:prepare`, and the client
+  publishes rely on master's client runs.
 - `CHANGELOG.md` has a section `## <version>`, which becomes the GitHub release's notes. Write it for the people who
   use the client: a sentence on what the release brings, the highlights and why they matter, what to do when
   upgrading from the last version, and the main fixes in a line each. Leave out internals (review ids, test names,
@@ -75,38 +77,50 @@ next=3.2.1-SNAPSHOT        # the development version after it
 
 It asks for the release version (`$version`), the tag (`v$version`) and the next development version
 (`$next`). It builds and tests, commits the release version, tags it, commits the next SNAPSHOT and pushes
-both commits and the tag to `master` (a protected `master` needs a bypass for the owner). The tag push runs CI on the
-tag. Then `./mvnw release:clean` removes the files it leaves (`release.properties`, `pom.xml.releaseBackup`).
+both commits and the tag to `master` (a protected `master` needs a bypass for the owner). This is the release's only
+test run. Its commits carry `[skip ci]`, and CI doesn't run on tags, so the pushes start no workflow; the Release
+workflow and the publish workflows build without tests. The next SNAPSHOT goes to maven.descoped.io with the next
+push to `master`. Then `./mvnw release:clean` removes the files it leaves (`release.properties`,
+`pom.xml.releaseBackup`).
 
 Without prompts (from a Claude Code session, which cannot answer them):
 `./mvnw -B release:prepare -DreleaseVersion="$version" -DdevelopmentVersion="$next"`.
 
-### 2. Maven Central and the GitHub release
+### 2. Maven Central
 
 ```sh
 gh workflow run release.yml -f version="${version:?}"
 gh run watch
 ```
 
-The `Release` workflow (`.github/workflows/release.yml`):
+The `Release` workflow (`.github/workflows/release.yml`) checks out the tag `v$version` and builds it on JDK 17 with
+the profiles `central` and `sign`: every artifact is signed with the release signing subkey, and the bundle (120
+files: for each jar module the jar, sources, Javadoc and POM with their signatures and their MD5 and SHA-1 checksums,
+for the parent and the BOM their POM) is uploaded to the Central Portal. The job waits until the Portal has validated
+it, a few minutes, so a rejected bundle fails the run. The Portal then publishes it by itself (`autoPublish`), in 10
+to 60 minutes, with no runner waiting. Publishing is final: a version on Central can never be changed or removed. A
+version already on Central is not uploaded again.
 
-1. checks out the tag `v$version` and builds it on JDK 17 with the profiles `central` and `sign`: every artifact is
-   signed with the release signing subkey, and the bundle (120 files: for each jar module the jar, sources, Javadoc
-   and POM with their signatures and their MD5 and SHA-1 checksums, for the parent and the BOM their POM) is uploaded
-   to the Central Portal, which validates and publishes it (`autoPublish`); the job waits until it is published, at
-   most two hours.
-   Publishing is final: a version on Central can never be changed or removed. A version already on Central is not
-   uploaded again;
-2. waits until `$version` is on `repo1.maven.org` (the sync takes minutes, at most about half an hour);
-3. builds the copy tool and the bridge from the tag on JDK 17 (the build is reproducible, so the jars in the zips are
-   the bytes on Central) and the bridge's runtimes on four platforms (`runtimes.yml`);
-4. publishes the GitHub release `v$version` with the section `## $version` of `CHANGELOG.md` as its notes,
-   `rawdata-copy-$version.zip`, `rawdata-bridge-$version.zip`, `rawdata-bridge-runtime-$version-<platform>.tar.gz`
-   (`.zip` for Windows) and their `.sha256` files.
+### 3. The GitHub release
+
+Once the version is on Maven Central:
+
+```sh
+curl -sfI "https://repo1.maven.org/maven2/io/descoped/rawdata/rawdata-client-api/$version/rawdata-client-api-$version.pom"
+gh workflow run release.yml -f version="${version:?}" -f step=github-release
+gh run watch
+```
+
+The step `github-release` checks that `$version` is on `repo1.maven.org` and fails at once if not (run it again
+later). It builds the copy tool and the bridge from the tag on JDK 17 (the build is reproducible, so the jars in the
+zips are the bytes on Central) and the bridge's runtimes on four platforms (`runtimes.yml`), and publishes the GitHub
+release `v$version` with the section `## $version` of `CHANGELOG.md` as its notes, `rawdata-copy-$version.zip`,
+`rawdata-bridge-$version.zip`, `rawdata-bridge-runtime-$version-<platform>.tar.gz` (`.zip` for Windows) and their
+`.sha256` files.
 
 The release is then on `https://github.com/descoped/rawdata-client-project/releases/tag/v$version`.
 
-### 3. Publish the language clients
+### 4. Publish the language clients
 
 After the GitHub release has the runtimes:
 
@@ -143,8 +157,7 @@ with `npm trust github <package> --repo descoped/rawdata-client-project --file c
 --env npm --allow-publish`.
 
 The Go module has no registry: a release is the tag `clients/go/v<version>` in this repository, and `go get` reads
-the module from it. The Go workflow, from the tag `v<version>`, runs the tests on the code as tagged, sets the
-module's `Version`, pins the release's runtime checksums in `checksums.go`, checks that the pinned runtime downloads
+the module from it. The Go workflow, from the tag `v<version>`, sets the module's `Version`, pins the release's runtime checksums in `checksums.go`, checks that the pinned runtime downloads
 and starts, commits that on top of the tag with master's `.github/workflows` (GitHub refuses the job's token a ref
 whose workflow files differ from master's), pushes only the tag `clients/go/v<version>` and asks the Go module proxy
 for it; master is not changed. The runtimes it downloads are the
@@ -160,12 +173,10 @@ GitHub release's assets.
   signature Central rejects, that `keys.openpgp.org` does not serve the subkey (or the owner's user ID).
 - **A tag was pushed but nothing is published**: fix forward, or delete the tag and revert the release commits, only
   while nothing for the version is on Central.
-- **The Maven Central job times out** (the Portal had not published the deployment within two hours): never run it
-  again before looking in the Portal under Deployments. A deployment still publishing finishes by itself; once the
-  version is on Central, a rerun skips the upload and goes on to the GitHub release. A second upload would count
-  against the monthly file count.
-- **The GitHub release fails**: fix the cause and run the workflow again; it skips Central once the version is
-  there. A rerun updates a release that was created already: it uploads the assets again and replaces the notes. It
+- **The version is not on Central an hour after the step `central`**: never run that step again before looking in
+  the Portal under Deployments. A deployment still publishing finishes by itself; a second upload would count against
+  the monthly file count. Once the version is on Central, the step `central` skips the upload.
+- **The GitHub release fails**: fix the cause and run the step `github-release` again. A rerun updates a release that was created already: it uploads the assets again and replaces the notes. It
   reads the CHANGELOG from the tag, so if the tag has no section for the version, create the release by hand:
   `gh release create v<version>` with the notes and the zip built from the tag.
 - **The npm or PyPI publish workflow fails partway**: fix the cause and rerun it; it skips what is already published

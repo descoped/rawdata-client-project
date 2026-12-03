@@ -177,13 +177,12 @@
                             <!-- MD5 and SHA-1 only, the checksums Central requires: the default (all) adds SHA-256
                                  and SHA-512, two more files per artifact on the namespace's monthly file count. -->
                             <checksums>required</checksums>
-                            <!-- The Portal publishes the deployment once it is validated, and the deploy waits until
-                                 it is published (Central takes 10 to 60 minutes; at most two hours here), so the
-                                 Release workflow goes on to the GitHub release: a release is started on Ove's word,
-                                 with nothing to press. -->
+                            <!-- The Portal publishes the deployment by itself once it is validated: a release is
+                                 started on Ove's word, with nothing to press. The deploy waits only until the Portal
+                                 has validated it, so a rejected bundle fails the Release workflow, but no runner waits
+                                 the 10 to 60 minutes Central takes to publish. -->
                             <autoPublish>true</autoPublish>
-                            <waitUntil>published</waitUntil>
-                            <waitMaxTime>7200</waitMaxTime>
+                            <waitUntil>validated</waitUntil>
                             <!-- The copy tool and the bridge are programs, zips on the GitHub release; the coverage
                                  module is build only. maven.deploy.skip does not keep a module off Central: this
                                  plugin ignores it. -->
@@ -368,6 +367,9 @@
                     <configuration>
                         <tagNameFormat>v@{project.version}</tagNameFormat>
                         <autoVersionSubmodules>true</autoVersionSubmodules>
+                        <!-- release:prepare builds and tests the release; that is its one test run. [skip ci] keeps
+                             GitHub from starting the workflows again for its two commits. -->
+                        <scmCommentPrefix>[maven-release-plugin] [skip ci]</scmCommentPrefix>
                     </configuration>
                 </plugin>
             </plugins>

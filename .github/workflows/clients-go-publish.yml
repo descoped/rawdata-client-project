@@ -6,7 +6,7 @@ name: Publish the Go client
 #
 #   gh workflow run clients-go-publish.yml -f version=3.2.0
 #
-# A Go module is published by its tag. From the tag v<version>, this tests the code as tagged, sets Version and pins
+# A Go module is published by its tag. From the tag v<version>, this sets Version and pins
 # the release's runtime checksums in checksums.go, checks that the pinned runtime downloads and starts, commits that on
 # top of the tag with master's .github/workflows (GitHub refuses the job's token a ref whose workflow files differ from
 # master's), tags the commit clients/go/v<version>, pushes only that tag, and asks the Go module proxy for it.
@@ -53,10 +53,8 @@ jobs:
         with:
           go-version: stable
           cache-dependency-path: clients/go/go.sum
-      # The tests run on the code as tagged, a development build that pins no checksum (one test checks that such a
-      # build downloads nothing); the pinned checksums are checked by the download step below.
-      - run: go vet ./...
-      - run: go test -count=1 ./...
+      # No test run here: the Go client's CI tested this code on master, and a release changes only the Maven
+      # versions. The pinned checksums are checked by the download step below.
       - name: Pin the runtimes' checksums
         env:
           GH_TOKEN: ${{ github.token }}

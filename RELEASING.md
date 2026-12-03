@@ -148,7 +148,9 @@ gh workflow run clients-go-publish.yml -f version="${version:?}"
 ```
 
 Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`): it waits for the owner's
-approval, and runs only from `master` or a `v*` tag.
+approval, and runs only from `master` or a `v*` tag. The organization secrets `PYPI_API_TOKEN` and `NPM_TOKEN` are
+not limited to those environments: any workflow of this repository that names them can read them, so only the
+publish workflows name them.
 
 The Rust workflow checks out the tag, sets the crate's version to the tag's (the crate's `Cargo.toml` holds the
 version under development), pins each platform's runtime SHA-256 from the release's `.sha256` files into

@@ -167,9 +167,11 @@ What changed in each release is in the [CHANGELOG](CHANGELOG.md).
 
 ## History
 
-Ove Ranheim and [Kim Christian Gaarder](https://github.com/kimcs) designed and built the rawdata client in 2019, in
-the Data Collection department of Statistics Norway (SSB), as the storage of SSB's Data Collector: data harvested
-from external sources was kept exactly as it arrived, hence *raw* data.
+Ove Ranheim and Kim Christian Gaarder designed and built the rawdata client in 2018, in the
+[Department for methodology and data collection](https://www.ssb.no/en/omssb/ssbs-virksomhet/organisasjon/avdeling-for-metodeutvikling-og-datainnsamling)
+at Statistics Norway (SSB). It kept data collected from public registers exactly as it arrived, hence *raw* data,
+and became a cheap and durable event stream for the services of SSB's modernization program (2017–2020) along the
+way.
 
 SSB published it under the Apache License 2.0 and has since removed its repositories from GitHub. Descoped
 continues the project from a fork; this repository has the full history of the original module repositories.

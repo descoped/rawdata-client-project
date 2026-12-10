@@ -114,11 +114,10 @@ against real stores are in [building and testing](docs/building-and-testing.md#t
   crates.io, PyPI, npm and the Go module proxy.
 - The libraries (API, TCK, providers, BOM) go to Maven Central through the Central Portal, with sources, Javadoc
   and signatures. All modules share one version, and the tag is the version with a `v`, for example `v3.0.0`.
-- **No SNAPSHOT goes to Maven Central.** SNAPSHOTs of master, and of a branch when run by hand
-  (`X.Y.Z-<branch>-SNAPSHOT`), are published by CI to `https://maven.descoped.io/` after a green build, for
-  development across repositories; releases never go there. Builds older than the newest are deleted after 14 days,
-  and a branch SNAPSHOT 30 days after its last build, so depend on `X.Y.Z-SNAPSHOT`, never on a timestamped build. To
-  use one:
+- **No SNAPSHOT goes to Maven Central.** SNAPSHOTs of master, `X.Y.Z-SNAPSHOT`, from master only, are published by
+  CI to `https://maven.descoped.io/` after a green build, for development across repositories; releases never go
+  there. Builds older than the newest are deleted after 14 days, so depend on `X.Y.Z-SNAPSHOT`, never on a
+  timestamped build. To use one:
 
   ```xml
   <repository>

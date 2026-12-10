@@ -1,15 +1,16 @@
 name: Release
 
 # A release of a version whose tag v<version> exists (release:prepare made it; see RELEASING.md), started on the
-# owner's word, in two runs, so that no runner waits while Central publishes (10 to 60 minutes):
+# owner's word, from master only, in two runs, so that no runner waits while Central publishes (10 to 60 minutes):
 #
 #   gh workflow run release.yml -f version=3.2.0                          # 1. Maven Central
 #   gh workflow run release.yml -f version=3.2.0 -f step=github-release   # 2. once it is on Maven Central
 #
-# 1. Maven Central: builds the tag on JDK 17, signs every artifact with the release signing subkey (organization
-#    secrets GPG_SIGNING_KEY and GPG_PASSPHRASE), uploads the bundle with the Central Portal token (CENTRAL_TOKEN_USER,
-#    CENTRAL_TOKEN_PASSWORD) and waits until the Portal has validated it; the Portal then publishes it by itself
-#    (autoPublish). A version already on Central is not uploaded again.
+# 1. Maven Central: checks the version's CHANGELOG section on the tag, builds the tag on JDK 17, signs every
+#    artifact with the release signing subkey (GPG_SIGNING_KEY and GPG_PASSPHRASE), uploads the bundle with the
+#    Central Portal token (CENTRAL_TOKEN_USER, CENTRAL_TOKEN_PASSWORD) and waits until the Portal has validated it;
+#    the Portal then publishes it by itself (autoPublish). A version already on Central is not uploaded again. No
+#    tests: release:prepare ran them. Only a tag in master's history is released.
 # 2. The GitHub release: only if the version is on repo1.maven.org (it fails at once if not; run it again later), it
 #    builds the copy tool and the bridge from the tag, and publishes the release with the CHANGELOG section of the
 #    version as its notes, their zips and SHA-256s, and the bridge's runtimes per platform (runtimes.yml) with theirs.
@@ -50,14 +51,14 @@ jobs:
       VERSION: ${{ inputs.version }}
       DRY_RUN: ${{ inputs.dry_run }}
     steps:
-      - name: Check the version
+      - name: Check the version and the branch
         run: |
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version must be like 3.2.0, was '$VERSION'"
             exit 1
           fi
-          if [ "$DRY_RUN" = true ] && [ "$GITHUB_REF" != refs/heads/master ]; then
-            echo "::error::a dry run builds master: run it with --ref master, not $GITHUB_REF"
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::error::a release runs from master only: run it with --ref master, not $GITHUB_REF"
             exit 1
           fi
 
@@ -74,23 +75,56 @@ jobs:
         if: steps.published.outputs.yes != 'true'
         with:
           ref: ${{ inputs.dry_run && github.sha || format('refs/tags/v{0}', inputs.version) }}
+          # The whole history, for the check below that the tag is on master
+          fetch-depth: 0
           persist-credentials: false
+
+      # Only what is on master is released: the tag's commit must be in master's history, so a tag made on a
+      # branch that was never merged stops here, before anything is signed.
+      - name: The tag is on master
+        if: steps.published.outputs.yes != 'true' && !inputs.dry_run
+        run: |
+          if ! git merge-base --is-ancestor "refs/tags/v$VERSION" refs/remotes/origin/master; then
+            echo "::error::the tag v$VERSION is not in master's history: only what is on master is released"
+            exit 1
+          fi
+
+      # Before anything is signed or uploaded: what reaches Central gets a GitHub release with these notes after it,
+      # so a version without its CHANGELOG section stops here, not halfway.
+      - name: The version's CHANGELOG section
+        if: steps.published.outputs.yes != 'true'
+        run: |
+          if ! awk -v v="$VERSION" '$0 ~ "^## " && $2 == v { found = 1 } END { exit !found }' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section '## $VERSION'; add it on master before release:prepare"
+            exit 1
+          fi
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
         if: steps.published.outputs.yes != 'true'
         with:
           java-version: '17'
           distribution: temurin
-          cache: maven
+          # No Maven cache: the signing key and the Portal token are in this job, so its plugins come fresh from
+          # Maven Central, never from a cache another workflow wrote
+
+      # Build-Jdk-Spec records only the major version; the run's summary keeps the exact JDK a rebuild should use
+      - name: The JDK
+        if: steps.published.outputs.yes != 'true'
+        run: |
+          {
+            echo '```'
+            java -version 2>&1
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: The version (dry run)
         if: inputs.dry_run
-        run: ./mvnw --batch-mode --no-transfer-progress versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+        run: ./mvnw --batch-mode --no-transfer-progress versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false -DprocessAllModules=true
 
       # The tag was built and tested by release:prepare; nothing tests it again. The signing key and the Portal token
       # exist only in this step: the key in a keyring under RUNNER_TEMP, the token in settings.xml, which sends it only
       # to the Portal (repositoryOrigins, credentialScope strict). A dry run gets no token, so it can never upload,
-      # whatever happens to skipUpload. The build is reproducible: the jars are the bytes a rebuild of the tag gives.
+      # whatever happens to skipUpload.
       - name: Sign and upload
         if: steps.published.outputs.yes != 'true'
         env:
@@ -120,7 +154,7 @@ jobs:
           upload=()
           [ "$DRY_RUN" = true ] && upload=(-DskipUpload=true)
           ./mvnw --batch-mode --no-transfer-progress --settings "$RUNNER_TEMP/settings.xml" \
-            -Dmaven.repository.credentialScope=strict -P central,sign -DskipTests -DskipITs "${upload[@]}" deploy
+            -Dmaven.repository.credentialScope=strict -P central,sign -DskipTests "${upload[@]}" deploy
 
       - name: The bundle (dry run)
         if: inputs.dry_run
@@ -128,6 +162,13 @@ jobs:
           bundle=target/central-publishing/central-bundle.zip
           unzip -q "$bundle" -d "$RUNNER_TEMP/bundle"
           echo "$(find "$RUNNER_TEMP/bundle" -type f | wc -l) files, $(find "$RUNNER_TEMP/bundle" -name '*.asc' | wc -l) signatures"
+          # Every artifact (jar, sources, Javadoc, POM) has its signature
+          unsigned=$(find "$RUNNER_TEMP/bundle" -type f ! -name '*.asc' ! -name '*.md5' ! -name '*.sha1' \
+            -exec sh -c '[ -f "$1.asc" ] || echo "$1"' _ {} \;)
+          if [ -n "$unsigned" ]; then
+            echo "::error::not signed: $unsigned"
+            exit 1
+          fi
           export GNUPGHOME="$RUNNER_TEMP/verify"
           mkdir -m 700 "$GNUPGHOME"
           curl --silent --fail https://keys.openpgp.org/vks/v1/by-fingerprint/91AC8EF67A3C2615B47B68C7D25CC8C8B6DAF1D4 \
@@ -147,8 +188,16 @@ jobs:
     steps:
       - name: Is the version on repo1.maven.org
         run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be like 3.2.0, was '$VERSION'"
+            exit 1
+          fi
           if [ "$DRY_RUN" = true ]; then
             echo "::error::a dry run is only for the step central"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::error::a release runs from master only: run it with --ref master, not $GITHUB_REF"
             exit 1
           fi
           pom="https://repo1.maven.org/maven2/io/descoped/rawdata/rawdata-client-api/$VERSION/rawdata-client-api-$VERSION.pom"
@@ -209,8 +258,8 @@ jobs:
             exit 1
           fi
 
-      # Only this step has the token that can write releases. A rerun after a partial failure updates the release
-      # that exists: the assets are uploaded again and the notes replaced.
+      # Only this step uses the token to write: it creates or edits the release. A rerun after a partial failure
+      # updates the release that exists: the assets are uploaded again and the notes replaced.
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -100,11 +100,13 @@ gh run watch
 
 The `Release` workflow (`.github/workflows/release.yml`) checks out the tag `v$version`, checks that it is in master's
 history and that `CHANGELOG.md` has its section, and builds it on JDK 17 with the profiles `central` and `sign`,
-without tests: every artifact is signed with the release signing subkey, and the bundle (120
-files: for each jar module the jar, sources, Javadoc and POM with their signatures and their MD5 and SHA-1 checksums,
-for the parent and the BOM their POM) is uploaded to the Central Portal. The job waits until the Portal has validated
-it, a few minutes, so a rejected bundle fails the run. The Portal then publishes it by itself (`autoPublish`), in 10
-to 60 minutes, with no runner waiting. Publishing is final: a version on Central can never be changed or removed. A
+without tests: every artifact is signed with the release signing subkey. It checks the bundle with
+`.github/scripts/check-central-bundle.sh`: exactly the nine published modules at the version (for each jar module the
+jar, sources, Javadoc and POM, for the parent and the BOM their POM), each file with its MD5, SHA-1 and signature, 120
+files and nothing else, so a module or a file more never reaches Central. It verifies a signature against the owner's
+public key, then uploads that very bundle with the Portal's publisher API (`publishingType=AUTOMATIC`); Maven never
+gets the Portal token. The job waits until the Portal has validated it, a few minutes, so a rejected bundle fails the
+run. The Portal then publishes it by itself, in 10 to 60 minutes, with no runner waiting. Publishing is final: a version on Central can never be changed or removed. A
 version already on Central is not uploaded again.
 
 ### 3. The GitHub release
@@ -184,6 +186,8 @@ GitHub release's assets.
   and in what state? Find the cause and fix it, drop a failed deployment, then run the workflow again. A `401` means
   the Portal token in `CENTRAL_TOKEN_USER` and `CENTRAL_TOKEN_PASSWORD` was not sent or is no longer valid; a
   signature Central rejects, that `keys.openpgp.org` does not serve the subkey (or the owner's user ID).
+- **The bundle check fails**: a module or a file differs from the list in `check-central-bundle.sh`. A module added
+  to or removed from that list changes what a release costs: the owner's decision. Nothing was uploaded.
 - **A tag was pushed but nothing is published**: fix forward, or delete the tag and revert the release commits, only
   while nothing for the version is on Central.
 - **The version is not on Central an hour after the step `central`**: never run that step again before looking in

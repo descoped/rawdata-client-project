@@ -114,10 +114,12 @@
     </repositories>
 
     <profiles>
-        <!-- Releases to Maven Central through the Central Portal, by central-publishing-maven-plugin. Only releases:
-             the enforcer fails a SNAPSHOT version before anything is uploaded. SNAPSHOTs go to maven.descoped.io
-             only (published by CI). The Release workflow deploys with it; the default publishingServerId `central`
-             (the server in its settings.xml) is not written here. The steps: RELEASING.md. -->
+        <!-- Releases to Maven Central only: the enforcer stops a SNAPSHOT at validate, then
+             central-publishing-maven-plugin builds the bundle (target/central-publishing/central-bundle.zip). The
+             Release workflow (.github/workflows/release.yml) builds it with skipUpload, checks it
+             (.github/scripts/check-central-bundle.sh) and uploads that very file with the Portal's publisher API, so
+             the plugin never uploads and never gets the Portal token. SNAPSHOTs go to maven.descoped.io only
+             (published by CI). The steps: RELEASING.md. -->
         <profile>
             <id>central</id>
             <build>
@@ -177,12 +179,6 @@
                             <!-- MD5 and SHA-1 only, the checksums Central requires: the default (all) adds SHA-256
                                  and SHA-512, two more files per artifact on the namespace's monthly file count. -->
                             <checksums>required</checksums>
-                            <!-- The Portal publishes the deployment by itself once it is validated: a release is
-                                 started on Ove's word, with nothing to press. The deploy waits only until the Portal
-                                 has validated it (the default waitUntil), so a rejected bundle fails the Release
-                                 workflow, but no runner waits the 10 to 60 minutes Central takes to publish; the
-                                 GitHub release is the workflow's second step. -->
-                            <autoPublish>true</autoPublish>
                             <!-- The copy tool and the bridge are programs, zips on the GitHub release; the coverage
                                  module is build only. maven.deploy.skip does not keep a module off Central: this
                                  plugin ignores it. -->

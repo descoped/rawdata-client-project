@@ -36,8 +36,8 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same pull request ends the run it replaces. Runs on master are not cancelled, so a SNAPSHOT
-# upload never stops halfway.
+# A newer push to the same pull request ends the run it replaces. Other runs queue instead, so a SNAPSHOT upload on
+# master never stops halfway.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

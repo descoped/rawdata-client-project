@@ -55,7 +55,8 @@ All modules share one version, and so do the clients. The tag is the version wit
   there, is on `keys.openpgp.org`),
   `CENTRAL_TOKEN_USER` and `CENTRAL_TOKEN_PASSWORD` (the Central Portal token). Every run of the workflow, dry or not,
   refuses any ref but `master`; the `central` step stops before signing if the tag is not in master's history or
-  `CHANGELOG.md` has no section for the version. A dry run checks the secrets without uploading:
+  `CHANGELOG.md` has no section for the version. A dry run checks the signing secrets and the bundle without
+  uploading (it never reads the Portal token), at a version with a CHANGELOG section:
   `gh workflow run release.yml --ref master -f version=<version> -f dry_run=true`.
 - The Portal's Usage Center (Publishing Settings) has room this month: a release costs 9 of the namespace's releases
   (the parent, the BOM, the API, the TCK, the Avro engine and the four providers) and 120 of its files (each jar

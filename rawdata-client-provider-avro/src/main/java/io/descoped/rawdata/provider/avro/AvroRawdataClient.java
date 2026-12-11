@@ -103,6 +103,11 @@ public final class AvroRawdataClient implements RawdataClient {
      * <p>
      * The topic's writer starts here: it takes the topic's buffer folder and uploads what a crash left there before
      * this returns, so {@link #lastMessage} read afterwards holds everything the topic will hold.
+     * <p>
+     * A writer that failed (a full disk, another disk failure, an {@code Error}) is replaced here: the producers that
+     * have it keep failing, and this producer gets a new writer, which uploads the windows the failed one left on
+     * disk, as a new client would. A writer that failed because another process writes the topic is never replaced:
+     * this producer's publishes fail with {@link io.descoped.rawdata.api.RawdataWriterConflictException} too.
      *
      * @throws RawdataException if the buffer folder is in use by another client, or recovery fails
      * @throws io.descoped.rawdata.api.RawdataWriterConflictException if a window a crash left no longer follows the
@@ -112,13 +117,14 @@ public final class AvroRawdataClient implements RawdataClient {
     public RawdataProducer producer(String topic) {
         String name = checked(topic);
         ReentrantLock lock = publishLock(name);
+        AvroTopicWriter writer;
         lock.lock();
         try {
-            writer(name);
+            writer = writer(name);
         } finally {
             lock.unlock();
         }
-        AvroRawdataProducer producer = new AvroRawdataProducer(this, name, limits);
+        AvroRawdataProducer producer = new AvroRawdataProducer(this, name, writer, limits);
         open.add(producer);
         return producer;
     }
@@ -298,13 +304,21 @@ public final class AvroRawdataClient implements RawdataClient {
     }
 
     /**
-     * The writer of a topic, started when the first producer of the topic is created. Called with the topic's publish
-     * lock held.
+     * The writer of a topic for a new producer: started when the first producer of the topic is created, and again
+     * when the writer before it failed, unless it failed because another process writes the topic. Called with the
+     * topic's publish lock held.
      */
     AvroTopicWriter writer(String topic) {
         // Started outside the map's compute: recovery reads and uploads, and must not hold other topics' map entries.
         // The publish lock makes this thread the topic's only starter.
         @Nullable AvroTopicWriter writer = writers.get(topic);
+        if (writer != null && !isClosed() && writer.replaceable()) {
+            // Its windows stay on disk and its folder is released, so the new writer recovers them, as a new client
+            // would. A writer close() found is closed by close() as well; closing it twice is a no-op.
+            writers.remove(topic, writer);
+            writer.closeFailed(closeTimeoutNanos());
+            writer = null;
+        }
         boolean started = false;
         if (writer == null) {
             checkOpen();
@@ -327,11 +341,12 @@ public final class AvroRawdataClient implements RawdataClient {
     }
 
     /**
-     * A producer closed: uploads its topic's open window and waits, as 2.x did.
+     * A producer closed: uploads its topic's open window and waits, as 2.x did; a failed writer throws its failure.
+     *
+     * @param writer the producer's writer
      */
-    void producerClosed(String topic) {
-        @Nullable AvroTopicWriter writer = writers.get(topic);
-        if (writer != null && !isClosed()) {
+    void producerClosed(AvroTopicWriter writer) {
+        if (!isClosed()) {
             writer.flush(closeTimeoutNanos());
         }
     }

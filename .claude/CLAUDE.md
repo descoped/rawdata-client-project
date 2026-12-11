@@ -155,6 +155,9 @@ this repository.
     breaker in the engine, the same for every Avro provider). After
     `avro-file.upload.circuit-breaker.failures` in a row it opens for `…open-seconds`, then tries one upload; the
     windows stay on disk, and a publish that would exceed `avro-file.max.pending-uploads` fails fast, writing nothing.
+  - **A failed writer** (a full or failed disk, an `Error`; never a conflict) is replaced by the client's next
+    `producer` of the topic, whose new writer recovers what it left; the producers that had it keep failing (Ove,
+    2026-12-12).
   - **Recovery:** a restarted writer (at its first `producer` of the topic) uploads leftover windows only right after the topic's end, a sealed one
     unchanged and an open one cut back to its complete blocks, through the breaker and the limiter as any upload
     (`producer` fails fast while the breaker is open). Anything else is kept as `*.invalid` and never uploaded or

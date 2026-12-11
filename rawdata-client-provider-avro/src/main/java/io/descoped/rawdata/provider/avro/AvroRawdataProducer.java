@@ -16,14 +16,19 @@ import java.util.concurrent.locks.ReentrantLock;
  * (the same message again is a no-op, a different one is refused). A call is written whole into one window, or not at
  * all. Another process writing the topic makes publishes fail with
  * {@link RawdataWriterConflictException}. Closing the producer uploads the open window and waits, as in 2.x.
+ * <p>
+ * The producer keeps the writer it was created with: once that writer failed, every publish and the close throw its
+ * failure, also after a new producer of the topic has a new writer.
  */
 final class AvroRawdataProducer extends OrderedRawdataProducer {
 
     private final AvroRawdataClient client;
+    private final AvroTopicWriter writer;
 
-    AvroRawdataProducer(AvroRawdataClient client, String topic, RawdataLimits limits) {
+    AvroRawdataProducer(AvroRawdataClient client, String topic, AvroTopicWriter writer, RawdataLimits limits) {
         super(topic, limits);
         this.client = client;
+        this.writer = writer;
     }
 
     @Override
@@ -39,7 +44,7 @@ final class AvroRawdataProducer extends OrderedRawdataProducer {
         lock.lock();
         try {
             checkOpen();
-            client.writer(topic).publish(last -> withIds(batch, last), given);
+            writer.publish(last -> withIds(batch, last), given);
         } finally {
             lock.unlock();
         }
@@ -58,6 +63,6 @@ final class AvroRawdataProducer extends OrderedRawdataProducer {
     @Override
     protected void closed() {
         client.removed(this);
-        client.producerClosed(topic());
+        client.producerClosed(writer);
     }
 }

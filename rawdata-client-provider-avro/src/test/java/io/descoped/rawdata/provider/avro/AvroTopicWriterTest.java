@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * The upload window's failure paths, which a real store cannot be made to hit on cue: a store whose uploads wait for
@@ -77,6 +78,7 @@ class AvroTopicWriterTest {
         final CountDownLatch slowEntered = new CountDownLatch(1);
         final CountDownLatch slowRelease = new CountDownLatch(1);
         final Map<Long, CountDownLatch> holds = new ConcurrentHashMap<>(); // the upload of a segment waits for its latch
+        final CountDownLatch held = new CountDownLatch(1); // an upload waits for its hold
 
         @Override
         public boolean create(String topic, long segment, byte[] content) throws IOException {
@@ -90,6 +92,7 @@ class AvroTopicWriterTest {
             }
             CountDownLatch hold = holds.get(segment);
             if (hold != null) {
+                held.countDown();
                 await(hold);
             }
             switch (outcome) {
@@ -425,6 +428,74 @@ class AvroTopicWriterTest {
         assertThrows(RawdataException.class, () -> producer.publish(c), "the writer is failed");
         assertThrows(RawdataException.class, client::close);
         assertEquals(List.of("a"), leftoverPositions(), "only the call before is on disk");
+        assertEquals(Set.of(), store.segments.keySet());
+    }
+
+    /**
+     * A full disk fails the writer. Once the disk has room again, the client's next producer of the topic gets a new
+     * writer, which uploads the window the failed one left, while the failed one's upload of it still runs. The topic
+     * then holds what was uploaded before, what was recovered and what the new producer publishes, each once, in order,
+     * and nothing is left on disk. The producer that had the failed writer keeps failing.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aNewProducerReplacesAWriterThatADiskFailureFailed() throws Exception {
+        GatedStore store = new GatedStore();
+        CountDownLatch hold = new CountDownLatch(1);
+        try (AvroRawdataClient client = client(store, 4000, 4)) { // above the Avro header
+            RawdataProducer first = client.producer("t");
+            first.publish(message("a", 5000)); // over the size: sealed and uploaded as segment 0
+            client.flush("t");
+            store.holds.put(1L, hold);
+            first.publish(message("b", 5000)); // segment 1: sealed, its upload waits
+            assertTrue(store.held.await(10, TimeUnit.SECONDS));
+            Path topicFolder = folder.resolve("t");
+            assertTrue(topicFolder.toFile().setWritable(false));
+            try {
+                assumeFalse(Files.isWritable(topicFolder), "this user writes to read-only folders");
+                RawdataMessage c = message("c", 1);
+                RawdataException failed = assertThrows(RawdataException.class, () -> first.publish(c),
+                        "no file for the next window: the disk is full");
+                assertTrue(failed.getMessage().startsWith("Writing the upload window of topic t failed"), failed.getMessage());
+            } finally {
+                assertTrue(topicFolder.toFile().setWritable(true));
+            }
+            store.holds.remove(1L);
+            RawdataProducer second = client.producer("t"); // a new writer: uploads segment 1 itself
+            hold.countDown(); // the failed writer's upload finds segment 1 stored with its bytes, and leaves it
+            second.publish(message("d", 1));
+            client.flush("t");
+            assertEquals(List.of("a", "b", "d"), positions(client, "t"));
+            RawdataMessage e = message("e", 1);
+            assertThrows(RawdataException.class, () -> first.publish(e), "the producer that had the failed writer");
+            assertThrows(RawdataException.class, first::close);
+            second.close();
+        }
+        assertEquals(Set.of("t/0", "t/1", "t/2"), store.segments.keySet());
+        assertEquals(List.of(), files(), "nothing is left on disk");
+    }
+
+    /**
+     * A writer that found another process writing the topic is not replaced: a new producer of the topic fails with
+     * {@link RawdataWriterConflictException} too, and the window set aside stays.
+     *
+     * @throws Exception if the test fails unexpectedly
+     */
+    @Test
+    void aWriterThatFoundAnotherWriterIsNotReplaced() throws Exception {
+        GatedStore store = new GatedStore();
+        store.outcome = GatedStore.Outcome.TAKEN;
+        AvroRawdataClient client = client(store, 4000, 4); // above the Avro header
+        RawdataProducer first = client.producer("t");
+        first.publish(message("a", 5000)); // sealed; its segment is found taken
+        assertThrows(RawdataWriterConflictException.class, () -> client.flush("t"));
+        store.outcome = GatedStore.Outcome.CREATE;
+        RawdataProducer second = client.producer("t");
+        RawdataMessage b = message("b", 1);
+        assertThrows(RawdataWriterConflictException.class, () -> second.publish(b));
+        assertEquals(List.of("0000000000000000000.sealed.avro.invalid"), files());
+        client.close();
         assertEquals(Set.of(), store.segments.keySet());
     }
 

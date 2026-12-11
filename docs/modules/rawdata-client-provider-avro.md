@@ -417,11 +417,17 @@ segment.
   stay and are uploaded once the store is back, by the same client. `client.close()` then throws, and the windows
   stay in `local-temp-folder` for the next writer of the topic. An outage, however long, loses nothing. A segment
   that another writer took is not counted: the store answered.
-- **A disk failure** while writing the window fails the writer the same way. If it came in the middle of a call,
-  the window is left as a crash would leave it, its complete blocks on disk, and recovery cuts it back.
+- **A disk failure**, such as a full disk, while writing the window fails the writer the same way. If it came in the
+  middle of a call, the window is left as a crash would leave it, its complete blocks on disk, and recovery cuts it
+  back.
 - **Any other failure** while a call is written, an upload runs or a window is sealed, an `Error` such as out of
   memory included, fails the writer the same way; a `flush` or `close` waiting for the uploads returns with it, and
   an `Error` is rethrown to the thread it came on. A refused id fails only its call, which wrote nothing.
+- **After a failed writer**, the producers that have it keep failing: every `publish` and their `close` throw "The
+  writer of topic … failed". The client's next `producer` of the topic starts a new writer, which uploads the windows
+  the failed one left on disk, in order, as a new client would ([recovery](#recovery-after-a-crash)), before it
+  returns. So once the cause is gone (room on the disk again), creating a producer is enough; neither a new client nor
+  a restart is needed. While the cause lasts, the new writer fails the same way, and the next `producer` tries again.
 - **Another process writing the topic** shows as a segment number that is already taken, when a window opens or when
   it is uploaded. The writer fails with `RawdataWriterConflictException`, which names the topic, and logs an error.
   Its windows not yet uploaded, the open one included, are set aside as `*.invalid` files and never deleted. Every
@@ -512,7 +518,7 @@ Where segments live is the store's business: for example
 | `close()` throws "Waiting for the uploads of topic … timed out" | the store did not take the windows within `avro-file.close-timeout-seconds` | nothing is lost: the windows stay in `local-temp-folder` and the next writer uploads them; raise the limit within your platform's grace period |
 | "The store is unavailable: uploads of topic … are held back by the circuit breaker" | uploads failed `avro-file.upload.circuit-breaker.failures` times in a row (an outage, a missing permission) | nothing is lost; fix the store and publish again: the same client uploads the waiting windows once a trial succeeds; the log has the failures |
 | `RawdataWriterConflictException` | another process wrote the topic, or a leftover window no longer fits | find and stop the second writer; see [one writer per topic](../contract.md#one-writer-per-topic) |
-| A publish, flush or close throws "The writer of topic … failed" | the local disk failed, or an `Error` such as out of memory | the windows not uploaded stay sealed in `local-temp-folder`; fix the cause and create a client again: its first producer of the topic uploads them, in order |
+| A publish, flush or close throws "The writer of topic … failed" | the local disk is full or failed, or an `Error` such as out of memory | the windows not uploaded stay in `local-temp-folder`; fix the cause (make room on the disk) and create a new producer of the topic: it gets a new writer, which uploads them, in order. The producers that got the failure keep failing; close them |
 | "The buffer folder … is in use by another client" | two clients share a topic's folder in `local-temp-folder` | give each process its own folder |
 | `*.invalid` files in `local-temp-folder` | windows set aside after a conflict, or damaged on disk | look at them with any Avro tool if you need to; delete them when you no longer need them |
 | `OutOfMemoryError` under load | up to `max-concurrency` × `max.bytes` of windows in heap | raise the heap, or lower `avro-file.upload.max-concurrency` or `avro-file.max.bytes` |

@@ -66,7 +66,9 @@ import java.util.function.Function;
  * {@code avro-file.max.pending-uploads} fails fast. A topic held back by its own failures no longer counts toward the
  * client's breaker and tries again once per {@code avro-file.upload.circuit-breaker.open-seconds}, so it never holds
  * back the topics whose uploads work. A disk failure, an {@code Error} or another process writing the
- * topic fails the writer: every later publish, flush and close throws, and the windows stay on disk.
+ * topic fails the writer: every later publish, flush and close throws, and the windows stay on disk. The client's
+ * next producer of the topic replaces a writer that failed for any reason but another process writing the topic
+ * ({@link #replaceable}): the failed writer is closed, and the new one recovers its windows as at a start.
  * <p>
  * <b>Recovery</b> ({@link AvroRecovery}). When the writer starts (when the client's first producer of the topic is
  * created), it takes a lock file in the topic's folder (one process per folder) and looks for windows a crash left
@@ -485,6 +487,33 @@ final class AvroTopicWriter {
                 release();
             }
         }
+    }
+
+    /**
+     * Whether a new writer may take this one's place: it failed, and not because another process writes the topic,
+     * which stays failed for the life of the client.
+     */
+    synchronized boolean replaceable() {
+        return failure != null && !(failure instanceof RawdataWriterConflictException);
+    }
+
+    /**
+     * Closes a failed writer that a new one replaces, without throwing its failure again: its windows stay on disk
+     * for the new writer, and its folder is released. An upload still running finds the writer failed and leaves its
+     * window to the new writer's recovery. Called with the publish lock held.
+     *
+     * @param timeoutNanos the longest to wait for the publish lock
+     */
+    void closeFailed(long timeoutNanos) {
+        String closing;
+        try {
+            close(timeoutNanos);
+            closing = "";
+        } catch (RawdataException e) { // its own failure: reported to its producers, and logged when it failed
+            closing = " (closing it: " + e.getMessage() + ")";
+        }
+        LOG.log(System.Logger.Level.INFO, "A new writer" + OF_TOPIC + topic + " takes the place of the failed one" + closing
+                + "; it uploads the windows left in " + folder);
     }
 
     private synchronized boolean hasPending() {

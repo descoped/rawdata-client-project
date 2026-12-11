@@ -65,6 +65,12 @@ A commit whose acknowledgement was lost is not a conflict: see
 [`postgres`](modules/rawdata-client-provider-postgres.md#failure-modes-and-troubleshooting) and, for `filesystem`,
 `gcs` and `s3`, [recovery](modules/rawdata-client-provider-avro.md#recovery-after-a-crash).
 
+**A publish throws "The writer of topic … failed", for example "No space left on device".** The local disk under
+`local-temp-folder` is full or failed (`filesystem`, `gcs`, `s3`). Nothing returned is lost: the windows stay on
+disk. Make room, close the producers that got the failure, and create a new producer of the topic: it uploads the
+windows left on disk, in order, and publishing goes on. No restart is needed. See
+[Avro engine: failures](modules/rawdata-client-provider-avro.md#failures).
+
 **A publish, flush or producer close throws "The store is unavailable: … held back by the circuit breaker".** Uploads
 keep failing; nothing is lost. See [Avro engine: failures](modules/rawdata-client-provider-avro.md#failures).
 

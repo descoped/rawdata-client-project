@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.2.2
+
+### Fixes
+
+- **`filesystem`, `gcs` and `s3` recover from a full disk without a restart.** A failure of the local disk under
+  `local-temp-folder`, such as a full disk, fails the topic's writer, and until now every later producer of the
+  topic failed with it, until the client was created again. Now the client's next producer of the topic starts a new
+  writer, which uploads the windows left on disk, in order, before it returns. The producers that got the failure
+  keep failing; close them. A `RawdataWriterConflictException` (another process writes the topic) still stops the
+  client writing the topic.
+
 ## 3.2.1
 
 Rawdata Client 3.2.1 stops passing JSpecify on to your application. The API's nullness annotations work as before,

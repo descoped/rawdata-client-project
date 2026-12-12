@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
@@ -66,7 +67,9 @@ import java.util.function.Function;
  * {@code avro-file.max.pending-uploads} fails fast. A topic held back by its own failures no longer counts toward the
  * client's breaker and tries again once per {@code avro-file.upload.circuit-breaker.open-seconds}, so it never holds
  * back the topics whose uploads work. A disk failure, an {@code Error} or another process writing the
- * topic fails the writer: every later publish, flush and close throws, and the windows stay on disk.
+ * topic fails the writer: every later publish, flush and close throws, and the windows stay on disk. The client's
+ * next producer of the topic replaces a writer that failed for any reason but another process writing the topic
+ * ({@link #replaceable}): the failed writer is closed, and the new one recovers its windows as at a start.
  * <p>
  * <b>Recovery</b> ({@link AvroRecovery}). When the writer starts (when the client's first producer of the topic is
  * created), it takes a lock file in the topic's folder (one process per folder) and looks for windows a crash left
@@ -117,6 +120,7 @@ final class AvroTopicWriter {
     private @Nullable RuntimeException failure;
     private boolean failureReported;
     private boolean released; // the folder lock
+    private boolean keptWindow; // guarded by appendLock: a closed writer kept its open window, with messages, on disk
 
     private static final class Window {
         final Path file;
@@ -236,9 +240,10 @@ final class AvroTopicWriter {
             writing = window;
             append(window, stored);
             for (RawdataMessage message : stored) {
-                window.firstId = window.firstId == null ? message.id() : AvroSegments.lowest(window.firstId, message.id());
-                window.lastId = AvroSegments.greatest(window.lastId, message.id());
-                window.digests.put(message.id(), given.getOrDefault(message, NOT_SEEN));
+                UUID id = Objects.requireNonNull(message.id(), "id"); // withIds gave every message one
+                window.firstId = window.firstId == null ? id : AvroSegments.lowest(window.firstId, id);
+                window.lastId = AvroSegments.greatest(window.lastId, id);
+                window.digests.put(id, given.getOrDefault(message, NOT_SEEN));
             }
             window.count += stored.size();
             if (window.blockBytes > 0) {
@@ -282,13 +287,14 @@ final class AvroTopicWriter {
         Iterator<RawdataMessage> each = fresh.values().iterator();
         while (each.hasNext()) {
             RawdataMessage message = each.next();
-            if (RawdataIds.ORDER.compare(message.id(), window.lastId) > 0) {
+            UUID id = Objects.requireNonNull(message.id(), "id"); // withIds gave every message one
+            if (RawdataIds.ORDER.compare(id, window.lastId) > 0) {
                 continue; // after the topic's greatest id: not taken
             }
-            Optional<byte[]> taken = takenDigest(message.id(), window);
+            Optional<byte[]> taken = takenDigest(id, window);
             if (taken.isPresent()) {
                 if (!Arrays.equals(taken.get(), given.get(message))) { // only a given id can be at or below the greatest
-                    throw new RawdataDuplicateIdException(topic, message.id());
+                    throw new RawdataDuplicateIdException(topic, id);
                 }
                 each.remove(); // written before
             }
@@ -471,7 +477,7 @@ final class AvroTopicWriter {
                 fail(e); // timed out or interrupted: no further upload starts; the windows stay for the next writer
             }
             // A failure is thrown at close if it was never reported, or if data is left that was not uploaded.
-            if (!reportedBefore || hasPending() || hasOpenData()) {
+            if (!reportedBefore || hasPending() || leavesData()) {
                 throw e;
             }
         } finally {
@@ -487,14 +493,44 @@ final class AvroTopicWriter {
         }
     }
 
+    /**
+     * Whether a new writer may take this one's place: it failed, and not because another process writes the topic,
+     * which stays failed for the life of the client.
+     */
+    synchronized boolean replaceable() {
+        return failure != null && !(failure instanceof RawdataWriterConflictException);
+    }
+
+    /**
+     * Closes a failed writer that a new one replaces, without throwing its failure again: its windows stay on disk
+     * for the new writer, and its folder is released. An upload still running finds the writer failed and leaves its
+     * window to the new writer's recovery. Called with the publish lock held.
+     *
+     * @param timeoutNanos the longest to wait for the publish lock
+     */
+    void closeFailed(long timeoutNanos) {
+        String closing;
+        try {
+            close(timeoutNanos);
+            closing = "";
+        } catch (RawdataException e) { // its own failure: reported to its producers, and logged when it failed
+            closing = " (closing it: " + e.getMessage() + ")";
+        }
+        LOG.log(closing.isEmpty() ? System.Logger.Level.INFO : System.Logger.Level.WARNING, "The failed writer" + OF_TOPIC
+                + topic + " is closed" + closing + "; a new writer starts and uploads the windows left in " + folder);
+    }
+
     private synchronized boolean hasPending() {
         return !pending.isEmpty();
     }
 
-    private boolean hasOpenData() {
+    /**
+     * Whether messages of the open window, or of one a close before kept, are on disk, not uploaded.
+     */
+    private boolean leavesData() {
         appendLock.lock();
         try {
-            return current != null && current.count > 0;
+            return keptWindow || current != null && current.count > 0;
         } finally {
             appendLock.unlock();
         }
@@ -901,6 +937,7 @@ final class AvroTopicWriter {
         if (window.timer != null) {
             window.timer.cancel(false);
         }
+        keptWindow |= window.count > 0;
         try {
             if (window.torn) {
                 window.out.close(); // drops Avro's unwritten block: only whole calls stay on disk

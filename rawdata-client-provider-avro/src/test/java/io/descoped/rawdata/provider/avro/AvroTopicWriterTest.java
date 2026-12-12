@@ -435,7 +435,8 @@ class AvroTopicWriterTest {
      * A full disk fails the writer. Once the disk has room again, the client's next producer of the topic gets a new
      * writer, which uploads the window the failed one left, while the failed one's upload of it still runs. The topic
      * then holds what was uploaded before, what was recovered and what the new producer publishes, each once, in order,
-     * and nothing is left on disk. The producer that had the failed writer keeps failing.
+     * and nothing is left on disk. The producer that had the failed writer keeps failing. A new producer while the disk
+     * is still full fails, and the failed writer stays the topic's: a flush still reports the window left on disk.
      *
      * @throws Exception if the test fails unexpectedly
      */
@@ -458,11 +459,17 @@ class AvroTopicWriterTest {
                 RawdataException failed = assertThrows(RawdataException.class, () -> first.publish(c),
                         "no file for the next window: the disk is full");
                 assertTrue(failed.getMessage().startsWith("Writing the upload window of topic t failed"), failed.getMessage());
+                store.holds.remove(1L);
+                RawdataException starting = assertThrows(RawdataException.class, () -> client.producer("t"),
+                        "the new writer uploads segment 1, but can't remove its window");
+                assertTrue(starting.getMessage().startsWith("Recovering the buffer of topic t"), starting.getMessage());
+                RawdataException flushing = assertThrows(RawdataException.class, () -> client.flush("t"));
+                assertTrue(flushing.getMessage().startsWith("The writer of topic t failed"), flushing.getMessage());
             } finally {
                 assertTrue(topicFolder.toFile().setWritable(true));
             }
             store.holds.remove(1L);
-            RawdataProducer second = client.producer("t"); // a new writer: uploads segment 1 itself
+            RawdataProducer second = client.producer("t"); // a new writer: finds segment 1 stored, removes its window
             hold.countDown(); // the failed writer's upload finds segment 1 stored with its bytes, and leaves it
             second.publish(message("d", 1));
             client.flush("t");
@@ -486,16 +493,16 @@ class AvroTopicWriterTest {
     void aWriterThatFoundAnotherWriterIsNotReplaced() throws Exception {
         GatedStore store = new GatedStore();
         store.outcome = GatedStore.Outcome.TAKEN;
-        AvroRawdataClient client = client(store, 4000, 4); // above the Avro header
-        RawdataProducer first = client.producer("t");
-        first.publish(message("a", 5000)); // sealed; its segment is found taken
-        assertThrows(RawdataWriterConflictException.class, () -> client.flush("t"));
-        store.outcome = GatedStore.Outcome.CREATE;
-        RawdataProducer second = client.producer("t");
-        RawdataMessage b = message("b", 1);
-        assertThrows(RawdataWriterConflictException.class, () -> second.publish(b));
+        try (AvroRawdataClient client = client(store, 4000, 4)) { // above the Avro header
+            RawdataProducer first = client.producer("t");
+            first.publish(message("a", 5000)); // sealed; its segment is found taken
+            assertThrows(RawdataWriterConflictException.class, () -> client.flush("t"));
+            store.outcome = GatedStore.Outcome.CREATE;
+            RawdataProducer second = client.producer("t");
+            RawdataMessage b = message("b", 1);
+            assertThrows(RawdataWriterConflictException.class, () -> second.publish(b));
+        }
         assertEquals(List.of("0000000000000000000.sealed.avro.invalid"), files());
-        client.close();
         assertEquals(Set.of(), store.segments.keySet());
     }
 

@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
@@ -119,6 +120,7 @@ final class AvroTopicWriter {
     private @Nullable RuntimeException failure;
     private boolean failureReported;
     private boolean released; // the folder lock
+    private boolean keptWindow; // guarded by appendLock: a closed writer kept its open window, with messages, on disk
 
     private static final class Window {
         final Path file;
@@ -238,9 +240,10 @@ final class AvroTopicWriter {
             writing = window;
             append(window, stored);
             for (RawdataMessage message : stored) {
-                window.firstId = window.firstId == null ? message.id() : AvroSegments.lowest(window.firstId, message.id());
-                window.lastId = AvroSegments.greatest(window.lastId, message.id());
-                window.digests.put(message.id(), given.getOrDefault(message, NOT_SEEN));
+                UUID id = Objects.requireNonNull(message.id(), "id"); // withIds gave every message one
+                window.firstId = window.firstId == null ? id : AvroSegments.lowest(window.firstId, id);
+                window.lastId = AvroSegments.greatest(window.lastId, id);
+                window.digests.put(id, given.getOrDefault(message, NOT_SEEN));
             }
             window.count += stored.size();
             if (window.blockBytes > 0) {
@@ -284,13 +287,14 @@ final class AvroTopicWriter {
         Iterator<RawdataMessage> each = fresh.values().iterator();
         while (each.hasNext()) {
             RawdataMessage message = each.next();
-            if (RawdataIds.ORDER.compare(message.id(), window.lastId) > 0) {
+            UUID id = Objects.requireNonNull(message.id(), "id"); // withIds gave every message one
+            if (RawdataIds.ORDER.compare(id, window.lastId) > 0) {
                 continue; // after the topic's greatest id: not taken
             }
-            Optional<byte[]> taken = takenDigest(message.id(), window);
+            Optional<byte[]> taken = takenDigest(id, window);
             if (taken.isPresent()) {
                 if (!Arrays.equals(taken.get(), given.get(message))) { // only a given id can be at or below the greatest
-                    throw new RawdataDuplicateIdException(topic, message.id());
+                    throw new RawdataDuplicateIdException(topic, id);
                 }
                 each.remove(); // written before
             }
@@ -473,7 +477,7 @@ final class AvroTopicWriter {
                 fail(e); // timed out or interrupted: no further upload starts; the windows stay for the next writer
             }
             // A failure is thrown at close if it was never reported, or if data is left that was not uploaded.
-            if (!reportedBefore || hasPending() || hasOpenData()) {
+            if (!reportedBefore || hasPending() || leavesData()) {
                 throw e;
             }
         } finally {
@@ -512,18 +516,21 @@ final class AvroTopicWriter {
         } catch (RawdataException e) { // its own failure: reported to its producers, and logged when it failed
             closing = " (closing it: " + e.getMessage() + ")";
         }
-        LOG.log(System.Logger.Level.INFO, "A new writer" + OF_TOPIC + topic + " takes the place of the failed one" + closing
-                + "; it uploads the windows left in " + folder);
+        LOG.log(closing.isEmpty() ? System.Logger.Level.INFO : System.Logger.Level.WARNING, "The failed writer" + OF_TOPIC
+                + topic + " is closed" + closing + "; a new writer starts and uploads the windows left in " + folder);
     }
 
     private synchronized boolean hasPending() {
         return !pending.isEmpty();
     }
 
-    private boolean hasOpenData() {
+    /**
+     * Whether messages of the open window, or of one a close before kept, are on disk, not uploaded.
+     */
+    private boolean leavesData() {
         appendLock.lock();
         try {
-            return current != null && current.count > 0;
+            return keptWindow || current != null && current.count > 0;
         } finally {
             appendLock.unlock();
         }
@@ -930,6 +937,7 @@ final class AvroTopicWriter {
         if (window.timer != null) {
             window.timer.cancel(false);
         }
+        keptWindow |= window.count > 0;
         try {
             if (window.torn) {
                 window.out.close(); // drops Avro's unwritten block: only whole calls stay on disk

@@ -312,19 +312,29 @@ public final class AvroRawdataClient implements RawdataClient {
         // Started outside the map's compute: recovery reads and uploads, and must not hold other topics' map entries.
         // The publish lock makes this thread the topic's only starter.
         @Nullable AvroTopicWriter writer = writers.get(topic);
+        @Nullable AvroTopicWriter failed = null;
         if (writer != null && !isClosed() && writer.replaceable()) {
             // Its windows stay on disk and its folder is released, so the new writer recovers them, as a new client
-            // would. A writer close() found is closed by close() as well; closing it twice is a no-op.
-            writers.remove(topic, writer);
-            writer.closeFailed(closeTimeoutNanos());
+            // would. A writer close() found is closed by close() as well, and reports what it left on disk.
+            failed = writer;
+            writers.remove(topic, failed);
+            failed.closeFailed(closeTimeoutNanos());
             writer = null;
         }
         boolean started = false;
         if (writer == null) {
-            checkOpen();
-            writer = AvroTopicWriter.start(this, topic, window);
-            writers.put(topic, writer);
-            started = true;
+            try {
+                checkOpen();
+                writer = AvroTopicWriter.start(this, topic, window);
+                writers.put(topic, writer);
+                started = true;
+            } finally {
+                if (!started && failed != null) {
+                    // The cause lasts (the disk is still full): the failed writer stays the topic's, so flush and
+                    // close still report the windows it left, and the next producer tries again.
+                    writers.putIfAbsent(topic, failed);
+                }
+            }
         }
         if (isClosed()) {
             if (started) {

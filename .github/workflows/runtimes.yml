@@ -99,7 +99,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: rawdata-bridge-zip
-      - run: unzip -q "rawdata-bridge-$VERSION.zip"
+      # The JDK's jar tool: Windows runners do not always have unzip.
+      - run: jar xf "rawdata-bridge-$VERSION.zip"
       # Each provider alone and all of them: every set links, and build-runtime starts the bridge on it.
       - name: Build the runtimes
         run: |

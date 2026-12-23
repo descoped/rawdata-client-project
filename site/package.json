@@ -18,7 +18,7 @@
     "@plausible-analytics/tracker": "^0.4.7",
     "d3-transition": "^3.0.2",
     "github-slugger": "^2.0.0",
-    "mermaid": "^12.4.0",
+    "mermaid": "^13.0.0",
     "next": "^16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

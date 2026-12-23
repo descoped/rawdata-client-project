@@ -72,21 +72,13 @@ class DiscardProviderTest {
         long start = System.nanoTime();
         assertNull(consumer.receive(150, TimeUnit.MILLISECONDS));
         assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(140));
-        CompletableFuture<Throwable> waiting = CompletableFuture.supplyAsync(() -> {
-            try {
-                consumer.receive(60, TimeUnit.SECONDS);
-                return null;
-            } catch (Throwable t) {
-                return t;
-            }
-        });
-        Thread.sleep(100);
+        CompletableFuture<Exception> waiting = receiveInTheBackground(consumer);
         consumer.close();
         assertTrue(waiting.get(30, TimeUnit.SECONDS) instanceof RawdataClosedException);
     }
 
     @Test
-    void closingTheConsumerOrTheClientFailsPendingReceiveAsync() throws Exception {
+    void closingTheConsumerOrTheClientFailsPendingReceiveAsync() {
         RawdataConsumer consumer = client.consumer("the-topic");
         CompletableFuture<RawdataMessage> first = consumer.receiveAsync();
         consumer.close();
@@ -104,19 +96,36 @@ class DiscardProviderTest {
     @Test
     void closingTheClientWakesAWaitingReceive() throws Exception {
         RawdataConsumer consumer = client.consumer("the-topic");
-        CompletableFuture<Throwable> waiting = CompletableFuture.supplyAsync(() -> {
-            try {
-                consumer.receive(60, TimeUnit.SECONDS);
-                return null;
-            } catch (Throwable t) {
-                return t;
-            }
-        });
-        Thread.sleep(100);
+        CompletableFuture<Exception> waiting = receiveInTheBackground(consumer);
         long closedAt = System.nanoTime();
         client.close();
         assertTrue(waiting.get(30, TimeUnit.SECONDS) instanceof RawdataClosedException);
         assertTrue(System.nanoTime() - closedAt < TimeUnit.SECONDS.toNanos(10), "receive must wake on client close");
+    }
+
+    /**
+     * Starts a receive of a minute on a thread of its own and returns once the receive waits, so that a close is
+     * known to wake a waiting receive and not to refuse one that had not started. The future gets what the receive
+     * threw, or null if it returned.
+     */
+    private static CompletableFuture<Exception> receiveInTheBackground(RawdataConsumer consumer) {
+        CompletableFuture<Exception> outcome = new CompletableFuture<>();
+        Thread receiver = new Thread(() -> {
+            try {
+                consumer.receive(60, TimeUnit.SECONDS);
+                outcome.complete(null);
+            } catch (InterruptedException | RuntimeException e) {
+                outcome.complete(e);
+            }
+        }, "receiver");
+        receiver.setDaemon(true);
+        receiver.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (receiver.getState() != Thread.State.TIMED_WAITING) {
+            assertTrue(!outcome.isDone() && System.nanoTime() < deadline, "the receive never started waiting: " + receiver.getState());
+            Thread.onSpinWait();
+        }
+        return outcome;
     }
 
     @Test

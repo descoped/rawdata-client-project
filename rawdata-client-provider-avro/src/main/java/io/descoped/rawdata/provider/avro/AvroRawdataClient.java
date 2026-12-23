@@ -159,11 +159,12 @@ public final class AvroRawdataClient implements RawdataClient {
             }
             for (@Nullable RawdataMessage message = next(reader, name, segment); message != null;
                     message = next(reader, name, segment)) {
-                if (RawdataIds.ORDER.compare(message.id(), range.to()) >= 0) {
+                UUID id = Objects.requireNonNull(message.id(), "id"); // every stored message has one
+                if (RawdataIds.ORDER.compare(id, range.to()) >= 0) {
                     throw new RawdataNoSuchPositionException("Position not found in topic " + name + ": " + position);
                 }
-                if (RawdataIds.ORDER.compare(message.id(), range.from()) >= 0 && position.equals(message.position())) {
-                    return new AvroCursor(message.id(), inclusive);
+                if (RawdataIds.ORDER.compare(id, range.from()) >= 0 && position.equals(message.position())) {
+                    return new AvroCursor(id, inclusive);
                 }
             }
         }

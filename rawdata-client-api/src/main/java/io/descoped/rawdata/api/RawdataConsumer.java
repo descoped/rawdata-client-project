@@ -92,19 +92,25 @@ public interface RawdataConsumer extends AutoCloseable {
         @Nullable RawdataMessage message = receive(timeout);
         while (message != null) {
             messages.add(message);
-            if (messages.size() == maxMessages) {
-                break;
-            }
-            try {
-                message = receive(0, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            } catch (RuntimeException e) {
-                break; // closed, or a failed read: the messages taken are returned; the next receive reads again
-            }
+            message = messages.size() < maxMessages ? receiveAvailable() : null;
         }
         return messages;
+    }
+
+    /**
+     * The next message if one is available at once, for {@link #receiveUpTo}; null if none is, and also if the
+     * consumer is closed, the thread interrupted (the flag set again) or the read fails, so that the messages taken
+     * are returned and the next receive reads again.
+     */
+    private @Nullable RawdataMessage receiveAvailable() {
+        try {
+            return receive(0, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**

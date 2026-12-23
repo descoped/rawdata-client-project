@@ -2,6 +2,13 @@
 
 ## 3.2.2
 
+Rawdata Client 3.2.2 lets the `filesystem`, `gcs` and `s3` providers recover from a full local disk without
+restarting the application, and brings the libraries it depends on up to date.
+
+### Upgrading from 3.2.1
+
+Nothing to change: the API and the stored data are the same.
+
 ### Fixes
 
 - **`filesystem`, `gcs` and `s3` recover from a full disk without a restart.** A failure of the local disk under
@@ -10,6 +17,12 @@
   writer, which uploads the windows left on disk, in order, before it returns. The producers that got the failure
   keep failing; close them. A `RawdataWriterConflictException` (another process writes the topic) still stops the
   client writing the topic.
+
+### Dependencies
+
+- Jackson 2.23.1, used by the Avro engine of `filesystem`, `gcs` and `s3`.
+- The Python package on PyPI is now published with PyPI's trusted publishing, and its files carry PyPI's attestations,
+  so you can check that this repository's release workflow built them.
 
 ## 3.2.1
 

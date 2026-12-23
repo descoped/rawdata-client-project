@@ -147,7 +147,7 @@ gh workflow run clients-go-publish.yml -f version="${version:?}"
 ```
 
 Each workflow runs in a GitHub environment of its own (`crates-io`, `pypi`, `npm`, `go`), which lets it run only from
-`master` or a `v*` tag; the owner's word for the release is its approval. The organization secrets `PYPI_API_TOKEN`,
+`master` or a `v*` tag; the owner's word for the release is its approval. The organization secrets
 `GPG_SIGNING_KEY`, `GPG_PASSPHRASE`, `CENTRAL_TOKEN_USER` and `CENTRAL_TOKEN_PASSWORD` are not limited to
 environments: any workflow of this repository that names them can read them, so only the release and publish
 workflows name them.
@@ -160,8 +160,9 @@ publisher, and the run gets a short-lived token through OIDC. No crates.io token
 
 The Python workflow sets the package's version to the tag's, builds a wheel per platform with that platform's runtime
 from the release inside (checked against its `.sha256`), a wheel without a runtime and the sdist, and publishes
-`rawdata-client` with the organization secret `PYPI_API_TOKEN`, which Descoped's other Python packages use too. The
-token's scope must be the whole account: PyPI creates the project at its first upload.
+`rawdata-client` with PyPI's trusted publishing: the project's settings on PyPI name this repository,
+`clients-python-publish.yml` and the environment `pypi` as its trusted publisher, and the run gets a short-lived token
+through OIDC. No PyPI token is stored.
 
 The TypeScript workflow publishes `@descoped/rawdata-client-runtime-linux-x64`, `-linux-arm64`, `-darwin-arm64` and
 `-win32-x64`, each with its platform's runtime from the release (checked against its `.sha256`), then

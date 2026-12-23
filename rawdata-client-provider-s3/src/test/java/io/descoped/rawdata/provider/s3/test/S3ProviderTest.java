@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -116,12 +117,12 @@ class S3ProviderTest {
                 Map.of("s3.sse", "aws:kms", "s3.sse-kms-key-id", "alias/rawdata"))) {
             Map<String, String> configuration = S3Mock.configuration("x/");
             configuration.putAll(change);
-            RawdataClient.create(configuration).close();
+            assertDoesNotThrow(() -> RawdataClient.create(configuration).close(), change.toString());
         }
         Map<String, String> noRegionOrEndpoint = S3Mock.configuration("x/");
         noRegionOrEndpoint.remove("s3.endpoint");
         noRegionOrEndpoint.put("s3.region", "eu-north-1");
-        RawdataClient.create(noRegionOrEndpoint).close();
+        assertDoesNotThrow(() -> RawdataClient.create(noRegionOrEndpoint).close(), "a region and no endpoint");
     }
 
     /**

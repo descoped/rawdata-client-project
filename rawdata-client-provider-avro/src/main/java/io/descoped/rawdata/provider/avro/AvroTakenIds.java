@@ -12,6 +12,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -136,7 +137,7 @@ final class AvroTakenIds {
                 .putInt(message.keys().size()).array());
         for (String key : message.keys()) {
             text(sha, key);
-            bytes(sha, message.get(key));
+            bytes(sha, Objects.requireNonNull(message.get(key), key)); // a key of keys() has a value
         }
         return sha.digest();
     }

@@ -5,9 +5,8 @@ import io.descoped.rawdata.api.RawdataIds;
 import io.descoped.rawdata.api.RawdataMessage;
 import io.descoped.rawdata.api.spi.RawdataDuplicates;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.TreeMap;
@@ -57,18 +56,18 @@ final class MemoryRawdataTopic {
                     greatest = id;
                 }
             }
-            List<RawdataMessage> fresh = new ArrayList<>();
-            for (RawdataMessage message : RawdataDuplicates.distinct(name, Arrays.asList(stored)).values()) {
-                RawdataMessage taken = messages.get(message.id());
+            Map<UUID, RawdataMessage> fresh = new LinkedHashMap<>();
+            for (Map.Entry<UUID, RawdataMessage> entry : RawdataDuplicates.distinct(name, Arrays.asList(stored)).entrySet()) {
+                UUID id = entry.getKey();
+                RawdataMessage message = entry.getValue();
+                RawdataMessage taken = messages.get(id);
                 if (taken == null) {
-                    fresh.add(message);
+                    fresh.put(id, message);
                 } else if (!RawdataDuplicates.same(taken, message)) {
-                    throw new RawdataDuplicateIdException(name, message.id());
+                    throw new RawdataDuplicateIdException(name, id);
                 }
             }
-            for (RawdataMessage message : fresh) {
-                messages.put(message.id(), message);
-            }
+            messages.putAll(fresh);
             published.signalAll();
         } finally {
             lock.unlock();

@@ -605,20 +605,24 @@ public abstract class RawdataClientContractTest {
                 RawdataMessage.builder().id(id).position("first").put("k1", new byte[]{1}).put("k2", new byte[]{9}).build(),
                 RawdataMessage.builder().id(id).position("first").put("k2", new byte[]{2}).put("k1", new byte[]{1}).build(),
                 RawdataMessage.builder().id(id).position("first").sequenceNumber(1).put("k1", new byte[]{1}).put("k2", new byte[]{2}).build());
+        RawdataMessage b = message("b");
+        RawdataMessage other0 = others.get(0);
         try (RawdataProducer producer = client.producer(topic)) {
             RawdataDuplicateIdException inOneCall = assertThrows(RawdataDuplicateIdException.class,
-                    () -> producer.publish(message("b"), first, others.get(0)));
+                    () -> producer.publish(b, first, other0));
             assertEquals(id, inOneCall.id());
             assertEquals(topic, inOneCall.topic());
             producer.publish(first);
+            RawdataMessage c = message("c");
             for (RawdataMessage other : others) {
-                assertThrows(RawdataDuplicateIdException.class, () -> producer.publish(message("c"), other)); // being written
+                assertThrows(RawdataDuplicateIdException.class, () -> producer.publish(c, other)); // being written
             }
         }
         awaitPublished(client, topic);
+        RawdataMessage d = message("d");
         try (RawdataProducer producer = client.producer(topic)) {
             for (RawdataMessage other : others) {
-                assertThrows(RawdataDuplicateIdException.class, () -> producer.publish(message("d"), other)); // published
+                assertThrows(RawdataDuplicateIdException.class, () -> producer.publish(d, other)); // published
             }
             producer.publish(message("e"));
         }
@@ -660,9 +664,10 @@ public abstract class RawdataClientContractTest {
     public void aDifferentMessageUnderAGeneratedIdIsRefused() throws InterruptedException {
         publish("a");
         UUID generated = client.lastMessage(topic).id();
+        RawdataMessage other = RawdataMessage.builder().id(generated).position("other").build();
         try (RawdataProducer producer = client.producer(topic)) {
             RawdataDuplicateIdException refused = assertThrows(RawdataDuplicateIdException.class,
-                    () -> producer.publish(RawdataMessage.builder().id(generated).position("other").build()));
+                    () -> producer.publish(other));
             assertEquals(generated, refused.id());
         }
         awaitPublished(client, topic);
@@ -1027,11 +1032,12 @@ public abstract class RawdataClientContractTest {
      */
     @Test
     public void unknownPositionIsNotFound() {
-        assertThrows(RawdataNoSuchPositionException.class,
-                () -> client.cursorOf(topic, "x", true, System.currentTimeMillis(), Duration.ofMinutes(1)));
+        Duration window = Duration.ofMinutes(1);
+        long empty = System.currentTimeMillis();
+        assertThrows(RawdataNoSuchPositionException.class, () -> client.cursorOf(topic, "x", true, empty, window));
         publish("a", "b");
-        assertThrows(RawdataNoSuchPositionException.class,
-                () -> client.cursorOf(topic, "x", true, System.currentTimeMillis(), Duration.ofMinutes(1)));
+        long published = System.currentTimeMillis();
+        assertThrows(RawdataNoSuchPositionException.class, () -> client.cursorOf(topic, "x", true, published, window));
     }
 
     /**
@@ -1045,14 +1051,11 @@ public abstract class RawdataClientContractTest {
         String[] positions = {"a", "b", "c", "d"};
         try (RawdataProducer producer = client.producer(topic)) {
             for (int i = 0; i < positions.length; i++) {
-                sleep(5);
-                before[i] = System.currentTimeMillis();
-                sleep(5);
+                before[i] = nextMillisecond(); // after every message published so far
                 producer.publish(message(positions[i], 3));
             }
         }
-        sleep(5);
-        long after = System.currentTimeMillis();
+        long after = nextMillisecond();
         try (RawdataConsumer consumer = client.consumer(topic)) {
             consumer.seek(after);
             assertNull(consumer.receive(200, TimeUnit.MILLISECONDS));
@@ -1359,12 +1362,13 @@ public abstract class RawdataClientContractTest {
             awaitPublished(other, topic);
             RawdataProducer first = client.producer(topic);
             RawdataMessage c = message("c");
-            RawdataWriterConflictException conflict = assertThrows(RawdataWriterConflictException.class, () -> {
+            RawdataWriterConflictException conflict = assertThrows(RawdataWriterConflictException.class, () -> { // NOSONAR java:S5778: either call may find the conflict, by design
                 first.publish(c);
                 awaitPublished(client, topic); // a buffering provider finds the conflict at the latest when it uploads
             });
             assertEquals(topic, conflict.topic());
-            assertThrows(RawdataWriterConflictException.class, () -> client.producer(topic).publish(c), "the client keeps failing");
+            assertThrows(RawdataWriterConflictException.class, () -> client.producer(topic).publish(c), // NOSONAR java:S5778: the producer or its publish may refuse, by design
+                    "the client keeps failing");
             other.producer(topic).publish(message("d"));
             awaitPublished(other, topic);
             try (RawdataConsumer consumer = other.consumer(topic)) {
@@ -1595,14 +1599,14 @@ public abstract class RawdataClientContractTest {
         }
         try (broken) {
             assertThrows(RawdataException.class, () -> broken.lastMessage(topic));
-            assertThrows(RawdataException.class, () -> broken.metadata(topic).keys());
-            assertThrows(RawdataException.class, () -> broken.metadata(topic).get("k"));
             RawdataMetadataClient metadata = broken.metadata(topic);
+            assertThrows(RawdataException.class, metadata::keys);
+            assertThrows(RawdataException.class, () -> metadata.get("k"));
             byte[] value = {1};
             assertThrows(RawdataException.class, () -> metadata.put("k", value));
             assertThrows(RawdataException.class, () -> metadata.remove("k"), "removing never succeeds on a missing store");
             RawdataMessage a = message("a");
-            assertThrows(RawdataException.class, () -> broken.producer(topic).publish(a));
+            assertThrows(RawdataException.class, () -> broken.producer(topic).publish(a)); // NOSONAR java:S5778: the producer or its publish may fail, by design
             try (RawdataConsumer consumer = broken.consumer(topic)) {
                 assertThrows(RawdataException.class, () -> consumer.receive(5, TimeUnit.SECONDS));
             }
@@ -1728,7 +1732,8 @@ public abstract class RawdataClientContractTest {
         assertThrows(IllegalArgumentException.class, () -> client.consumer(name));
         assertThrows(IllegalArgumentException.class, () -> client.metadata(name));
         assertThrows(IllegalArgumentException.class, () -> client.lastMessage(name));
-        assertThrows(IllegalArgumentException.class, () -> client.cursorOf(name, RawdataIds.generate(), true));
+        UUID id = RawdataIds.generate();
+        assertThrows(IllegalArgumentException.class, () -> client.cursorOf(name, id, true));
         assertThrows(IllegalArgumentException.class, () -> client.cursorOf(name, "p", true, 0, Duration.ZERO));
     }
 
@@ -1762,7 +1767,8 @@ public abstract class RawdataClientContractTest {
         assertThrows(RawdataClosedException.class, () -> client.consumer(topic));
         assertThrows(RawdataClosedException.class, () -> client.metadata(topic));
         assertThrows(RawdataClosedException.class, () -> client.lastMessage(topic));
-        assertThrows(RawdataClosedException.class, () -> client.cursorOf(topic, RawdataIds.generate(), true));
+        UUID id = RawdataIds.generate();
+        assertThrows(RawdataClosedException.class, () -> client.cursorOf(topic, id, true));
         assertThrows(RawdataClosedException.class, () -> client.cursorOf(topic, "p", true, 0, Duration.ZERO));
     }
 
@@ -1777,7 +1783,8 @@ public abstract class RawdataClientContractTest {
         client.close();
         assertTrue(producer.isClosed());
         assertTrue(consumer.isClosed());
-        assertThrows(RawdataClosedException.class, () -> producer.publish(message("a", 1)));
+        RawdataMessage a = message("a", 1);
+        assertThrows(RawdataClosedException.class, () -> producer.publish(a));
         assertThrows(RawdataClosedException.class, () -> consumer.receive(0, TimeUnit.SECONDS));
         assertThrows(RawdataClosedException.class, () -> consumer.seek(0));
         assertThrows(RawdataClosedException.class, metadata::keys);
@@ -1798,10 +1805,11 @@ public abstract class RawdataClientContractTest {
         producer.close();
         assertTrue(producer.isClosed());
         assertFalse(client.isClosed());
-        assertThrows(RawdataClosedException.class, () -> producer.publish(message("a", 1)));
+        RawdataMessage a = message("a", 1);
+        assertThrows(RawdataClosedException.class, () -> producer.publish(a));
         @Nullable CompletableFuture<Void> published = null;
         try {
-            published = producer.publishAsync(message("a", 1));
+            published = producer.publishAsync(a);
         } catch (RawdataClosedException e) {
             // refusing at once is as good as a failed future
         }
@@ -2000,12 +2008,16 @@ public abstract class RawdataClientContractTest {
         assertTrue(before <= last.timestamp() && last.timestamp() <= after);
     }
 
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
+    /**
+     * Waits for the clock to pass the current millisecond: every id made before the call has an earlier time than
+     * the one returned, and every id made after it a time at or after it.
+     */
+    private static long nextMillisecond() {
+        long now = System.currentTimeMillis();
+        long next;
+        while ((next = System.currentTimeMillis()) <= now) {
+            Thread.onSpinWait();
         }
+        return next;
     }
 }

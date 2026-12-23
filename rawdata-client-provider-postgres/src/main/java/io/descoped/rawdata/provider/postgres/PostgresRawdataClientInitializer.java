@@ -113,7 +113,7 @@ public class PostgresRawdataClientInitializer implements RawdataClientInitialize
         boolean migrate = bool(configuration, MIGRATE_31, false);
 
         HikariConfig config = new HikariConfig();
-        config.setPoolName("rawdata-postgres");
+        config.setPoolName(APPLICATION_NAME); // one name for the client in HikariCP's logs and in pg_stat_activity
         config.setDataSourceClassName("org.postgresql.ds.PGSimpleDataSource");
         config.addDataSourceProperty("serverName", configuration.getOrDefault(HOST, "localhost"));
         config.addDataSourceProperty("portNumber", positive(configuration, PORT, 5432));

@@ -54,13 +54,15 @@ public final class RawdataDuplicates {
      * @param messages the messages, every one with an id
      * @return the messages by id, in the call's order of their first occurrence
      * @throws RawdataDuplicateIdException if two different messages have one id
+     * @throws NullPointerException        if a message has no id
      */
     public static Map<UUID, RawdataMessage> distinct(String topic, List<RawdataMessage> messages) {
         Map<UUID, RawdataMessage> distinct = new LinkedHashMap<>();
         for (RawdataMessage message : messages) {
-            @Nullable RawdataMessage earlier = distinct.putIfAbsent(message.id(), message);
+            UUID id = Objects.requireNonNull(message.id(), "id"); // the caller gave every message one
+            @Nullable RawdataMessage earlier = distinct.putIfAbsent(id, message);
             if (earlier != null && !same(earlier, message)) {
-                throw new RawdataDuplicateIdException(topic, message.id());
+                throw new RawdataDuplicateIdException(topic, id);
             }
         }
         return distinct;

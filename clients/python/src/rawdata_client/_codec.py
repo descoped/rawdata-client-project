@@ -94,7 +94,7 @@ def read_varint(data: bytes | memoryview, offset: int) -> tuple[int, int]:
     while True:
         if offset >= len(data):
             raise ProtocolError("A varint ends past the end of its message")
-        byte = data[offset]
+        byte: int = data[offset]  # ty types an item of a bare memoryview as Any
         offset += 1
         value |= (byte & 0x7F) << shift
         if byte < 0x80:

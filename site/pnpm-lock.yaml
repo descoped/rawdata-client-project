@@ -199,7 +199,7 @@ importers:
         version: 1.1.5(@krantho/seo@1.1.6(react@19.3.1))(@types/node@26.6.12)(zod@4.6.7)
       '@krantho/ui-react':
         specifier: ^1.1.4
-        version: 1.1.5(react@19.3.1)
+        version: 1.1.6(react@19.3.1)
       '@plausible-analytics/tracker':
         specifier: ^0.4.7
         version: 0.4.7
@@ -494,8 +494,8 @@ packages:
   '@krantho/studio@1.1.5':
     resolution: {integrity: sha512-ENHrQ2/aVVGgRSc4cd0p6ZtLegAyosGZ5Phe6Oigi6ch3rIydQc7oxBLIG6VyO4MU7NiHc+hoVkpSi79J1d2uA==}
 
-  '@krantho/ui-react@1.1.5':
-    resolution: {integrity: sha512-cUNCr5BEkytzLxMRyH7fIcFnikwFVgkzNZj4rWEeWDPWPqz0HEfjdR6gMWtIwV7svHT4VsdNyWPvST8HYPueRw==}
+  '@krantho/ui-react@1.1.6':
+    resolution: {integrity: sha512-JADhqJzs37cZlK26repslp4XB79ljICIVdQIaoxqf27pLYnNz4qDVhSKHpywv1xRc7VIPdAQpDGI5qsphGHO0A==}
     peerDependencies:
       react: '>=19.0.0'
 
@@ -1585,10 +1585,10 @@ snapshots:
 
   '@krantho/studio@1.1.5': {}
 
-  '@krantho/ui-react@1.1.5(react@19.3.1)':
+  '@krantho/ui-react@1.1.6(react@19.3.1)':
     dependencies:
-      '@krantho/core': 1.1.5
-      '@krantho/seo-shared': 1.1.5
+      '@krantho/core': 1.1.6
+      '@krantho/seo-shared': 1.1.6
       react: 19.3.1
 
   '@mermaid-js/core@13.0.0': {}

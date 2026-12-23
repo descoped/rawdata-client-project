@@ -1032,11 +1032,12 @@ public abstract class RawdataClientContractTest {
      */
     @Test
     public void unknownPositionIsNotFound() {
-        long now = System.currentTimeMillis();
         Duration window = Duration.ofMinutes(1);
-        assertThrows(RawdataNoSuchPositionException.class, () -> client.cursorOf(topic, "x", true, now, window));
+        long empty = System.currentTimeMillis();
+        assertThrows(RawdataNoSuchPositionException.class, () -> client.cursorOf(topic, "x", true, empty, window));
         publish("a", "b");
-        assertThrows(RawdataNoSuchPositionException.class, () -> client.cursorOf(topic, "x", true, now, window));
+        long published = System.currentTimeMillis();
+        assertThrows(RawdataNoSuchPositionException.class, () -> client.cursorOf(topic, "x", true, published, window));
     }
 
     /**

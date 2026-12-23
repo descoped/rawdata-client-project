@@ -122,7 +122,7 @@ class DiscardProviderTest {
         receiver.start();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (receiver.getState() != Thread.State.TIMED_WAITING) {
-            assertTrue(!outcome.isDone() && System.nanoTime() < deadline, "the receive never started waiting: " + receiver.getState());
+            assertTrue(!outcome.isDone() && System.nanoTime() < deadline, "the receive never started waiting: " + receiver.getState() + ", " + outcome.getNow(null));
             Thread.onSpinWait();
         }
         return outcome;

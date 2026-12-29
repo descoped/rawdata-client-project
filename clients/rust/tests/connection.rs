@@ -5,7 +5,7 @@
 
 use prost::Message as _;
 use rawdata_client::{AsyncClient, Client, ClientBuilder, ErrorKind, Message};
-use std::io::{BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ use pb::{request::Call, response};
 /// one request after `Open`, closes its input, and exits with status 3 half a second later; `badlog` writes 2 MiB
 /// of log lines that are not UTF-8 before it answers `Open`; `slowread` waits 300 ms before it reads each request.
 fn fake_bridge(mode: &str) {
-    let mut input = BufReader::new(std::io::stdin().lock());
+    let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     let (mut handles, mut producers) = (0u64, 0u32);
     loop {

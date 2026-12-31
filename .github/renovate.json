@@ -4,6 +4,7 @@
     "config:recommended",
     ":dependencyDashboard"
   ],
+  "rebaseWhen": "conflicted",
   "packageRules": [
     {
       "description": "Always the latest stable version; CI on the JDK 17 baseline is the gate",
@@ -117,6 +118,11 @@
         "postgres"
       ],
       "allowedVersions": "/^18(\\.|-|$)/"
+    },
+    {
+      "description": "Renovate merges only an up-to-date branch, so the updates of GitHub Actions follow the default branch. Other branches are rebased only on a conflict: each rebase starts CI again",
+      "matchManagers": ["github-actions"],
+      "rebaseWhen": "behind-base-branch"
     }
   ],
   "vulnerabilityAlerts": {
